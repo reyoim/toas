@@ -263,27 +263,33 @@ export default {
   grid-template-columns: 76px 90px minmax(180px, 1fr) 78px 90px 100px 34px;
   align-items: center;
   gap: 10px;
-  padding: 10px 16px;
+  padding: 11px 16px;
 }
 
 .build-head {
   font-size: 12px;
+  font-weight: 500;
   color: var(--text-2);
-  background: var(--panel-soft);
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.95), rgba(248, 250, 252, 0.4));
   border-bottom: 1px solid var(--border);
 }
 
 .build-row {
   border-bottom: 1px dashed var(--border);
-  transition: background var(--transition);
+  transition: background 220ms ease;
 }
 
 .build-row:hover {
-  background: var(--panel-soft);
+  background: rgba(47, 111, 237, 0.035);
 }
 
 .build-row.extra {
   background: rgba(47, 111, 237, 0.025);
+  box-shadow: inset 3px 0 0 rgba(47, 111, 237, 0.35);
+}
+
+.build-row.extra:hover {
+  background: rgba(47, 111, 237, 0.055);
 }
 
 .slot-label {
@@ -322,8 +328,9 @@ export default {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 14px 18px;
-  background: var(--panel-soft);
+  padding: 16px 18px;
+  background: linear-gradient(180deg, rgba(47, 111, 237, 0.05), rgba(47, 111, 237, 0.02));
+  border-top: 1px solid var(--border);
 }
 
 .total-value {
@@ -333,8 +340,9 @@ export default {
 
 .total-value strong {
   margin-left: 6px;
-  font-size: 20px;
+  font-size: 22px;
   color: var(--primary);
+  letter-spacing: -0.3px;
 }
 
 .small {

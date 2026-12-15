@@ -41,24 +41,32 @@ const files = [
       <div class="local-visual reveal">
         <div class="file-panel card">
           <div class="file-head">
-            <svg class="lock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="4" y="11" width="16" height="10" rx="2" />
-              <path d="M8 11V7a4 4 0 0 1 8 0v4" />
-            </svg>
+            <span class="lock-badge">
+              <svg class="lock-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="4" y="11" width="16" height="10" rx="2" />
+                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+              </svg>
+            </span>
             <div class="file-head-text">
               <span class="file-title">本机存储</span>
               <span class="file-sub">无云端同步</span>
             </div>
           </div>
           <div class="file-list">
-            <div v-for="f in files" :key="f.name" class="file-row">
+            <div
+              v-for="(f, i) in files"
+              :key="f.name"
+              class="file-row"
+              :style="{ '--scan': i * 800 + 'ms' }"
+            >
+              <span class="file-dot"></span>
               <span class="file-name mono">{{ f.name }}</span>
               <span class="file-desc">{{ f.desc }}</span>
             </div>
           </div>
           <div class="file-foot">
             <span class="local-badge">本地保存</span>
-            <span class="no-cloud">☁ 不连接云端</span>
+            <span class="no-cloud"><i></i>不连接云端</span>
           </div>
         </div>
       </div>
@@ -68,7 +76,7 @@ const files = [
 
 <style scoped>
 .local {
-  background: var(--bg-soft);
+  background: var(--bg);
 }
 
 .local-grid {
@@ -130,7 +138,7 @@ const files = [
 }
 
 .file-panel {
-  padding: 20px;
+  padding: 22px;
 }
 
 .file-head {
@@ -141,9 +149,31 @@ const files = [
   border-bottom: 1px solid var(--border);
 }
 
+.lock-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  background: #eefaf2;
+  color: var(--accent);
+  transition: transform 480ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 480ms ease;
+}
+
+.active .lock-badge {
+  box-shadow: 0 0 0 6px rgba(22, 163, 74, 0.08);
+  animation: lock-breathe 3.6s ease-in-out infinite;
+}
+
+@keyframes lock-breathe {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(22, 163, 74, 0.12); }
+  50% { box-shadow: 0 0 0 7px rgba(22, 163, 74, 0.04); }
+}
+
 .lock-icon {
-  width: 26px;
-  height: 26px;
+  width: 20px;
+  height: 20px;
   color: var(--accent);
 }
 
@@ -171,24 +201,57 @@ const files = [
 .file-row {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 9px 4px;
-  border-bottom: 1px dashed var(--border);
+  gap: 10px;
+  padding: 11px 8px;
+  border-radius: 6px;
+  border-bottom: 1px solid var(--border);
+  transition: background 320ms ease, padding 320ms ease;
 }
 
 .file-row:last-child {
   border-bottom: none;
 }
 
+.file-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: rgba(47, 111, 237, 0.25);
+  transition: background 320ms ease, box-shadow 320ms ease;
+}
+
 .file-name {
+  flex: 1 1 auto;
+  min-width: 0;
   color: var(--text);
   font-size: 13px;
 }
 
 .file-desc {
+  flex: none;
   color: var(--text-3);
   font-size: 12px;
+}
+
+.active .file-row {
+  animation: row-focus 4.8s ease-in-out infinite;
+  animation-delay: var(--scan, 0ms);
+}
+
+.active .file-row .file-dot {
+  animation: dot-focus 4.8s ease-in-out infinite;
+  animation-delay: var(--scan, 0ms);
+}
+
+@keyframes row-focus {
+  0%, 100% { background: transparent; }
+  8%, 20% { background: rgba(47, 111, 237, 0.055); }
+}
+
+@keyframes dot-focus {
+  0%, 100% { background: rgba(47, 111, 237, 0.25); box-shadow: none; }
+  8%, 20% { background: var(--primary); box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.12); }
 }
 
 .file-foot {
@@ -209,14 +272,34 @@ const files = [
 }
 
 .no-cloud {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   color: var(--text-3);
   font-size: 12px;
+}
+
+.no-cloud i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--text-3);
+  opacity: 0.5;
+}
+
+.active .no-cloud i {
+  animation: no-cloud-pulse 2.4s ease-in-out infinite;
+}
+
+@keyframes no-cloud-pulse {
+  0%, 100% { opacity: 0.35; }
+  50% { opacity: 0.75; }
 }
 
 .reveal {
   opacity: 0;
   transform: translateY(14px);
-  transition: opacity 480ms ease, transform 480ms ease;
+  transition: opacity 560ms cubic-bezier(0.22, 1, 0.36, 1), transform 560ms cubic-bezier(0.22, 1, 0.36, 1);
   transition-delay: var(--d, 0ms);
 }
 

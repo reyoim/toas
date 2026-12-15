@@ -1,7 +1,7 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, watch, onUnmounted } from 'vue'
 
-defineProps({
+const props = defineProps({
   active: { type: Boolean, default: false }
 })
 
@@ -12,6 +12,36 @@ const customs = [
 ]
 
 const activeSet = ref(0)
+let cycleTimer = null
+
+function stopCycle() {
+  if (cycleTimer) {
+    clearInterval(cycleTimer)
+    cycleTimer = null
+  }
+}
+
+function startCycle() {
+  stopCycle()
+  cycleTimer = setInterval(() => {
+    activeSet.value = (activeSet.value + 1) % cardSets.length
+  }, 3200)
+}
+
+watch(
+  () => props.active,
+  (v) => {
+    if (v) {
+      activeSet.value = 0
+      startCycle()
+    } else {
+      stopCycle()
+    }
+  },
+  { immediate: true }
+)
+
+onUnmounted(stopCycle)
 
 const cardSets = [
   {
@@ -76,7 +106,7 @@ const cardSets = [
         </div>
 
         <div class="dash-body">
-          <transition name="fade" mode="out-in">
+          <transition name="dash-switch" mode="out-in">
             <div :key="activeSet" class="dash-grid">
               <div v-for="c in cardSets[activeSet].cards" :key="c.label" class="dash-cell" :class="{ plain: c.plain }">
                 <span class="cell-label">{{ c.label }}</span>
@@ -134,6 +164,13 @@ const cardSets = [
   height: 3px;
   border-radius: 2px;
   background: var(--primary);
+  transform: scaleX(0);
+  transform-origin: left;
+  transition: transform 560ms cubic-bezier(0.22, 1, 0.36, 1) 180ms;
+}
+
+.monitor.active .title-underline::after {
+  transform: scaleX(1);
 }
 
 .custom-list {
@@ -266,6 +303,21 @@ const cardSets = [
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel-soft);
+  transition: border-color 260ms ease, box-shadow 260ms ease;
+}
+
+.monitor.active .dash-cell {
+  animation: cell-in 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.monitor.active .dash-cell:nth-child(1) { animation-delay: 40ms; }
+.monitor.active .dash-cell:nth-child(2) { animation-delay: 100ms; }
+.monitor.active .dash-cell:nth-child(3) { animation-delay: 160ms; }
+.monitor.active .dash-cell:nth-child(4) { animation-delay: 220ms; }
+
+@keyframes cell-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
 }
 
 .dash-cell.plain {
@@ -302,7 +354,11 @@ const cardSets = [
   border-radius: 999px;
   background: var(--primary);
   transform-origin: left;
-  animation: grow 1.1s ease;
+}
+
+.monitor.active .cell-meter i {
+  animation: grow 900ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: 220ms;
 }
 
 .cell-meter.warm i { background: #f59e0b; }
@@ -321,20 +377,25 @@ const cardSets = [
   text-align: center;
 }
 
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 180ms ease;
+.dash-switch-enter-active,
+.dash-switch-leave-active {
+  transition: opacity 240ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.fade-enter-from,
-.fade-leave-to {
+.dash-switch-enter-from {
   opacity: 0;
+  transform: translateY(8px);
+}
+
+.dash-switch-leave-to {
+  opacity: 0;
+  transform: translateY(-6px);
 }
 
 .reveal {
   opacity: 0;
   transform: translateY(14px);
-  transition: opacity 480ms ease, transform 480ms ease;
+  transition: opacity 560ms cubic-bezier(0.22, 1, 0.36, 1), transform 560ms cubic-bezier(0.22, 1, 0.36, 1);
   transition-delay: var(--d, 0ms);
 }
 

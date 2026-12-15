@@ -97,7 +97,7 @@ export default {
         <div class="card-body">
           <div v-if="!sortedLogs.length" class="empty">暂无触发记录，可点击右上角「手动触发」测试</div>
           <div v-else class="log-list">
-            <div v-for="log in sortedLogs" :key="log.id" class="log-item">
+            <div v-for="log in sortedLogs" :key="log.id" class="log-item" :class="{ failed: log.failed }">
               <div class="log-row">
                 <span class="log-dot" :class="[log.source === 'click' ? 'manual' : '', log.failed ? 'failed' : '']"></span>
                 <span class="mono log-time">{{ log.at }}</span>
@@ -118,25 +118,35 @@ export default {
 
 <style scoped>
 .detail-card {
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .detail-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 14px;
+  gap: 12px;
 }
 
 .detail-item {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 5px;
   min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-soft);
+  transition: border-color 220ms ease, background 220ms ease;
+}
+
+.detail-item:hover {
+  border-color: rgba(47, 111, 237, 0.24);
+  background: rgba(47, 111, 237, 0.03);
 }
 
 .detail-item span {
   font-size: 11px;
-  color: var(--text-2);
+  color: var(--text-3);
 }
 
 .detail-item strong {
@@ -156,6 +166,17 @@ export default {
   display: flex;
   align-items: center;
   gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-soft);
+  transition: border-color 220ms ease, background 220ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.action-row:hover {
+  border-color: rgba(47, 111, 237, 0.24);
+  background: rgba(47, 111, 237, 0.03);
+  transform: translateX(2px);
 }
 
 .action-type {
@@ -175,27 +196,34 @@ export default {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 8px 10px;
-  border-bottom: 1px dashed var(--border);
-  border-radius: 7px;
-  transition: background 0.16s ease;
-}
-
-.log-row:hover {
-  background: var(--panel-soft);
 }
 
 .log-item {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-soft);
+  transition: border-color 220ms ease, background 220ms ease;
+}
+
+.log-item:hover {
+  border-color: rgba(47, 111, 237, 0.24);
+}
+
+.log-item.failed {
+  border-color: rgba(239, 68, 68, 0.25);
+  background: rgba(239, 68, 68, 0.03);
 }
 
 .log-detail {
-  margin: 0 0 8px 16px;
+  margin: 2px 0 0 16px;
   padding: 8px 10px;
-  border-radius: 7px;
-  background: var(--panel-soft);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
   color: var(--text-2);
   font-size: 11px;
   line-height: 1.6;

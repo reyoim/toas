@@ -1,6 +1,7 @@
 <script>
 import { getEventActions } from '../utils/events'
 import { showDialog } from '../utils/dialog'
+import ActionInput from './ActionInput.vue'
 
 const ACTION_TYPES = [
   { value: 'none', label: '无动作' },
@@ -14,6 +15,7 @@ const ACTION_TYPES = [
 
 export default {
   name: 'EventFormModal',
+  components: { ActionInput },
   props: {
     open: { type: Boolean, default: false },
     form: { type: Object, required: true },
@@ -173,6 +175,7 @@ export default {
 </script>
 
 <template>
+  <Teleport to="body">
   <transition name="fade">
     <div v-if="open" class="modal-mask">
       <div class="modal wide event-form">
@@ -270,72 +273,12 @@ export default {
             <div class="steps">
               <div v-for="(step, index) in form.steps" :key="index" class="step-row">
                 <span class="step-index">{{ index + 1 }}</span>
-                <div class="step-type-wrap">
-                  <span class="step-dot" :class="step.type"></span>
-                  <select v-model="step.type" class="select step-type">
-                    <option v-for="type in actionTypes" :key="type.value" :value="type.value">{{ type.label }}</option>
-                  </select>
-                </div>
-                <div class="step-value" :class="{ 'wait-mode': step.type === 'wait' }">
-                  <select
-                    v-if="step.type === 'stopKeep'"
-                    v-model="step.value"
-                    class="select step-select"
-                    :disabled="!keepRunningSteps.length"
-                  >
-                    <option value="" disabled>
-                      {{ keepRunningSteps.length ? '选择要结束的保持运行步骤' : '暂无保持运行的执行命令步骤' }}
-                    </option>
-                    <option v-for="option in keepRunningSteps" :key="option.key" :value="option.value">
-                      {{ option.label }}
-                    </option>
-                  </select>
-                  <template v-else-if="step.type === 'app' || step.type === 'killApp'">
-                    <input
-                      v-model="step.value"
-                      class="input"
-                      :placeholder="
-                        step.type === 'killApp'
-                          ? '选择或填写要关闭的程序，例如：notepad.exe'
-                          : '例如：C:\\Windows\\notepad.exe，也可手动填写'
-                      "
-                    />
-                    <button class="btn sm step-pick" type="button" @click="pickExe(index)">选择</button>
-                  </template>
-                  <template v-else>
-                    <input
-                      v-model="step.value"
-                      class="input"
-                      :type="step.type === 'wait' ? 'number' : 'text'"
-                      :min="step.type === 'wait' ? 1 : undefined"
-                      :step="step.type === 'wait' ? 1 : undefined"
-                      :disabled="step.type === 'none'"
-                      :placeholder="
-                        step.type === 'url'
-                          ? 'https://example.com'
-                          : step.type === 'command'
-                            ? '例如：ipconfig，输出可用 {{result}} 传给下一步'
-                            : step.type === 'wait'
-                              ? '等待毫秒数，例如：500'
-                              : '选择动作类型后填写内容'
-                      "
-                    />
-                    <span v-if="step.type === 'wait'" class="step-unit">毫秒</span>
-                  </template>
-                </div>
-                <label
-                  v-if="step.type === 'command'"
-                  class="step-keep"
-                  title="开启后新开可见的命令行窗口执行并保持运行，不等待执行完成，也不会因超时退出"
-                >
-                  <button
-                    class="switch"
-                    :class="{ on: step.keepRunning }"
-                    type="button"
-                    @click="step.keepRunning = !step.keepRunning"
-                  ></button>
-                  <span>保持运行</span>
-                </label>
+                <ActionInput
+                  v-model:type="step.type"
+                  v-model:value="step.value"
+                  v-model:keep-running="step.keepRunning"
+                  :keep-running-options="keepRunningSteps"
+                />
                 <button class="icon-btn step-remove" type="button" title="删除步骤" @click="removeStep(index)">✕</button>
               </div>
             </div>
@@ -356,6 +299,7 @@ export default {
       </div>
     </div>
   </transition>
+  </Teleport>
 </template>
 
 <style scoped>

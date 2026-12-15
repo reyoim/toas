@@ -9,7 +9,7 @@ const steps = [
   { t: '打开网址', val: 'http://…' },
   { t: '执行命令', val: 'taskkill /F /IM msedge.exe' },
   { t: '打开程序', val: 'notepad.exe' },
-  { t: '等待', val: '5 秒' }
+  { t: '等待', val: '2000 毫秒' }
 ]
 
 const points = [
@@ -22,6 +22,7 @@ const points = [
 // 步骤执行动画：每步约 2 秒，全部完成后停留 5 秒再循环
 const current = ref(0)
 const running = computed(() => current.value < steps.length)
+const progress = computed(() => Math.min(100, (current.value / steps.length) * 100))
 let timer = null
 
 function schedule() {
@@ -89,9 +90,13 @@ onUnmounted(stop)
                 <template v-else-if="i === current">执行中</template>
                 <template v-else>待执行</template>
               </span>
+              <span v-if="i === current" class="row-progress"></span>
             </div>
           </div>
-          <div class="card-foot muted">09:00 · 每日 · 定时触发</div>
+          <div class="card-foot" :class="{ done: !running }">
+            <span class="muted">09:00 · 每日 · 定时触发</span>
+            <span class="foot-bar"><i :style="{ width: progress + '%' }"></i></span>
+          </div>
         </div>
 
         <div class="event-points">
@@ -154,6 +159,7 @@ onUnmounted(stop)
 }
 
 .event-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -161,7 +167,28 @@ onUnmounted(stop)
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel-soft);
-  transition: border-color 220ms ease, background 220ms ease;
+  overflow: hidden;
+  transition: border-color 320ms ease, background 320ms ease, box-shadow 320ms ease, transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.event-row.active {
+  transform: translateX(2px);
+}
+
+.row-progress {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  width: 100%;
+  height: 2px;
+  background: var(--primary);
+  transform-origin: left;
+  animation: row-progress 2s linear both;
+}
+
+@keyframes row-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
 }
 
 .event-row.done {
@@ -238,8 +265,32 @@ onUnmounted(stop)
 }
 
 .card-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   margin-top: 14px;
   font-size: 12px;
+}
+
+.foot-bar {
+  flex: 1 1 auto;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bg-soft);
+  overflow: hidden;
+}
+
+.foot-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 2s linear;
+}
+
+.card-foot.done .foot-bar i {
+  background: var(--accent);
+  transition: none;
 }
 
 .event-points {
@@ -270,7 +321,7 @@ onUnmounted(stop)
 .reveal {
   opacity: 0;
   transform: translateY(14px);
-  transition: opacity 480ms ease, transform 480ms ease;
+  transition: opacity 560ms cubic-bezier(0.22, 1, 0.36, 1), transform 560ms cubic-bezier(0.22, 1, 0.36, 1);
   transition-delay: var(--d, 0ms);
 }
 

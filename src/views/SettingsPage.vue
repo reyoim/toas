@@ -173,7 +173,7 @@ export default {
       <div class="card-header"><span class="card-title">帮助与关于</span></div>
       <div class="card-body help-body">
         <ul class="help-list">
-          <li>标题栏「IOnly」进入监控模式，F11 切换全屏，Esc 仅退出全屏。</li>
+          <li>标题栏「编辑 / 取消」用于显示或隐藏 IOnly 布局编辑栏，F11 切换全屏，Esc 仅退出全屏。</li>
           <li>IOnly 卡片右上角可切换内容，编辑状态下修改布局后点击「保存」写入 .iolyt 文件。</li>
           <li>事件支持多步骤动作，触发日志按事件分开保存，可在事件详情页查看。</li>
           <li>服务器命令支持 ↑↓ 切换历史，Ctrl+C 可中断远端命令。</li>
@@ -182,7 +182,7 @@ export default {
 
         <div class="about-row">
           <div class="muted small">
-            ToAS工具箱 v{{ info?.appVersion || '1.0.2' }} · Electron {{ info?.electron || '—' }} · Chromium {{ info?.chrome || '—' }}
+            ToAS工具箱 v{{ info?.appVersion || '1.0.3' }} · Electron {{ info?.electron || '—' }} · Chromium {{ info?.chrome || '—' }}
           </div>
           <button class="btn" type="button" @click="$emit('show-about')">关于</button>
         </div>
@@ -193,17 +193,17 @@ export default {
 
 <style scoped>
 .setting-message {
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .setting-card {
-  margin-bottom: 14px;
+  margin-bottom: 16px;
 }
 
 .setting-body {
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 2px;
 }
 
 .setting-row {
@@ -211,8 +211,15 @@ export default {
   align-items: center;
   justify-content: space-between;
   gap: 18px;
-  padding: 12px 0;
+  padding: 13px 10px;
+  margin: 0 -10px;
+  border-radius: 10px;
   border-bottom: 1px dashed var(--border);
+  transition: background 220ms ease;
+}
+
+.setting-row:hover {
+  background: var(--panel-soft);
 }
 
 .setting-row:last-child {
@@ -253,6 +260,7 @@ export default {
   flex: 1;
   font-size: 12px;
   color: var(--text-2);
+  background: var(--panel-soft);
 }
 
 .help-list {
@@ -260,10 +268,14 @@ export default {
   padding-left: 18px;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 9px;
   font-size: 13px;
   color: var(--text-2);
-  line-height: 1.6;
+  line-height: 1.65;
+}
+
+.help-list li::marker {
+  color: var(--primary);
 }
 
 .about-row {

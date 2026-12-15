@@ -18,6 +18,7 @@ export default {
 </script>
 
 <template>
+  <Teleport to="body">
   <transition name="fade">
     <div v-if="open" class="modal-mask">
       <div class="modal">
@@ -69,6 +70,7 @@ export default {
       </div>
     </div>
   </transition>
+  </Teleport>
 </template>
 
 <style scoped>

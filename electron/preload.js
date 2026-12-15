@@ -38,6 +38,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pickSoundFile: () => ipcRenderer.invoke('pick-sound-file'),
   pickExeFile: (kind = 'kill') => ipcRenderer.invoke('pick-exe-file', kind),
   runDiaryAction: (action) => ipcRenderer.invoke('run-diary-action', action),
+  runCommand: (command) => ipcRenderer.invoke('run-command', command),
+  runAction: (action) => ipcRenderer.invoke('run-action', action),
+  runActions: (actions) => ipcRenderer.invoke('run-actions', actions),
   sendDiaryMail: (payload) => ipcRenderer.invoke('send-diary-mail', payload),
 
   // ---------- 电脑组装 / 配件 ----------
@@ -58,6 +61,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   createLayout: () => ipcRenderer.invoke('layouts:create'),
   importLayout: () => ipcRenderer.invoke('layouts:import'),
   exportLayout: (name, layout) => ipcRenderer.invoke('layouts:export', name, layout),
+
+  // ---------- 快捷动作 ----------
+  getQuickCommands: () => ipcRenderer.invoke('quick-commands:get'),
+  saveQuickCommands: (commands) => ipcRenderer.invoke('quick-commands:save', commands),
 
   // ---------- 服务器配置 ----------
   getServerConfig: () => ipcRenderer.invoke('server-config:get'),

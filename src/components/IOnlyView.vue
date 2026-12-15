@@ -15,6 +15,7 @@ export default {
     layoutColumns: { type: Array, default: () => [] },
     bottomSlots: { type: Array, default: () => [] },
     layout: { type: Object, required: true },
+    slotCommands: { type: Object, default: () => ({}) },
     modeLabel: { type: Function, required: true },
     modeOptions: { type: Function, required: true },
     status: { type: Object, default: null },
@@ -33,6 +34,7 @@ export default {
     'export-layout',
     'toggle-fullscreen',
     'update-mode',
+    'update-commands',
     'show-hardware',
     'open-smtp',
     'add-event',
@@ -70,6 +72,7 @@ export default {
         slotKey: slot.key,
         size: slot.size,
         mode: this.layout[slot.key] || 'empty',
+        commands: this.slotCommands?.[slot.key] || [],
         fullscreen: this.fullscreen,
         editMode: this.editMode,
         status: this.status,
@@ -129,6 +132,7 @@ export default {
             :style="cardStyle(slot)"
             :class="{ 'is-clock-slot': slot.key === 'centerTop' && layout[slot.key] === 'clock' }"
             @update-mode="(key, mode) => $emit('update-mode', key, mode)"
+            @update-commands="(key, commands) => $emit('update-commands', key, commands)"
             @show-hardware="$emit('show-hardware')"
             @open-smtp="$emit('open-smtp')"
             @add-event="$emit('add-event')"
@@ -148,6 +152,7 @@ export default {
           v-bind="cardProps(slot)"
           class="bottom-card"
           @update-mode="(key, mode) => $emit('update-mode', key, mode)"
+          @update-commands="(key, commands) => $emit('update-commands', key, commands)"
           @show-hardware="$emit('show-hardware')"
           @open-smtp="$emit('open-smtp')"
           @add-event="$emit('add-event')"

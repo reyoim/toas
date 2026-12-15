@@ -27,6 +27,7 @@ export default {
 </script>
 
 <template>
+  <Teleport to="body">
   <transition name="fade">
     <div v-if="open" class="modal-mask">
       <div class="modal about-modal">
@@ -47,7 +48,7 @@ export default {
           <div class="about-grid">
             <div class="about-item">
               <span>版本</span>
-              <strong>v{{ info?.appVersion || '1.0.2' }}</strong>
+              <strong>v{{ info?.appVersion || '1.0.3' }}</strong>
             </div>
             <div class="about-item">
               <span>Electron</span>
@@ -67,6 +68,7 @@ export default {
       </div>
     </div>
   </transition>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -109,7 +111,7 @@ export default {
 
 .about-grid {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 10px;
 }
 

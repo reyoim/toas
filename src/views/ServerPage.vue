@@ -1,6 +1,7 @@
 <script>
 import { serverSession, setServerConnected } from '../utils/serverSession'
 import { showDialog } from '../utils/dialog'
+import CommandField from '../components/CommandField.vue'
 
 function emptyServer() {
   return { id: '', name: '', host: '', port: 22, username: 'root', password: '' }
@@ -8,6 +9,7 @@ function emptyServer() {
 
 export default {
   name: 'ServerPage',
+  components: { CommandField },
   data() {
     return {
       servers: [],
@@ -321,13 +323,13 @@ export default {
 
         <div class="command-row">
           <span class="prompt">$</span>
-          <input
+          <CommandField
             ref="commandInput"
             v-model="command"
             class="command-input"
+            plain
             :disabled="!connected"
             placeholder="输入命令后回车执行"
-            spellcheck="false"
             @keydown="onCommandKeydown"
           />
           <button class="btn sm primary" type="button" :disabled="!connected" @click="sendCommand">执行</button>
@@ -335,6 +337,7 @@ export default {
       </section>
     </div>
 
+    <Teleport to="body">
     <transition name="fade">
       <div v-if="formOpen" class="modal-mask">
         <div class="modal">
@@ -374,6 +377,7 @@ export default {
         </div>
       </div>
     </transition>
+    </Teleport>
   </div>
 </template>
 

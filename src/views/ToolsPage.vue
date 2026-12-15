@@ -364,7 +364,7 @@ export default {
         v-model="keyword"
         class="input search-input"
         type="search"
-        placeholder="搜索工具，例如：json、格式化、utf8、时间戳、base64、进制、单位、IP、经纬度"
+        placeholder="搜索工具，例如：json、格式化、utf8、时间戳、base64、进制、单位"
       />
     </div>
 
@@ -533,7 +533,7 @@ export default {
 .tools-page {
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .search-bar {
@@ -541,43 +541,52 @@ export default {
 }
 
 .search-input {
-  height: 40px;
+  height: 42px;
+  padding: 0 14px;
   font-size: 13px;
+  border-radius: 10px;
 }
 
 .tools-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+  gap: 14px;
 }
 
 .tool-card {
   display: flex;
   align-items: center;
-  gap: 12px;
-  padding: 16px 14px;
+  gap: 14px;
+  padding: 18px 16px;
   cursor: pointer;
-  min-height: 86px;
-  transition: transform var(--transition), box-shadow var(--transition), border-color var(--transition);
+  min-height: 92px;
+  transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1), border-color 240ms ease;
 }
 
 .tool-card:hover {
-  transform: translateY(-2px);
+  transform: translateY(-3px);
+}
+
+.tool-card:hover .tool-badge {
+  background: var(--primary);
+  color: #fff;
+  transform: scale(1.04);
 }
 
 .tool-badge {
   flex: none;
-  width: 40px;
-  height: 40px;
+  width: 42px;
+  height: 42px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 10px;
+  border-radius: 11px;
   background: var(--primary-soft);
   color: var(--primary);
   font-size: 13px;
   font-weight: 700;
   font-family: "Cascadia Mono", Consolas, monospace;
+  transition: background 220ms ease, color 220ms ease, transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .tool-info {
@@ -628,6 +637,10 @@ export default {
   min-height: 38px;
 }
 
+.tool-detail-header > .btn {
+  justify-self: start;
+}
+
 .tool-detail-header h2 {
   margin: 0;
   font-size: 18px;
@@ -640,7 +653,8 @@ export default {
 }
 
 .tool-detail-card {
-  padding: 18px;
+  padding: 20px;
+  border-radius: 14px;
 }
 
 .tool-detail-card .tool-body {

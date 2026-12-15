@@ -2,7 +2,8 @@
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 
 const props = defineProps({
-  count: { type: Number, required: true }
+  count: { type: Number, required: true },
+  labels: { type: Array, default: () => [] }
 })
 
 const emit = defineEmits(['change'])
@@ -82,7 +83,7 @@ defineExpose({ goTo, next, prev, active })
         :aria-label="`第 ${i} 页`"
         @click="goTo(i - 1)"
       >
-        <span class="fp-dot-label">{{ i }}</span>
+        <span class="fp-dot-label">{{ labels[i - 1] || i }}</span>
       </button>
     </div>
   </div>
@@ -97,7 +98,7 @@ defineExpose({ goTo, next, prev, active })
 
 .fp-track {
   height: 100%;
-  transition: transform 720ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  transition: transform 820ms cubic-bezier(0.22, 1, 0.36, 1);
   will-change: transform;
 }
 
@@ -108,49 +109,59 @@ defineExpose({ goTo, next, prev, active })
   transform: translateY(-50%);
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 8px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.78);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+  backdrop-filter: blur(8px);
   z-index: 20;
 }
 
 .fp-dot {
   position: relative;
-  width: 12px;
-  height: 12px;
+  width: 8px;
+  height: 8px;
   padding: 0;
   border: none;
-  border-radius: 50%;
-  background: rgba(47, 111, 237, 0.22);
+  border-radius: 999px;
+  background: rgba(47, 111, 237, 0.2);
   cursor: pointer;
-  transition: background var(--transition), transform var(--transition);
+  transition: background 300ms ease, transform 300ms cubic-bezier(0.22, 1, 0.36, 1), height 380ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 300ms ease;
 }
 
 .fp-dot:hover {
-  background: rgba(47, 111, 237, 0.5);
-  transform: scale(1.15);
+  background: rgba(47, 111, 237, 0.46);
+  transform: scale(1.12);
 }
 
 .fp-dot.active {
-  background: var(--primary);
-  box-shadow: 0 0 0 4px rgba(47, 111, 237, 0.16);
+  height: 26px;
+  background: linear-gradient(180deg, var(--primary), #5b8def);
+  box-shadow: 0 2px 8px rgba(47, 111, 237, 0.35);
 }
 
 .fp-dot-label {
   position: absolute;
-  left: 20px;
+  right: 18px;
   top: 50%;
-  transform: translateY(-50%);
-  padding: 2px 7px;
+  transform: translateY(-50%) translateX(4px);
+  padding: 3px 9px;
   border-radius: 6px;
   background: var(--text);
   color: #fff;
   font-size: 11px;
+  white-space: nowrap;
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--transition);
+  transition: opacity 260ms ease, transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .fp-dot:hover .fp-dot-label {
   opacity: 1;
+  transform: translateY(-50%) translateX(0);
 }
 
 @media (max-width: 720px) {

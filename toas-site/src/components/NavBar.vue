@@ -48,12 +48,13 @@ onBeforeUnmount(() => {
   right: 0;
   z-index: 50;
   border-bottom: 1px solid transparent;
-  transition: background var(--transition), border-color var(--transition);
+  transition: background var(--transition), border-color var(--transition), backdrop-filter var(--transition);
 }
 
 .nav.solid {
-  background: rgba(255, 255, 255, 0.95);
+  background: rgba(255, 255, 255, 0.88);
   border-bottom: 1px solid var(--border);
+  backdrop-filter: blur(10px);
 }
 
 .nav-inner {
@@ -78,6 +79,11 @@ onBeforeUnmount(() => {
   width: 28px;
   height: 28px;
   border-radius: 7px;
+  transition: transform var(--transition);
+}
+
+.brand:hover .brand-logo {
+  transform: scale(1.06);
 }
 
 .nav-links {
@@ -88,9 +94,23 @@ onBeforeUnmount(() => {
 }
 
 .nav-link {
+  position: relative;
   color: var(--text-2);
   font-size: 14px;
   transition: color var(--transition);
+}
+
+.nav-link::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -6px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--primary);
+  transform: scaleX(0);
+  transition: transform var(--transition);
 }
 
 .nav-link:hover {
@@ -100,6 +120,10 @@ onBeforeUnmount(() => {
 .nav-link.active {
   color: var(--primary);
   font-weight: 500;
+}
+
+.nav-link.active::after {
+  transform: scaleX(1);
 }
 
 .nav-cta {

@@ -36,10 +36,20 @@ const points = [
         <div class="term-body mono">
           <p class="term-line muted">$ ssh root@127.0.0.1 -p 22</p>
           <p class="term-line">Last login: Tue Dec 16 09:12:03 2026</p>
-          <p class="term-line">root@toas:~# <span class="cmd">systemctl status toas</span></p>
+          <p class="term-line"><span class="prompt">root@toas:~# </span><span class="cmd" style="--chars: 21ch">systemctl status toas</span></p>
           <p class="term-line">● toas.service - ToAS工具箱 服务</p>
-          <p class="term-line">   Active: <span class="green">active (running)</span></p>
-          <p class="term-line">root@toas:~# <span class="cursor"></span></p>
+          <p class="term-line">   Loaded: loaded (/etc/systemd/system/toas.service)</p>
+          <p class="term-line">   Active: <span class="green">active (running)</span> since Tue 09:12:03</p>
+          <p class="term-line">  Memory: 24.6M</p>
+          <p class="term-line"><span class="prompt">root@toas:~# </span><span class="cmd" style="--chars: 5ch">df -h</span></p>
+          <p class="term-line">Filesystem      Size  Used Avail Use% Mounted on</p>
+          <p class="term-line">/dev/sda1       100G   32G   68G  32% /</p>
+          <p class="term-line">tmpfs           3.9G  1.2M  3.9G   1% /run</p>
+          <p class="term-line"><span class="prompt">root@toas:~# </span><span class="cmd" style="--chars: 6ch">free -h</span></p>
+          <p class="term-line">              total        used        free      shared  buff/cache   available</p>
+          <p class="term-line">Mem:          3.8Gi       1.4Gi       1.1Gi        96Mi       1.3Gi       2.1Gi</p>
+          <p class="term-line">Swap:         2.0Gi          0B       2.0Gi</p>
+          <p class="term-line"><span class="prompt">root@toas:~# </span><span class="cursor"></span></p>
         </div>
       </div>
     </div>
@@ -118,6 +128,7 @@ const points = [
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-height: 310px;
   font-size: 13px;
   line-height: 1.7;
 }
@@ -134,8 +145,63 @@ const points = [
   color: #86efac;
 }
 
+.term-line .prompt {
+  color: #d1d5db;
+}
+
 .term-line .cmd {
+  display: inline-block;
+  overflow: hidden;
+  vertical-align: bottom;
+  white-space: nowrap;
   color: #93c5fd;
+}
+
+/* 终端逐行输出 + 命令逐字输入动画，整体约 6.5 秒 */
+.active .term-line {
+  animation: term-line-in 380ms ease both;
+}
+
+.active .term-line:nth-child(1) { animation-delay: 0.1s; }
+.active .term-line:nth-child(2) { animation-delay: 0.4s; }
+.active .term-line:nth-child(3) { animation-delay: 0.7s; }
+.active .term-line:nth-child(4) { animation-delay: 2.2s; }
+.active .term-line:nth-child(5) { animation-delay: 2.45s; }
+.active .term-line:nth-child(6) { animation-delay: 2.7s; }
+.active .term-line:nth-child(7) { animation-delay: 2.95s; }
+.active .term-line:nth-child(8) { animation-delay: 3.2s; }
+.active .term-line:nth-child(9) { animation-delay: 4s; }
+.active .term-line:nth-child(10) { animation-delay: 4.25s; }
+.active .term-line:nth-child(11) { animation-delay: 4.5s; }
+.active .term-line:nth-child(12) { animation-delay: 4.75s; }
+.active .term-line:nth-child(13) { animation-delay: 5.6s; }
+.active .term-line:nth-child(14) { animation-delay: 5.75s; }
+.active .term-line:nth-child(15) { animation-delay: 5.9s; }
+.active .term-line:nth-child(16) { animation-delay: 6.1s; }
+
+.active .term-line .cmd {
+  animation: term-type 1.3s steps(21) both;
+  animation-delay: 0.8s;
+}
+
+.active .term-line:nth-child(8) .cmd {
+  animation: term-type 0.6s steps(5) both;
+  animation-delay: 3.3s;
+}
+
+.active .term-line:nth-child(12) .cmd {
+  animation: term-type 0.65s steps(6) both;
+  animation-delay: 4.85s;
+}
+
+@keyframes term-line-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes term-type {
+  from { width: 0; }
+  to { width: var(--chars, 21ch); }
 }
 
 .cursor {

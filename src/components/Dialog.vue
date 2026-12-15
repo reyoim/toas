@@ -71,8 +71,9 @@ export default {
 </script>
 
 <template>
+  <Teleport to="body">
   <transition name="fade">
-    <div v-if="modelValue" class="modal-mask">
+    <div v-if="modelValue" class="modal-mask dialog-mask">
       <div class="dialog">
         <div class="dialog-title">{{ title }}</div>
         <div class="dialog-message">{{ message }}</div>
@@ -86,9 +87,15 @@ export default {
       </div>
     </div>
   </transition>
+  </Teleport>
 </template>
 
 <style scoped>
+/* 确认弹窗层级高于其他 modal，确保在任意弹窗上方显示 */
+.dialog-mask {
+  z-index: 1000;
+}
+
 .dialog {
   width: min(420px, 100%);
   padding: 20px;

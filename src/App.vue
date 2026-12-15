@@ -31,11 +31,12 @@ const PANEL_MODES = [
   { value: 'cpuTemperature', label: 'CPU 温度' },
   { value: 'gpuFrequency', label: 'GPU 频率' },
   { value: 'gpuTemperature', label: 'GPU 温度' },
+  { value: 'commands', label: '快捷命令' },
   { value: 'empty', label: '空白' }
 ]
 
 // 同尺寸卡片共享可切换的内容模式
-const COMPACT_MODES = ['clock', 'usage', 'memory', 'disk', 'network', 'uptime', 'todayEvents', 'host', 'gpu', 'nextEvent', 'version', 'cpuFrequency', 'cpuTemperature', 'gpuFrequency', 'gpuTemperature', 'empty']
+const COMPACT_MODES = ['clock', 'usage', 'memory', 'disk', 'network', 'uptime', 'todayEvents', 'host', 'gpu', 'nextEvent', 'version', 'cpuFrequency', 'cpuTemperature', 'gpuFrequency', 'gpuTemperature', 'commands', 'empty']
 
 const LAYOUT_SLOTS = [
   { key: 'leftTop', area: 'top', column: 0, flex: '3 1 0', size: 'large' },
@@ -159,6 +160,7 @@ export default {
       dayEventsDate: '',
       dayEventsOpen: false,
       layout: { ...DEFAULT_LAYOUT },
+      quickCommands: {},
       previousRoute: '',
       iOnlyEditing: false,
       menus: [
@@ -411,6 +413,7 @@ export default {
         layoutColumns: this.layoutColumns,
         bottomSlots: BOTTOM_SLOTS,
         layout: this.layout,
+        slotCommands: this.quickCommands,
         modeLabel: this.modeLabel,
         modeOptions: this.modeOptions,
         status: this.status,
@@ -431,6 +434,7 @@ export default {
         'export-layout': this.exportLayout,
         'toggle-fullscreen': () => this.api?.toggleFullscreen?.(),
         'update-mode': this.setSlotMode,
+        'update-commands': this.setSlotCommands,
         'show-hardware': () => { this.hardwareModalOpen = true },
         'open-smtp': () => { this.smtpOpen = true },
         'add-event': () => this.openDiaryForm(),
@@ -574,6 +578,17 @@ export default {
       this.layoutDirty = true
       this.layoutMessage = '布局已修改，点击“保存”后写入文件'
     },
+    async loadQuickCommands() {
+      if (!this.api?.getQuickCommands) return
+      const data = await this.api.getQuickCommands()
+      this.quickCommands = data && typeof data === 'object' ? data : {}
+    },
+    async setSlotCommands(key, commands) {
+      const next = { ...this.quickCommands, [key]: commands }
+      this.quickCommands = next
+      const result = await this.api?.saveQuickCommands?.(clone(next))
+      if (result?.ok && result.commands) this.quickCommands = result.commands
+    },
     toggleMenu(name) {
       this.activeMenu = this.activeMenu === name ? '' : name
     },
@@ -682,6 +697,7 @@ export default {
       Object.assign(this.layout, this.normalizeLayout(data.layout))
       this.layoutDirty = false
       this.layoutMessage = ''
+      await this.loadQuickCommands()
     },
     async changeLayout(event) {
       const name = event.target.value
@@ -694,7 +710,7 @@ export default {
     },
     async saveLayout() {
       if (!this.api?.saveLayout) return
-      const data = await this.api.saveLayout(this.currentLayoutFile, { ...this.layout })
+      const data = await this.api.saveLayout(this.currentLayoutFile, clone(this.layout))
       if (!data?.ok) {
         this.layoutMessage = data?.error || '保存失败'
         return
@@ -733,7 +749,7 @@ export default {
     },
     async exportLayout() {
       if (!this.api?.exportLayout) return
-      const data = await this.api.exportLayout(this.currentLayoutFile, { ...this.layout })
+      const data = await this.api.exportLayout(this.currentLayoutFile, clone(this.layout))
       if (data?.canceled) return
       this.layoutMessage = data?.ok ? `已导出到 ${data.path}` : data?.error || '导出失败'
     },

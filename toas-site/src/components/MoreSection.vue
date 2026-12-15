@@ -69,7 +69,7 @@ const buildTotal = buildItems.reduce((s, r) => s + r.price, 0)
             <span class="more-index">0{{ i + 1 }}</span>
             <h3>{{ f.t }}</h3>
             <p>{{ f.d }}</p>
-            <span class="brief-hint">悬停查看详情</span>
+            <span class="brief-hint">鼠标悬停查看详情</span>
           </div>
 
           <!-- 展开态 -->
@@ -138,7 +138,7 @@ const buildTotal = buildItems.reduce((s, r) => s + r.price, 0)
 
 <style scoped>
 .more {
-  background: var(--bg);
+  background: var(--bg-soft);
 }
 
 .hl-bg {
@@ -216,9 +216,11 @@ const buildTotal = buildItems.reduce((s, r) => s + r.price, 0)
 
 .brief-hint {
   margin-top: auto;
-  color: var(--text-3);
+  width: 100%;
+  text-align: center;
+  color: var(--primary);
   font-size: 11.5px;
-  opacity: 0.7;
+  opacity: 0.85;
 }
 
 .card-full {
@@ -467,12 +469,11 @@ const buildTotal = buildItems.reduce((s, r) => s + r.price, 0)
 }
 
 .reveal {
-  opacity: 0;
+  opacity: 1;
 }
 
 .active .reveal {
-  opacity: 1;
-  animation: reveal-in 0.6s ease backwards;
+  animation: reveal-in 0.5s ease both;
   animation-delay: var(--d, 0ms);
 }
 

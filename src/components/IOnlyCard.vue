@@ -2,6 +2,11 @@
 import { formatBytes, formatDuration, formatFrequencyMhz, formatTemperature, pad } from '../utils/format'
 import { eventOccursOnDate, formatEventFrequency, formatTriggerMode } from '../utils/events'
 import { serverSession, setServerConnected } from '../utils/serverSession'
+import { actionTypeLabel, normalizeAction } from '../utils/action'
+import { showDialog } from '../utils/dialog'
+import CommandField from './CommandField.vue'
+import ActionInput from './ActionInput.vue'
+import ActionRunner from './ActionRunner.vue'
 
 const METRIC_META = {
   cpuFrequency: { label: 'CPU 频率', unit: '频率', format: (v) => formatFrequencyMhz(v), color: '#2f6fed' },
@@ -14,6 +19,7 @@ const CALENDAR_WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
 
 export default {
   name: 'IOnlyCard',
+  components: { CommandField, ActionInput, ActionRunner },
   props: {
     slotKey: { type: String, required: true },
     mode: { type: String, default: 'empty' },
@@ -28,10 +34,12 @@ export default {
     clockTime: { type: String, default: '' },
     clockDate: { type: String, default: '' },
     modeLabel: { type: Function, required: true },
-    options: { type: Array, default: () => [] }
+    options: { type: Array, default: () => [] },
+    commands: { type: Array, default: () => [] }
   },
   emits: [
     'update-mode',
+    'update-commands',
     'show-hardware',
     'open-smtp',
     'add-event',
@@ -59,7 +67,15 @@ export default {
       commandHistory: [],
       historyIndex: -1,
       connecting: false,
-      terminalEl: null
+      terminalEl: null,
+      commandsOpen: false,
+      commandDraft: [],
+      commandsSnapshot: '',
+      editingCommandIndex: null,
+      editingCommand: { label: '', steps: [] },
+      editorSnapshot: '',
+      commandResult: null,
+      commandResultTimer: null
     }
   },
   computed: {
@@ -141,6 +157,35 @@ export default {
         { label: '可用内存', value: mem ? formatBytes(mem.free) : '—' },
         { label: '可用磁盘', value: this.statusStorage ? formatBytes(this.statusStorage.free) : '—' }
       ]
+    },
+    // 全屏时系统卡片额外展示一行信息，避免大卡片留白过多
+    systemDisplayStats() {
+      if (!this.fullscreen) return this.systemStats
+      const display = this.status?.display
+      const resolution = display
+        ? `${display.width}×${display.height}${display.refreshRate ? ` @${display.refreshRate}Hz` : ''}`
+        : '—'
+      return [
+        ...this.systemStats,
+        { label: '屏幕分辨率', value: resolution },
+        { label: '内存总量', value: this.statusMemory ? formatBytes(this.statusMemory.total) : '—' }
+      ]
+    },
+    // 快捷命令卡片固定提供四个动作按钮，每个按钮支持分步执行
+    commandButtons() {
+      const list = Array.isArray(this.commands) ? this.commands : []
+      return Array.from({ length: 4 }, (_, index) => {
+        const item = list[index] && typeof list[index] === 'object' ? list[index] : {}
+        let steps = Array.isArray(item.steps) ? item.steps.map((step) => normalizeAction(step)) : []
+        if (!steps.length) {
+          const single = normalizeAction(item)
+          steps = single.type !== 'none' || single.value ? [single] : []
+        }
+        return {
+          label: String(item.label || ''),
+          steps
+        }
+      })
     },
     // CPU / 内存使用率固定保留在系统卡片底部，避免因高度不足被挤出可视区域
     systemUsage() {
@@ -290,6 +335,7 @@ export default {
     this.stopSshOutput?.()
     this.stopSshClosed?.()
     this.resizeObserver?.disconnect()
+    if (this.commandResultTimer) clearTimeout(this.commandResultTimer)
   },
   methods: {
     pad,
@@ -374,6 +420,115 @@ export default {
     // ---------- 事件 ----------
     onEventClick(event) {
       this.$emit('click-event', event)
+    },
+    // ---------- 快捷命令 ----------
+    openCommandsConfig() {
+      this.commandDraft = this.commandButtons.map((item) => ({
+        label: item.label,
+        steps: item.steps.length ? item.steps.map((step) => ({ ...step })) : [{ type: 'command', value: '', keepRunning: false }]
+      }))
+      this.commandsSnapshot = JSON.stringify(this.commandDraft)
+      this.editingCommandIndex = null
+      this.commandsOpen = true
+    },
+    isCommandsDirty() {
+      return JSON.stringify(this.commandDraft) !== this.commandsSnapshot
+    },
+    async cancelCommandsConfig() {
+      if (this.isCommandsDirty()) {
+        const confirmed = await showDialog({
+          title: '未保存的快捷动作',
+          message: '快捷动作设置有未保存的修改，确定放弃并关闭吗？',
+          confirmText: '放弃修改',
+          cancelText: '取消'
+        })
+        if (!confirmed) return
+      }
+      this.commandDraft = []
+      this.editingCommandIndex = null
+      this.commandsOpen = false
+    },
+    commandSummary(item) {
+      const steps = Array.isArray(item.steps) ? item.steps : []
+      const active = steps.filter((step) => step.type !== 'none' && (String(step.value || '').trim() || step.type === 'wait'))
+      if (!active.length) return '未设置动作'
+      if (active.length === 1) return `${actionTypeLabel(active[0].type)}：${active[0].value || '—'}`
+      return `分步执行 · ${active.length} 步`
+    },
+    openCommandEditor(index) {
+      const item = this.commandDraft[index]
+      if (!item) return
+      this.editingCommandIndex = index
+      this.editingCommand = {
+        label: item.label,
+        steps: item.steps.length ? item.steps.map((step) => ({ ...step })) : [{ type: 'command', value: '', keepRunning: false }]
+      }
+      this.editorSnapshot = JSON.stringify(this.editingCommand)
+    },
+    async closeCommandEditor() {
+      if (JSON.stringify(this.editingCommand) !== this.editorSnapshot) {
+        const confirmed = await showDialog({
+          title: '未保存的修改',
+          message: `按钮 ${this.editingCommandIndex + 1} 的配置尚未保存，确定放弃并返回吗？`,
+          confirmText: '放弃修改',
+          cancelText: '取消'
+        })
+        if (!confirmed) return
+      }
+      this.editingCommandIndex = null
+    },
+    addCommandStep() {
+      if (!Array.isArray(this.editingCommand.steps)) this.editingCommand.steps = []
+      this.editingCommand.steps.push({ type: 'command', value: '', keepRunning: false })
+    },
+    async removeCommandStep(index) {
+      if (!Array.isArray(this.editingCommand.steps) || this.editingCommand.steps.length <= 1) return
+      const step = this.editingCommand.steps[index]
+      const action = normalizeAction(step)
+      const confirmed = await showDialog({
+        title: '删除步骤',
+        message: `确定删除第 ${index + 1} 步（${actionTypeLabel(action.type)}）吗？`,
+        confirmText: '删除',
+        cancelText: '取消'
+      })
+      if (!confirmed) return
+      this.editingCommand.steps.splice(index, 1)
+    },
+    saveCommandEditor() {
+      const index = this.editingCommandIndex
+      if (index === null) return
+      const item = this.commandDraft[index]
+      if (!item) return
+      item.label = String(this.editingCommand.label || '').trim().slice(0, 20)
+      item.steps = (Array.isArray(this.editingCommand.steps) ? this.editingCommand.steps : []).map((step) => {
+        const action = normalizeAction(step)
+        return { type: action.type, value: action.value.slice(0, 500), keepRunning: action.keepRunning }
+      })
+      this.editingCommandIndex = null
+    },
+    saveCommands() {
+      const normalized = this.commandDraft.map((item) => ({
+        label: String(item.label || '').trim().slice(0, 20),
+        steps: (Array.isArray(item.steps) ? item.steps : []).map((step) => {
+          const action = normalizeAction(step)
+          return {
+            type: action.type,
+            value: action.value.slice(0, 500),
+            keepRunning: action.keepRunning
+          }
+        })
+      }))
+      this.$emit('update-commands', this.slotKey, normalized)
+      this.commandsOpen = false
+      this.editingCommandIndex = null
+    },
+    showCommandResult(result) {
+      this.commandResult = result
+      if (this.commandResultTimer) clearTimeout(this.commandResultTimer)
+      this.commandResultTimer = setTimeout(() => {
+        this.commandResult = null
+        this.commandResultTimer = null
+      }, 4000)
     },
     // ---------- 服务器 ----------
     async loadServerConfig() {
@@ -568,6 +723,10 @@ export default {
           <button class="mini-btn" type="button" title="邮件提醒配置" @click="$emit('open-smtp')">邮件</button>
         </template>
 
+        <template v-else-if="mode === 'commands'">
+          <button class="mini-btn" type="button" title="设置四个快捷命令" @click="openCommandsConfig">设置</button>
+        </template>
+
         <template v-else-if="mode === 'server'">
           <select class="mini-select" :value="activeServerId" @change="selectServer">
             <option v-if="!servers.length" value="">未配置</option>
@@ -595,37 +754,99 @@ export default {
         </select>
       </div>
 
-      <div v-if="mode === 'server' && serverConfigOpen" class="modal-mask server-mask">
-        <div class="server-popover" @click.stop>
-          <div class="popover-title">服务器配置</div>
-          <label class="field">
-            <span class="label">名称</span>
-            <input v-model="serverForm.name" class="input" placeholder="默认服务器" />
-          </label>
-          <label class="field">
-            <span class="label">地址</span>
-            <input v-model="serverForm.host" class="input" placeholder="192.168.1.1" />
-          </label>
-          <div class="popover-row">
-            <label class="field">
-              <span class="label">端口</span>
-              <input v-model.number="serverForm.port" class="input" type="number" />
-            </label>
-            <label class="field">
-              <span class="label">用户名</span>
-              <input v-model="serverForm.username" class="input" placeholder="root" />
-            </label>
-          </div>
-          <label class="field">
-            <span class="label">密码</span>
-            <input v-model="serverForm.password" class="input" type="password" placeholder="密码" />
-          </label>
-          <div class="row between">
-            <button class="btn sm" type="button" @click="serverConfigOpen = false">取消</button>
-            <button class="btn sm primary" type="button" @click="saveServerConfig">保存配置</button>
+      <Teleport to="body">
+        <div v-if="mode === 'commands' && commandsOpen && editingCommandIndex === null" class="modal-mask server-mask">
+          <div class="server-popover command-popover" @click.stop>
+            <div class="popover-title">快捷动作设置</div>
+            <div class="command-list">
+              <button
+                v-for="(item, index) in commandDraft"
+                :key="index"
+                class="command-list-item"
+                type="button"
+                @click="openCommandEditor(index)"
+              >
+                <span class="command-list-label truncate">{{ item.label || `按钮 ${index + 1}` }}</span>
+                <span class="command-list-summary truncate">{{ commandSummary(item) }}</span>
+                <span class="command-list-arrow">›</span>
+              </button>
+            </div>
+            <div class="row between">
+              <button class="btn sm" type="button" @click="cancelCommandsConfig">取消</button>
+              <button class="btn sm primary" type="button" @click="saveCommands">保存设置</button>
+            </div>
           </div>
         </div>
-      </div>
+      </Teleport>
+
+      <Teleport to="body">
+        <div v-if="mode === 'commands' && commandsOpen && editingCommandIndex !== null" class="modal-mask server-mask">
+          <div class="server-popover command-popover" @click.stop>
+            <div class="popover-title command-edit-head">
+              <span>配置按钮 {{ editingCommandIndex + 1 }}</span>
+              <button class="btn sm command-add-step" type="button" @click="addCommandStep">添加步骤</button>
+            </div>
+            <input v-model="editingCommand.label" class="input command-label-input" :placeholder="`按钮 ${editingCommandIndex + 1} 名称`" maxlength="20" />
+            <div class="command-steps">
+              <div v-for="(step, stepIndex) in editingCommand.steps" :key="stepIndex" class="command-step-row">
+                <span class="command-step-index">{{ stepIndex + 1 }}</span>
+                <ActionInput
+                  v-model:type="step.type"
+                  v-model:value="step.value"
+                  v-model:keep-running="step.keepRunning"
+                  :allow-stop-keep="false"
+                  stacked
+                />
+                <button
+                  v-if="editingCommand.steps.length > 1"
+                  class="icon-btn command-step-remove"
+                  type="button"
+                  title="删除步骤"
+                  @click="removeCommandStep(stepIndex)"
+                >✕</button>
+              </div>
+            </div>
+            <div class="row between">
+              <button class="btn sm" type="button" @click="closeCommandEditor">返回</button>
+              <button class="btn sm primary" type="button" @click="saveCommandEditor">保存</button>
+            </div>
+          </div>
+        </div>
+      </Teleport>
+
+      <Teleport to="body">
+        <div v-if="mode === 'server' && serverConfigOpen" class="modal-mask server-mask">
+          <div class="server-popover" @click.stop>
+            <div class="popover-title">服务器配置</div>
+            <label class="field">
+              <span class="label">名称</span>
+              <input v-model="serverForm.name" class="input" placeholder="默认服务器" />
+            </label>
+            <label class="field">
+              <span class="label">地址</span>
+              <input v-model="serverForm.host" class="input" placeholder="192.168.1.1" />
+            </label>
+            <div class="popover-row">
+              <label class="field">
+                <span class="label">端口</span>
+                <input v-model.number="serverForm.port" class="input" type="number" />
+              </label>
+              <label class="field">
+                <span class="label">用户名</span>
+                <input v-model="serverForm.username" class="input" placeholder="root" />
+              </label>
+            </div>
+            <label class="field">
+              <span class="label">密码</span>
+              <input v-model="serverForm.password" class="input" type="password" placeholder="密码" />
+            </label>
+            <div class="row between">
+              <button class="btn sm" type="button" @click="serverConfigOpen = false">取消</button>
+              <button class="btn sm primary" type="button" @click="saveServerConfig">保存配置</button>
+            </div>
+          </div>
+        </div>
+      </Teleport>
     </header>
 
     <div class="card-body" :class="{ 'calendar-compact': shortCard && mode === 'calendar' }">
@@ -633,7 +854,7 @@ export default {
       <template v-if="mode === 'system'">
         <div class="system-card">
           <div class="system-grid">
-            <div v-for="item in systemStats" :key="item.label" class="system-item">
+            <div v-for="item in systemDisplayStats" :key="item.label" class="system-item">
               <span class="stat-label">{{ item.label }}</span>
               <span class="stat-value truncate" :title="item.value">{{ item.value }}</span>
             </div>
@@ -779,17 +1000,33 @@ export default {
           </div>
           <div class="command-row">
             <span class="prompt">$</span>
-            <input
+            <CommandField
               ref="commandInput"
               v-model="command"
               class="command-input"
+              plain
               :disabled="!connected"
               placeholder="输入命令，回车执行；↑↓ 切换历史"
-              spellcheck="false"
               @keydown="onCommandKeydown"
             />
             <button class="mini-btn primary" type="button" :disabled="!connected" @click="sendCommand">执行</button>
           </div>
+        </div>
+      </template>
+
+      <!-- 快捷命令：四个可配置按钮 -->
+      <template v-else-if="mode === 'commands'">
+        <div class="commands-panel">
+          <ActionRunner
+            v-for="(item, index) in commandButtons"
+            :key="index"
+            :steps="item.steps"
+            :label="item.label || `动作 ${index + 1}`"
+            @result="showCommandResult"
+          />
+        </div>
+        <div v-if="commandResult" class="command-result" :class="{ error: !commandResult.ok }">
+          {{ commandResult.text }}
         </div>
       </template>
 
@@ -2331,6 +2568,229 @@ export default {
 .metric-value {
   font-weight: 700;
   letter-spacing: -0.3px;
+}
+
+/* ---------------- 快捷命令 ---------------- */
+.commands-panel {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  height: 100%;
+  min-height: 0;
+}
+
+.cmd-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  min-height: 0;
+  padding: 4px 6px;
+  border: 1px solid #e3eaf5;
+  border-radius: 9px;
+  background: linear-gradient(180deg, #ffffff, #f8faff);
+  color: #1f2a3d;
+  font-family: inherit;
+  cursor: pointer;
+  transition: border-color 0.18s ease, background 0.18s ease, transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.cmd-btn:hover:not(:disabled) {
+  border-color: rgba(47, 111, 237, 0.45);
+  background: rgba(47, 111, 237, 0.06);
+  box-shadow: 0 4px 12px -8px rgba(47, 111, 237, 0.7);
+  transform: translateY(-1px);
+}
+
+.cmd-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.cmd-btn:disabled {
+  cursor: default;
+}
+
+.cmd-btn.empty {
+  border-style: dashed;
+  background: #fafcff;
+  color: var(--text-3);
+}
+
+.cmd-btn.running {
+  border-color: var(--primary);
+  background: rgba(47, 111, 237, 0.08);
+}
+
+.cmd-btn-label {
+  max-width: 100%;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.cmd-btn-meta {
+  font-size: 9.5px;
+  color: var(--text-3);
+}
+
+.cmd-btn:not(.empty) .cmd-btn-meta {
+  color: var(--primary);
+}
+
+.command-result {
+  position: absolute;
+  left: 12px;
+  right: 12px;
+  bottom: 8px;
+  z-index: 4;
+  padding: 4px 8px;
+  border-radius: 7px;
+  background: rgba(16, 185, 129, 0.12);
+  border: 1px solid rgba(16, 185, 129, 0.25);
+  color: #0f7a55;
+  font-size: 10px;
+  line-height: 1.3;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: menu-in 200ms ease both;
+}
+
+.command-result.error {
+  background: rgba(239, 68, 68, 0.1);
+  border-color: rgba(239, 68, 68, 0.25);
+  color: #b91c1c;
+}
+
+.command-popover {
+  width: 480px;
+  max-height: calc(100vh - 80px);
+  overflow: auto;
+}
+
+.command-edit-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.command-edit-head .command-add-step {
+  flex: none;
+}
+
+.command-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.command-list-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-soft);
+  color: var(--text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 200ms ease, background 200ms ease, transform 200ms ease;
+}
+
+.command-list-item:hover {
+  border-color: rgba(47, 111, 237, 0.32);
+  background: rgba(47, 111, 237, 0.05);
+  transform: translateX(2px);
+}
+
+.command-list-label {
+  flex: none;
+  max-width: 130px;
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.command-list-summary {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.command-list-arrow {
+  flex: none;
+  color: var(--text-3);
+  font-size: 16px;
+  line-height: 1;
+}
+
+.command-label-input {
+  height: 32px;
+  font-size: 12.5px;
+}
+
+.command-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.command-step-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.command-step-index {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 10px;
+  font-weight: 600;
+}
+
+.command-step-row :deep(.action-input) {
+  flex: 1;
+  min-width: 0;
+}
+
+.command-step-remove {
+  flex: none;
+  margin-top: 4px;
+  width: 22px;
+  height: 22px;
+  font-size: 11px;
+}
+
+.command-add-step {
+  flex: none;
+}
+
+.command-config-row .input {
+  height: 28px;
+  font-size: 12px;
+}
+
+.command-input-field {
+  font-family: "Cascadia Mono", Consolas, monospace;
+}
+
+.card-body {
+  position: relative;
 }
 
 /* 空白卡片 */

@@ -1,5 +1,6 @@
 <script setup>
 import SiteFooter from '../components/SiteFooter.vue'
+import BeianBar from '../components/BeianBar.vue'
 
 const features = [
   'IOnly 全屏硬件监测',
@@ -11,7 +12,7 @@ const features = [
 ]
 
 const meta = [
-  { k: '版本', v: 'v1.0.2 正式版' },
+  { k: '版本', v: 'v1.0.3 正式版' },
   { k: '更新日期', v: '2026-12-16' },
   { k: '文件大小', v: '约 95 MB' },
   { k: '系统要求', v: 'Windows 7 / 10 / 11' }
@@ -69,6 +70,8 @@ const steps = [
     </section>
 
     <SiteFooter />
+
+    <BeianBar class="download-beian" />
   </div>
 </template>
 
@@ -77,6 +80,10 @@ const steps = [
   padding-top: calc(var(--nav-height) + 40px);
   width: min(720px, calc(100% - 48px));
   margin: 0 auto;
+}
+
+.download-beian {
+  padding: 0 0 28px;
 }
 
 .download-card {

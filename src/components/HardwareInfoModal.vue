@@ -15,6 +15,7 @@ export default {
 </script>
 
 <template>
+  <Teleport to="body">
   <transition name="fade">
     <div v-if="open" class="modal-mask">
       <div class="modal wide hardware-modal">
@@ -38,6 +39,7 @@ export default {
       </div>
     </div>
   </transition>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -78,7 +80,7 @@ export default {
 .hardware-group dd {
   margin: 0;
   color: var(--text);
-  word-break: break-all;
+  overflow-wrap: anywhere;
   user-select: text;
 }
 

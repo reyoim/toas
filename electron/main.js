@@ -88,6 +88,8 @@ const INFO_FILE_NAME = 'information.ryiod'
 const SETTINGS_FILE_NAME = 'settings.ryiod'
 const SERVER_CONFIG_FILE_NAME = 'serverconfig.ryiod'
 const HISTORY_CMD_FILE_NAME = 'historycmd.ryiod'
+// 快捷动作独立保存在数据目录中，不再写入布局文件
+const QUICK_COMMAND_FILE_NAME = 'quick_command.ryiod'
 const HISTORY_CMD_LIMIT = 50
 const LEGACY_LOCATION_FILE_NAME = 'location.ryiod'
 const STORE_INTERVAL_MS = 10000
@@ -497,12 +499,46 @@ function sanitizeLayoutFileName(name) {
   return base.toLowerCase().endsWith(LAYOUT_EXTENSION) ? base : `${base}${LAYOUT_EXTENSION}`
 }
 
+function sanitizeActionStep(step) {
+  const item = step && typeof step === 'object' ? step : {}
+  const legacyCommand = String(item.command || '').trim()
+  const type = String(item.type || (legacyCommand ? 'command' : 'none')).trim()
+  const value = item.value !== undefined ? item.value : legacyCommand
+  return {
+    type,
+    value: String(value ?? '').trim().slice(0, 500),
+    keepRunning: Boolean(item.keepRunning)
+  }
+}
+
+function sanitizeSlotCommands(source) {
+  const result = {}
+  const input = source && typeof source === 'object' ? source : {}
+  for (const key of LAYOUT_SLOT_KEYS) {
+    const list = Array.isArray(input[key]) ? input[key] : []
+    result[key] = Array.from({ length: 4 }, (_, index) => {
+      const item = list[index] && typeof list[index] === 'object' ? list[index] : {}
+      let steps = Array.isArray(item.steps) ? item.steps.slice(0, 20).map(sanitizeActionStep) : []
+      if (!steps.length) {
+        const legacy = sanitizeActionStep(item)
+        if (legacy.type !== 'none' || legacy.value) steps = [legacy]
+      }
+      return {
+        label: String(item.label || '').trim().slice(0, 20),
+        steps
+      }
+    })
+  }
+  return result
+}
+
 function sanitizeLayoutModes(source) {
   const result = { ...DEFAULT_LAYOUT }
-  const input = source && typeof source === 'object' ? source : {}
+  // 未提供布局数据时使用默认布局，避免首次启动生成全空白卡片
+  if (!source || typeof source !== 'object') return result
   // 不再限制卡片模式白名单：有值就保留，缺失或非法时默认空白卡片
   for (const key of LAYOUT_SLOT_KEYS) {
-    const value = input[key]
+    const value = source[key]
     result[key] = typeof value === 'string' && value.trim() ? value.trim() : 'empty'
   }
   return result
@@ -553,7 +589,7 @@ function ensureLayoutFile() {
   }
 
   try {
-    writeLayoutFile(path.join(dir, DEFAULT_LAYOUT_FILE_NAME), settings.layout)
+    writeLayoutFile(path.join(dir, DEFAULT_LAYOUT_FILE_NAME), settings.layout || DEFAULT_LAYOUT)
   } catch (error) {
     console.error(`[Layout] 创建默认布局失败: ${error.message}`)
   }
@@ -570,6 +606,44 @@ function buildLayoutState(name) {
     wanted && files.some((file) => file.toLowerCase() === wanted.toLowerCase()) ? wanted : files[0] || ''
   const layout = current ? readLayoutFile(path.join(dir, current)) || { ...DEFAULT_LAYOUT } : { ...DEFAULT_LAYOUT }
   return { dir, current, files, layout }
+}
+
+// 旧版本把快捷动作写在布局文件里，首次升级时迁移到 quick_command.ryiod
+function readLegacyLayoutQuickCommands() {
+  try {
+    const dir = getLayoutDir()
+    const files = listLayoutFiles()
+    if (!files.length) return {}
+    const wanted = sanitizeLayoutFileName(settings.layoutFile)
+    const current =
+      wanted && files.some((file) => file.toLowerCase() === wanted.toLowerCase()) ? wanted : files[0]
+    const parsed = JSON.parse(fs.readFileSync(path.join(dir, current), 'utf8'))
+    const source = parsed && parsed.layout ? parsed.layout.slotCommands : parsed && parsed.slotCommands
+    return source && typeof source === 'object' ? source : {}
+  } catch {
+    return {}
+  }
+}
+
+function writeQuickCommandsFile(source) {
+  const commands = sanitizeSlotCommands(source)
+  const ok = writeFileAtomic(
+    getDataFilePath(QUICK_COMMAND_FILE_NAME),
+    serializeStoreSection('quickcommands', [commands])
+  )
+  return { ok, commands }
+}
+
+function loadQuickCommandsFile() {
+  const data = readStoreFile(QUICK_COMMAND_FILE_NAME)
+  const raw = Array.isArray(data.quickcommands) ? data.quickcommands[0] : null
+  if (raw && typeof raw === 'object') return sanitizeSlotCommands(raw)
+  // 文件不存在时尝试从当前布局文件迁移旧的快捷动作配置
+  const commands = sanitizeSlotCommands(readLegacyLayoutQuickCommands())
+  if (!fs.existsSync(getDataFilePath(QUICK_COMMAND_FILE_NAME))) {
+    writeQuickCommandsFile(commands)
+  }
+  return commands
 }
 
 function applyAutoStart() {
@@ -680,6 +754,14 @@ function execCommandForeground(command) {
       resolve({ code: 1, output: '', error: error?.message || '启动失败' })
     }
   })
+}
+
+// 统一的本地命令执行入口：清理不可见字符后按 keepRunning 选择前台保持运行或捕获输出
+async function runShellCommand(command, options = {}) {
+  const value = stripInvisibleChars(command).trim()
+  if (!value) throw new Error('命令为空')
+  if (options.keepRunning) return execCommandForeground(value)
+  return execCommandCapture(value, options.timeout || 60000)
 }
 
 // 结束之前「保持运行」的命令：按关键字匹配 cmd 进程命令行，连同其子进程一起结束
@@ -835,8 +917,7 @@ async function runEventAction(action = {}) {
 
   if (type === 'command') {
     // 勾选「保持运行」的命令在前台新命令行窗口运行，窗口保持打开、不因超时退出
-    if (action.keepRunning) return execCommandForeground(value)
-    return execCommandCapture(value)
+    return runShellCommand(value, { keepRunning: Boolean(action.keepRunning) })
   }
 
   if (type === 'stopKeep') {
@@ -1473,6 +1554,45 @@ app.whenReady().then(async () => {
     }, 500)
     return { ok: true, times }
   })
+  ipcMain.handle('run-command', async (_event, command = '') => {
+    try {
+      const result = await runShellCommand(command)
+      return { ok: result.code === 0, code: result.code, output: result.output, error: result.error }
+    } catch (error) {
+      return { ok: false, error: error?.message || '执行失败', output: '' }
+    }
+  })
+  ipcMain.handle('run-actions', async (_event, actions = []) => {
+    try {
+      const steps = await runEventActions(Array.isArray(actions) ? actions : [])
+      const failed = steps.find((step) => !step.ok)
+      const lastOutput = [...steps].reverse().find((step) => step.output)?.output || ''
+      return {
+        ok: steps.length > 0 && !failed,
+        output: lastOutput,
+        error: failed ? failed.error || '执行失败' : '',
+        steps
+      }
+    } catch (error) {
+      return { ok: false, output: '', error: error?.message || '执行失败', steps: [] }
+    }
+  })
+  ipcMain.handle('run-action', async (_event, action = {}) => {
+    try {
+      const result = await runEventAction(action)
+      if (result && typeof result === 'object') {
+        return {
+          ok: !result.error && (result.code === undefined || result.code === 0),
+          code: result.code || 0,
+          output: String(result.output || ''),
+          error: String(result.error || '')
+        }
+      }
+      return { ok: true, code: 0, output: '', error: '' }
+    } catch (error) {
+      return { ok: false, code: 1, output: '', error: error?.message || '执行失败' }
+    }
+  })
   ipcMain.handle('run-diary-action', async (_event, action = {}) => {
     const type = action.type
     const value = String(action.value || '').trim()
@@ -1485,12 +1605,9 @@ app.whenReady().then(async () => {
     }
 
     if (type === 'command') {
-      spawn('cmd.exe', ['/k', value], {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: false
-      }).unref()
-      return { ok: true }
+      const result = await runShellCommand(value)
+      if (result.error) throw new Error(result.error)
+      return { ok: true, output: result.output }
     }
 
     if (type === 'app') {
@@ -1719,6 +1836,10 @@ app.whenReady().then(async () => {
       return { ok: false, error: error.message }
     }
   })
+
+  ipcMain.handle('quick-commands:get', () => loadQuickCommandsFile())
+
+  ipcMain.handle('quick-commands:save', (_event, commands) => writeQuickCommandsFile(commands))
 
   ipcMain.handle('settings:relaunch-admin', async () => {
     if (await checkAdmin()) return { ok: true, already: true }
