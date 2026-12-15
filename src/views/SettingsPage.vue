@@ -62,6 +62,19 @@ export default {
 
         <div class="setting-row">
           <div class="setting-info">
+            <div class="setting-name">全屏时自动隐藏鼠标</div>
+            <div class="setting-desc">全屏预览时 8 秒无鼠标操作将隐藏光标，移动鼠标后恢复显示</div>
+          </div>
+          <button
+            class="switch"
+            :class="{ on: settings.hideCursorFullscreen }"
+            type="button"
+            @click="toggle('hideCursorFullscreen', settings.hideCursorFullscreen)"
+          ></button>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
             <div class="setting-name">请求管理员权限</div>
             <div class="setting-desc">
               开启后每次启动自动以管理员身份运行（需 UAC 授权）
@@ -169,7 +182,7 @@ export default {
 
         <div class="about-row">
           <div class="muted small">
-            ToAS工具箱 v{{ info?.appVersion || '1.0.1' }} · Electron {{ info?.electron || '—' }} · Chromium {{ info?.chrome || '—' }}
+            ToAS工具箱 v{{ info?.appVersion || '1.0.2' }} · Electron {{ info?.electron || '—' }} · Chromium {{ info?.chrome || '—' }}
           </div>
           <button class="btn" type="button" @click="$emit('show-about')">关于</button>
         </div>

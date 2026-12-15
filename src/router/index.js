@@ -7,6 +7,7 @@ import EventsPage from '../views/EventsPage.vue'
 import EventDetailPage from '../views/EventDetailPage.vue'
 import HardwarePage from '../views/HardwarePage.vue'
 import ServerPage from '../views/ServerPage.vue'
+import ToolsPage from '../views/ToolsPage.vue'
 import SettingsPage from '../views/SettingsPage.vue'
 import { serverSession, setServerConnected, shouldConfirmServerLeave } from '../utils/serverSession'
 import { showDialog } from '../utils/dialog'
@@ -21,6 +22,7 @@ const routes = [
   { path: '/events/:id', name: 'eventDetail', component: EventDetailPage },
   { path: '/hardware', name: 'hardware', component: HardwarePage },
   { path: '/server', name: 'server', component: ServerPage },
+  { path: '/tools', name: 'tools', component: ToolsPage },
   { path: '/settings', name: 'settings', component: SettingsPage },
   { path: '/:pathMatch(.*)*', redirect: '/ionly' }
 ]

@@ -52,7 +52,9 @@ export function formatActionLabel(action) {
   if (action.type === 'url') return '打开网址'
   if (action.type === 'command') return action.keepRunning ? '执行命令（保持运行）' : '执行命令'
   if (action.type === 'app') return '打开程序'
+  if (action.type === 'killApp') return '关闭程序'
   if (action.type === 'wait') return '等待'
+  if (action.type === 'stopKeep') return '结束保持运行'
   return '未知动作'
 }
 

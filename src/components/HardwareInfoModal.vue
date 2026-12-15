@@ -87,14 +87,4 @@ export default {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }
-
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 180ms ease;
-}
-
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
-}
 </style>

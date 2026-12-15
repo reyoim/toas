@@ -1,4 +1,6 @@
 <script setup>
+import { ref } from 'vue'
+
 defineProps({
   active: { type: Boolean, default: false }
 })
@@ -8,6 +10,38 @@ const customs = [
   { t: '全屏监控', d: '一键进入全屏 IOnly 模式，专注查看状态' },
   { t: '布局导入 / 导出', d: '布局保存为 .iolyt 文件，支持导入导出' }
 ]
+
+const activeSet = ref(0)
+
+const cardSets = [
+  {
+    name: '基础指标',
+    cards: [
+      { label: 'CPU 使用率', value: '34%', width: 34 },
+      { label: '内存', value: '62%', width: 62 },
+      { label: '磁盘', value: '41%', width: 41, color: 'green' },
+      { label: '网络状态', value: '正常', plain: true }
+    ]
+  },
+  {
+    name: '温度频率',
+    cards: [
+      { label: 'CPU 频率', value: '3.2 GHz', width: 72, color: 'warm' },
+      { label: 'CPU 温度', value: '52°C', width: 52, color: 'warm' },
+      { label: 'GPU 频率', value: '1845 MHz', width: 68, color: 'purple' },
+      { label: 'GPU 温度', value: '61°C', width: 61, color: 'warm' }
+    ]
+  },
+  {
+    name: '系统信息',
+    cards: [
+      { label: '系统运行', value: '3 天 14 小时', plain: true },
+      { label: '应用运行', value: '12 小时', plain: true },
+      { label: '系统版本', value: 'Windows 11', plain: true },
+      { label: '局域网 IP', value: '192.168.1.10', plain: true }
+    ]
+  }
+]
 </script>
 
 <template>
@@ -16,7 +50,7 @@ const customs = [
       <div class="monitor-copy">
         <span class="eyebrow reveal">IOnly 监测</span>
         <h2 class="section-title title-underline reveal">全屏监控，硬件状态尽收眼底</h2>
-        <p class="section-lead reveal">CPU、GPU、内存、磁盘、网络等指标实时刷新，布局随心自定义。</p>
+        <p class="section-lead reveal">CPU、GPU、内存、磁盘、网络等指标实时刷新，卡片样式自由切换。</p>
 
         <ul class="custom-list">
           <li v-for="(c, i) in customs" :key="c.t" class="reveal" :style="{ '--d': i * 60 + 'ms' }">
@@ -33,40 +67,28 @@ const customs = [
         <div class="dash-bar">
           <span class="dash-title">IOnly 模式</span>
           <span class="live"><i></i>实时</span>
+          <label class="mode-switch">
+            <span class="mode-label">卡片内容</span>
+            <select v-model="activeSet" class="mode-select">
+              <option v-for="(s, i) in cardSets" :key="s.name" :value="i">{{ s.name }}</option>
+            </select>
+          </label>
         </div>
-        <div class="dash-grid">
-          <div class="dash-cell">
-            <span class="cell-label">CPU 使用率</span>
-            <span class="cell-value">34%</span>
-            <div class="cell-meter"><i style="width: 34%"></i></div>
-          </div>
-          <div class="dash-cell">
-            <span class="cell-label">内存</span>
-            <span class="cell-value">62%</span>
-            <div class="cell-meter"><i style="width: 62%"></i></div>
-          </div>
-          <div class="dash-cell">
-            <span class="cell-label">CPU 温度</span>
-            <span class="cell-value">52°C</span>
-            <div class="cell-meter warm"><i style="width: 52%"></i></div>
-          </div>
-          <div class="dash-cell">
-            <span class="cell-label">GPU 频率</span>
-            <span class="cell-value">1845MHz</span>
-            <div class="cell-meter purple"><i style="width: 68%"></i></div>
-          </div>
+
+        <div class="dash-body">
+          <transition name="fade" mode="out-in">
+            <div :key="activeSet" class="dash-grid">
+              <div v-for="c in cardSets[activeSet].cards" :key="c.label" class="dash-cell" :class="{ plain: c.plain }">
+                <span class="cell-label">{{ c.label }}</span>
+                <span class="cell-value">{{ c.value }}</span>
+                <div v-if="!c.plain" class="cell-meter" :class="c.color"><i :style="{ width: c.width + '%' }"></i></div>
+              </div>
+            </div>
+          </transition>
         </div>
-        <div class="dash-chart">
-          <svg viewBox="0 0 200 40" preserveAspectRatio="none">
-            <path class="chart-line" d="M0 30 L20 26 L40 30 L60 20 L80 24 L100 14 L120 18 L140 10 L160 14 L180 8 L200 12" />
-          </svg>
-        </div>
-        <div class="dash-edit">
-          <div class="edit-mock">
-            <span class="edit-mock-label">卡片内容</span>
-            <span class="edit-mock-select mono">CPU 频率 ▾</span>
-          </div>
-          <span class="edit-hint">每张卡片可切换内容模式</span>
+
+        <div class="dash-cta">
+          <router-link to="/download" class="btn primary">全部样式请下载工具箱</router-link>
         </div>
       </div>
     </div>
@@ -80,12 +102,13 @@ const customs = [
 
 .monitor-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
   gap: 56px;
   align-items: center;
 }
 
 .monitor-copy {
+  order: 2;
   display: flex;
   flex-direction: column;
   align-items: flex-start;
@@ -147,6 +170,7 @@ const customs = [
 
 /* IOnly 仪表盘 */
 .dash {
+  order: 1;
   min-width: 0;
   border: 1px solid var(--border);
   border-radius: 12px;
@@ -158,8 +182,8 @@ const customs = [
 .dash-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  height: 40px;
+  gap: 10px;
+  height: 44px;
   padding: 0 14px;
   border-bottom: 1px solid var(--border);
   background: var(--panel-soft);
@@ -176,6 +200,7 @@ const customs = [
   gap: 6px;
   color: var(--accent);
   font-size: 12px;
+  margin-right: auto;
 }
 
 .live i {
@@ -191,6 +216,39 @@ const customs = [
   50% { opacity: 0.35; }
 }
 
+.mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+
+.mode-label {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.mode-select {
+  appearance: none;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%232f6fed' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") no-repeat right 9px center;
+  padding: 5px 28px 5px 10px;
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mode-select:focus {
+  outline: none;
+  border-color: var(--primary);
+}
+
+.dash-body {
+  height: 244px;
+}
+
 .dash-grid {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
@@ -199,6 +257,8 @@ const customs = [
 }
 
 .dash-cell {
+  box-sizing: border-box;
+  height: 100px;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -206,6 +266,11 @@ const customs = [
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel-soft);
+}
+
+.dash-cell.plain {
+  justify-content: center;
+  gap: 6px;
 }
 
 .cell-label {
@@ -217,6 +282,11 @@ const customs = [
   font-size: 20px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.dash-cell.plain .cell-value {
+  font-size: 16px;
+  color: var(--text);
 }
 
 .cell-meter {
@@ -237,71 +307,28 @@ const customs = [
 
 .cell-meter.warm i { background: #f59e0b; }
 .cell-meter.purple i { background: #7c5cf0; }
+.cell-meter.green i { background: var(--accent); }
 
 @keyframes grow {
   from { transform: scaleX(0); }
   to { transform: scaleX(1); }
 }
 
-.dash-chart {
-  padding: 0 16px 12px;
-}
-
-.dash-chart svg {
-  width: 100%;
-  height: 44px;
-  display: block;
-}
-
-.chart-line {
-  fill: none;
-  stroke: var(--primary);
-  stroke-width: 2;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  stroke-dasharray: 260;
-  stroke-dashoffset: 260;
-  animation: draw 1.4s ease forwards;
-}
-
-@keyframes draw {
-  to { stroke-dashoffset: 0; }
-}
-
-.dash-edit {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  margin: 0 16px 16px;
-  padding: 12px;
-  border: 1.5px dashed var(--border-strong);
-  border-radius: 8px;
-}
-
-.edit-mock {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.edit-mock-label {
-  color: var(--text-3);
-  font-size: 12.5px;
-}
-
-.edit-mock-select {
-  padding: 4px 10px;
-  border: 1px solid var(--border);
-  border-radius: 6px;
+.dash-cta {
+  padding: 14px 16px;
+  border-top: 1px solid var(--border);
   background: var(--panel-soft);
-  color: var(--primary);
-  font-size: 12px;
+  text-align: center;
 }
 
-.edit-hint {
-  color: var(--text-3);
-  font-size: 12px;
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 180ms ease;
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
 }
 
 .reveal {

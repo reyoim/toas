@@ -44,7 +44,7 @@ npm run dev
 ## 构建打包
 
 ```bash
-npm run build       # vite build + electron-builder，输出 release/toas-1.0.1-x64.exe
+npm run build       # vite build + electron-builder，输出 release/toas-1.0.2-x64.exe
 npm run build:dir   # 仅打包目录，不生成安装包
 ```
 

@@ -581,16 +581,6 @@ export default {
   margin-top: 12px;
 }
 
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 180ms ease;
-}
-
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
-}
-
 @media (max-width: 920px) {
   .server-layout {
     grid-template-columns: 240px minmax(0, 1fr);

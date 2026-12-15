@@ -86,14 +86,4 @@ export default {
   margin-top: 14px;
   font-size: 12px;
 }
-
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 180ms ease;
-}
-
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
-}
 </style>

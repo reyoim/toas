@@ -1588,7 +1588,7 @@ export default {
   border: 1px solid var(--border);
   border-radius: 12px;
   box-shadow: var(--shadow-lg);
-  animation: modal-in 200ms cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
+  animation: modal-in 240ms var(--ease-spring) both;
 }
 
 .popover-title {

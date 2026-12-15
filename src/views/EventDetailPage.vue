@@ -7,7 +7,7 @@ export default {
     event: { type: Object, default: null },
     logs: { type: Array, default: () => [] }
   },
-  emits: ['back', 'trigger'],
+  emits: ['back', 'trigger', 'edit'],
   computed: {
     actions() {
       return getEventActions(this.event)
@@ -43,7 +43,10 @@ export default {
         <button class="btn" type="button" @click="$emit('back')">返回事件列表</button>
         <h2>{{ event ? event.title : '事件不存在' }}</h2>
       </div>
-      <button v-if="event" class="btn primary" type="button" @click="$emit('trigger')">手动触发</button>
+      <div v-if="event" class="btn-group">
+        <button class="btn" type="button" @click="$emit('edit')">编辑</button>
+        <button class="btn primary" type="button" @click="$emit('trigger')">手动触发</button>
+      </div>
     </div>
 
     <div v-if="!event" class="card">
@@ -78,7 +81,9 @@ export default {
             <div v-for="(action, index) in actions" :key="index" class="action-row">
               <span class="badge primary">{{ index + 1 }}</span>
               <span class="action-type">{{ formatActionLabel(action) }}</span>
-              <span class="action-value mono truncate" :title="action.value">{{ action.value }}</span>
+              <span class="action-value mono truncate" :title="action.value">
+                {{ action.type === 'wait' ? `${action.value} 毫秒` : action.value }}
+              </span>
             </div>
           </div>
         </div>

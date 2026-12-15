@@ -25,11 +25,18 @@
   --shadow: 0 1px 2px rgba(16, 24, 40, 0.04), 0 4px 12px rgba(16, 24, 40, 0.04);
   --shadow-lg: 0 12px 32px rgba(16, 24, 40, 0.14);
   --titlebar-height: 40px;
-  --transition: 160ms ease;
+  --transition: 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-spring: cubic-bezier(0.34, 1.45, 0.64, 1);
 }
 
 * {
   box-sizing: border-box;
+}
+
+/* 全屏无鼠标操作时隐藏光标 */
+.cursor-hidden,
+.cursor-hidden * {
+  cursor: none !important;
 }
 
 html,
@@ -185,19 +192,22 @@ textarea {
 }
 
 /* 路由切换：统一淡入上浮 */
-.page-enter-active,
+.page-enter-active {
+  transition: opacity 280ms cubic-bezier(0.22, 1, 0.36, 1), transform 340ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
 .page-leave-active {
-  transition: opacity 200ms ease, transform 220ms cubic-bezier(0.22, 0.68, 0.3, 1);
+  transition: opacity 200ms cubic-bezier(0.4, 0, 1, 1), transform 220ms cubic-bezier(0.4, 0, 1, 1);
 }
 
 .page-enter-from {
   opacity: 0;
-  transform: translateY(12px);
+  transform: translateY(16px);
 }
 
 .page-leave-to {
   opacity: 0;
-  transform: translateY(-8px);
+  transform: translateY(-12px);
 }
 
 @media (max-width: 860px) {
@@ -680,7 +690,6 @@ textarea {
   justify-content: center;
   padding: 24px;
   background: rgba(17, 24, 39, 0.38);
-  animation: mask-in 160ms ease both;
 }
 
 .modal {
@@ -691,7 +700,6 @@ textarea {
   background: var(--panel);
   border-radius: 14px;
   box-shadow: var(--shadow-lg);
-  animation: modal-in 200ms cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
   overflow: hidden;
 }
 
@@ -748,13 +756,37 @@ textarea {
   transform: scale(0.94);
 }
 
-@keyframes mask-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
+/* ---------------- 模态过渡（进入/退出统一） ---------------- */
+.fade-enter-active {
+  transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fade-leave-active {
+  transition: opacity 200ms cubic-bezier(0.4, 0, 1, 1);
+}
+
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}
+
+.fade-enter-active .modal,
+.fade-enter-active .dialog,
+.fade-leave-active .modal,
+.fade-leave-active .dialog {
+  transition: transform 320ms var(--ease-spring), opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.fade-enter-from .modal,
+.fade-enter-from .dialog {
+  opacity: 0;
+  transform: translateY(20px) scale(0.95);
+}
+
+.fade-leave-to .modal,
+.fade-leave-to .dialog {
+  opacity: 0;
+  transform: translateY(12px) scale(0.96);
 }
 
 @keyframes modal-in {
@@ -780,7 +812,6 @@ textarea {
   border-radius: 10px;
   box-shadow: var(--shadow-lg);
   z-index: 200;
-  animation: menu-in 150ms ease both;
 }
 
 .menu-item {
@@ -803,17 +834,6 @@ textarea {
 .menu-item:hover {
   background: var(--primary-soft);
   color: var(--primary);
-}
-
-@keyframes menu-in {
-  from {
-    opacity: 0;
-    transform: translateY(-4px) scale(0.98);
-  }
-  to {
-    opacity: 1;
-    transform: none;
-  }
 }
 
 /* ---------------- 提示条 ---------------- */

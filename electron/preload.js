@@ -18,7 +18,6 @@ contextBridge.exposeInMainWorld('electronAPI', {
   toggleFullscreen: () => ipcRenderer.send('window:toggle-fullscreen'),
   onMaximizeChange: (handler) => subscribe('window:maximized-changed', handler),
   onFullscreenChange: (handler) => subscribe('window:fullscreen-changed', handler),
-  showAbout: () => ipcRenderer.send('app:about'),
 
   // ---------- 系统与状态 ----------
   getSystemInfo: () => ipcRenderer.invoke('get-system-info'),
@@ -37,12 +36,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onEventSound: (handler) => subscribe('events:sound', handler),
   playDiarySound: (count) => ipcRenderer.invoke('play-diary-sound', count),
   pickSoundFile: () => ipcRenderer.invoke('pick-sound-file'),
+  pickExeFile: (kind = 'kill') => ipcRenderer.invoke('pick-exe-file', kind),
   runDiaryAction: (action) => ipcRenderer.invoke('run-diary-action', action),
   sendDiaryMail: (payload) => ipcRenderer.invoke('send-diary-mail', payload),
-
-  // ---------- 调试日志 ----------
-  debugLog: (message) => ipcRenderer.send('debug:log', message),
-  getDebugLogPath: () => ipcRenderer.invoke('debug:log-path'),
 
   // ---------- 电脑组装 / 配件 ----------
   getBuild: () => ipcRenderer.invoke('build:get'),

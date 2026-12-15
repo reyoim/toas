@@ -1,5 +1,7 @@
 <script setup>
-defineProps({
+import { ref, computed, watch, onUnmounted } from 'vue'
+
+const props = defineProps({
   active: { type: Boolean, default: false }
 })
 
@@ -16,6 +18,42 @@ const points = [
   { t: '邮件提醒', d: '配置 SMTP 后，触发时自动发送邮件。' },
   { t: '触发日志', d: '每一步执行结果独立记录，异常可追溯。' }
 ]
+
+// 步骤执行动画：每步约 2 秒，全部完成后停留 5 秒再循环
+const current = ref(0)
+const running = computed(() => current.value < steps.length)
+let timer = null
+
+function schedule() {
+  stop()
+  if (current.value >= steps.length) {
+    timer = setTimeout(() => {
+      current.value = 0
+      schedule()
+    }, 5000)
+  } else {
+    timer = setTimeout(() => {
+      current.value += 1
+      schedule()
+    }, 2000)
+  }
+}
+
+function start() {
+  stop()
+  current.value = 0
+  schedule()
+}
+
+function stop() {
+  if (timer) {
+    clearTimeout(timer)
+    timer = null
+  }
+}
+
+watch(() => props.active, (v) => (v ? start() : stop()), { immediate: true })
+onUnmounted(stop)
 </script>
 
 <template>
@@ -31,13 +69,26 @@ const points = [
         <div class="timeline-card card reveal">
           <div class="card-head">
             <span class="card-title">学校签到</span>
-            <span class="badge green">已启用</span>
+            <span class="badge" :class="running ? 'blue' : 'green'">{{ running ? '执行中…' : '已完成' }}</span>
           </div>
           <div class="event-rows">
-            <div v-for="(s, i) in steps" :key="s.t" class="event-row">
-              <span class="step-num">{{ i + 1 }}</span>
+            <div
+              v-for="(s, i) in steps"
+              :key="s.t"
+              class="event-row"
+              :class="{ done: i < current, active: i === current }"
+            >
+              <span class="step-num">
+                <template v-if="i < current">✓</template>
+                <template v-else>{{ i + 1 }}</template>
+              </span>
               <span class="step-tag">{{ s.t }}</span>
               <span class="step-val mono">{{ s.val }}</span>
+              <span class="step-status">
+                <template v-if="i < current">完成</template>
+                <template v-else-if="i === current">执行中</template>
+                <template v-else>待执行</template>
+              </span>
             </div>
           </div>
           <div class="card-foot muted">09:00 · 每日 · 定时触发</div>
@@ -86,6 +137,16 @@ const points = [
   font-weight: 600;
 }
 
+.badge.green {
+  color: #16a34a;
+  background: rgba(22, 163, 74, 0.12);
+}
+
+.badge.blue {
+  color: var(--primary);
+  background: rgba(47, 111, 237, 0.12);
+}
+
 .event-rows {
   display: flex;
   flex-direction: column;
@@ -100,6 +161,18 @@ const points = [
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel-soft);
+  transition: border-color 220ms ease, background 220ms ease;
+}
+
+.event-row.done {
+  border-color: rgba(22, 163, 74, 0.35);
+  background: rgba(22, 163, 74, 0.05);
+}
+
+.event-row.active {
+  border-color: var(--primary);
+  background: rgba(47, 111, 237, 0.06);
+  box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.08);
 }
 
 .step-num {
@@ -110,10 +183,25 @@ const points = [
   width: 20px;
   height: 20px;
   border-radius: 6px;
-  background: var(--primary);
+  background: #cbd5e1;
   color: #fff;
   font-size: 12px;
   font-weight: 600;
+  transition: background 220ms ease;
+}
+
+.event-row.active .step-num {
+  background: var(--primary);
+  animation: step-pulse 900ms ease-in-out infinite;
+}
+
+.event-row.done .step-num {
+  background: #16a34a;
+}
+
+@keyframes step-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(47, 111, 237, 0.4); }
+  50% { box-shadow: 0 0 0 5px rgba(47, 111, 237, 0); }
 }
 
 .step-tag {
@@ -132,6 +220,21 @@ const points = [
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.step-status {
+  flex: none;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.event-row.active .step-status {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.event-row.done .step-status {
+  color: #16a34a;
 }
 
 .card-foot {

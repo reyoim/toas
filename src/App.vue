@@ -4,6 +4,7 @@ import HardwareInfoModal from './components/HardwareInfoModal.vue'
 import EventFormModal from './components/EventFormModal.vue'
 import DayEventsModal from './components/DayEventsModal.vue'
 import SmtpModal from './components/SmtpModal.vue'
+import AboutModal from './components/AboutModal.vue'
 import { formatBytes, formatDuration, formatFrequencyMhz, formatTemperature, pad } from './utils/format'
 import { eventOccursOnDate, getEventActions } from './utils/events'
 import { dialogState, resolveDialog, showDialog } from './utils/dialog'
@@ -98,7 +99,7 @@ function todayKey(date = new Date()) {
 
 export default {
   name: 'App',
-  components: { TitleBar, HardwareInfoModal, EventFormModal, DayEventsModal, SmtpModal },
+  components: { TitleBar, HardwareInfoModal, EventFormModal, DayEventsModal, SmtpModal, AboutModal },
   data() {
     return {
       count: 0,
@@ -107,6 +108,7 @@ export default {
       activeMenu: '',
       isMaximized: false,
       isFullscreen: false,
+      cursorIdle: false,
       status: null,
       statusReceivedAt: 0,
       benchmarkRunning: false,
@@ -120,6 +122,7 @@ export default {
         autoStart: false,
         requireAdmin: false,
         autoFullscreenIOnly: false,
+        hideCursorFullscreen: true,
         confirmLeaveServer: true,
         autoConnectServer: true,
         isAdmin: false,
@@ -150,6 +153,7 @@ export default {
         steps: [{ type: 'none', value: '' }]
       },
       smtpOpen: false,
+      aboutOpen: false,
       hardwareModalOpen: false,
       smtpForm: loadSmtp(),
       dayEventsDate: '',
@@ -159,17 +163,17 @@ export default {
       iOnlyEditing: false,
       menus: [
         { name: '首页', action: 'openHome' },
+        { name: '事件', action: 'openEvents' },
+        { name: '服务器', action: 'openServer' },
         {
           name: '工具',
           items: [
-            { label: 'CPU 性能测试', action: 'openCpuTest' },
+            { label: '性能测试', action: 'openCpuTest' },
             { label: '电脑组装', action: 'openBuild' },
             { label: '硬件信息', action: 'openHardware' },
-            { label: '开发者工具', action: 'openDevTools' }
+            { label: '实用工具', action: 'openTools' }
           ]
         },
-        { name: '事件', action: 'openEvents' },
-        { name: '服务器', action: 'openServer' },
         { name: '设置', action: 'openSettings' }
       ]
     }
@@ -187,6 +191,16 @@ export default {
     // 非全屏的 IOnly：首页默认只展示内容，点击 IOnly 后才进入布局编辑
     iOnlyEditMode() {
       return this.isIOnly && !this.isFullscreen && this.iOnlyEditing
+    },
+    // 当前路由对应的顶部菜单，用于高亮与选中动画
+    currentMenu() {
+      const name = this.$route.name
+      if (name === 'ionly' || name === 'home') return '首页'
+      if (name === 'events' || name === 'eventDetail') return '事件'
+      if (name === 'server') return '服务器'
+      if (['cpu', 'build', 'hardware', 'tools'].includes(name)) return '工具'
+      if (name === 'settings') return '设置'
+      return ''
     },
     layoutColumns() {
       return [0, 1, 2].map((column) => TOP_SLOTS.filter((slot) => slot.column === column))
@@ -369,7 +383,7 @@ export default {
         }
       }
       if (name === 'eventDetail') {
-        return { back: this.closeEventDetail, trigger: this.triggerSelectedEvent }
+        return { back: this.closeEventDetail, trigger: this.triggerSelectedEvent, edit: this.editSelectedEvent }
       }
       if (name === 'settings') {
         return {
@@ -380,7 +394,7 @@ export default {
           'relaunch-admin': this.relaunchAsAdmin,
           'pick-layout-dir': this.pickLayoutDir,
           'reset-layout-dir': this.resetLayoutDir,
-          'show-about': () => this.api?.showAbout()
+          'show-about': () => { this.aboutOpen = true }
         }
       }
       return {}
@@ -438,6 +452,10 @@ export default {
     }
   },
   watch: {
+    // 每次进入首页都直接从 .iolyt 文件重新读取布局，避免继续显示内存中未保存的布局
+    '$route.name'(name) {
+      if (name === 'ionly') this.loadLayouts()
+    },
     toasState: {
       handler(value) {
         window.__TOAS_STATE__ = { ...value, updatedAt: new Date().toISOString() }
@@ -453,10 +471,14 @@ export default {
     this.stopEventSoundListener = null
     this.clockTimer = null
     this.statusTimer = null
+    this.cursorTimer = null
   },
   async mounted() {
     window.addEventListener('click', this.closeMenu)
     window.addEventListener('keydown', this.handleKeydown)
+    window.addEventListener('mousemove', this.handleCursorActivity)
+    window.addEventListener('mousedown', this.handleCursorActivity)
+    window.addEventListener('wheel', this.handleCursorActivity, { passive: true })
 
     this.clockTimer = setInterval(() => {
       this.now = Date.now()
@@ -490,7 +512,6 @@ export default {
 
     this.stopEventsListener = api.onEventsUpdated?.((data = {}) => {
       const nextEvents = Array.isArray(data.events) ? data.events : []
-      api.debugLog?.(`[renderer] 收到主进程事件同步 ${nextEvents.length} 条：${nextEvents.map((item) => item.title).join('、')}`)
       this.diaries = nextEvents
       this.diaryLogs = Array.isArray(data.logs) ? data.logs : []
     })
@@ -509,6 +530,7 @@ export default {
     this.stopFullscreenListener = api.onFullscreenChange((value) => {
       this.isFullscreen = value
       if (value) this.refreshStatus()
+      this.resetCursorIdle()
     })
 
     this.statusTimer = setInterval(this.refreshStatus, 2500)
@@ -520,8 +542,12 @@ export default {
     this.stopEventSoundListener?.()
     if (this.clockTimer) clearInterval(this.clockTimer)
     if (this.statusTimer) clearInterval(this.statusTimer)
+    if (this.cursorTimer) clearTimeout(this.cursorTimer)
     window.removeEventListener('click', this.closeMenu)
     window.removeEventListener('keydown', this.handleKeydown)
+    window.removeEventListener('mousemove', this.handleCursorActivity)
+    window.removeEventListener('mousedown', this.handleCursorActivity)
+    window.removeEventListener('wheel', this.handleCursorActivity)
   },
   methods: {
     modeOptions(size) {
@@ -551,7 +577,7 @@ export default {
     toggleMenu(name) {
       this.activeMenu = this.activeMenu === name ? '' : name
     },
-    runAction(action) {
+    async runAction(action) {
       this.activeMenu = ''
       const routes = {
         openHome: '/ionly',
@@ -560,19 +586,64 @@ export default {
         openEvents: '/events',
         openHardware: '/hardware',
         openServer: '/server',
+        openTools: '/tools',
         openSettings: '/settings'
       }
       if (routes[action]) {
+        const target = routes[action]
+        const wasIOnly = this.isIOnly
+        // 布局有未保存修改时，离开编辑页或重新进入首页都先确认
+        if (this.layoutDirty && (target === '/ionly' || wasIOnly)) {
+          const confirmed = await showDialog({
+            title: '未保存的布局',
+            message:
+              target === '/ionly'
+                ? '当前布局尚未保存，重新进入首页将丢弃未保存的修改，是否继续？'
+                : '当前布局尚未保存，进入新页面将丢失未保存的修改，是否继续？',
+            confirmText: target === '/ionly' ? '继续' : '进入新页面',
+            cancelText: '取消'
+          })
+          if (!confirmed) return
+          this.layoutDirty = false
+        }
         // 通过菜单进入 IOnly（首页）时不显示布局编辑控件
         this.iOnlyEditing = false
-        if (this.isIOnly) {
+        if (wasIOnly) {
           this.api?.exitFullscreen?.()
           this.isFullscreen = false
         }
-        this.$router.push(routes[action])
+        if (target === '/ionly' && wasIOnly) {
+          // 已在首页再次点击首页：直接读取 .iolyt 文件刷新布局
+          await this.loadLayouts()
+          return
+        }
+        this.$router.push(target)
         return
       }
       this.api?.[action]?.()
+    },
+    // 全屏且开启自动隐藏时，8 秒无鼠标操作隐藏光标
+    resetCursorIdle() {
+      this.cursorIdle = false
+      if (this.cursorTimer) {
+        clearTimeout(this.cursorTimer)
+        this.cursorTimer = null
+      }
+      if (!this.isFullscreen || !this.appSettings.hideCursorFullscreen) return
+      this.cursorTimer = setTimeout(() => {
+        this.cursorIdle = true
+      }, 8000)
+    },
+    handleCursorActivity() {
+      if (this.cursorIdle) {
+        this.resetCursorIdle()
+        return
+      }
+      if (!this.isFullscreen || !this.appSettings.hideCursorFullscreen) return
+      if (this.cursorTimer) clearTimeout(this.cursorTimer)
+      this.cursorTimer = setTimeout(() => {
+        this.cursorIdle = true
+      }, 8000)
     },
     async runCpuBenchmark() {
       if (!this.api || this.benchmarkRunning) return
@@ -595,12 +666,11 @@ export default {
       // 以主进程采样时间为基准，避免缓存造成运行时长跳变
       this.statusReceivedAt = this.status?.time ? Date.parse(this.status.time) : Date.now()
     },
-    async enterIOnly() {
+    // 首页 编辑/取消 按钮：切换显示/隐藏布局编辑控件，布局未保存时不允许退出编辑
+    toggleIOnlyEdit() {
       this.activeMenu = ''
-      await this.loadLayouts()
-      if (!this.isIOnly) this.previousRoute = this.$route.fullPath
-      this.iOnlyEditing = true
-      this.$router.push('/ionly')
+      if (this.iOnlyEditing && this.layoutDirty) return
+      this.iOnlyEditing = !this.iOnlyEditing
     },
     async loadLayouts(name) {
       if (!this.api?.loadLayout) return
@@ -677,6 +747,12 @@ export default {
     },
     async resetLayoutDir() {
       this.settingsMessage = ''
+      const confirmed = await showDialog({
+        title: '恢复默认布局目录',
+        message: '确定恢复默认布局目录吗？',
+        confirmText: '恢复默认'
+      })
+      if (!confirmed) return
       await this.updateSetting('layoutDir', '')
       await this.loadLayouts()
       this.settingsMessage = '已恢复默认布局目录'
@@ -704,7 +780,7 @@ export default {
         return
       }
       if (this.diaryFormOpen) {
-        this.diaryFormOpen = false
+        this.$refs.eventFormModal?.close?.()
         return
       }
       if (this.smtpOpen) {
@@ -727,17 +803,13 @@ export default {
     },
     persistEvents() {
       const payload = clone(this.diaries)
-      if (!this.api?.saveEvents) {
-        this.api?.debugLog?.('[renderer] saveEvents 接口不存在')
-        return
-      }
-      this.api?.debugLog?.(`[renderer] 提交保存事件 ${payload.length} 条：${payload.map((item) => item.title).join('、')}`)
+      if (!this.api?.saveEvents) return
       Promise.resolve(this.api.saveEvents(payload))
         .then((result) => {
-          if (!result?.ok) this.api?.debugLog?.('[renderer] 保存事件返回失败')
+          if (!result?.ok) console.warn('[renderer] 保存事件返回失败')
         })
         .catch((error) => {
-          this.api?.debugLog?.(`[renderer] 保存事件异常：${error?.message || error}`)
+          console.warn(`[renderer] 保存事件异常：${error?.message || error}`)
         })
     },
     async loadSettingsData() {
@@ -752,6 +824,7 @@ export default {
         autoStart: Boolean(data.autoStart),
         requireAdmin: Boolean(data.requireAdmin),
         autoFullscreenIOnly: Boolean(data.autoFullscreenIOnly),
+        hideCursorFullscreen: data.hideCursorFullscreen !== false,
         confirmLeaveServer: data.confirmLeaveServer !== false,
         autoConnectServer: data.autoConnectServer !== false,
         isAdmin: Boolean(data.isAdmin),
@@ -771,6 +844,7 @@ export default {
       const data = await this.api.updateSettings({ [key]: value, ...extra })
       if (!data) return
       this.applySettings(data)
+      this.resetCursorIdle()
       if (key === 'dataDir') {
         this.settingsMessage = extra.moveFiles ? '数据目录已更新，旧 ryiod 文件已移动' : '数据目录已更新'
       }
@@ -783,6 +857,12 @@ export default {
     },
     async resetDataDir() {
       this.settingsMessage = ''
+      const confirmed = await showDialog({
+        title: '恢复默认数据目录',
+        message: '确定恢复默认数据目录吗？现有数据文件将按当前迁移设置处理。',
+        confirmText: '恢复默认'
+      })
+      if (!confirmed) return
       await this.updateSetting('dataDir', '', { moveFiles: this.moveStoreFiles })
       this.settingsMessage = '已恢复默认数据目录'
     },
@@ -840,7 +920,8 @@ export default {
       if (!form.title.trim()) return
       if (form.triggerMode !== 'click' && !form.time) return
       if (form.triggerMode !== 'click' && form.frequency === 'date' && !form.date) return
-      if (form.steps.some((step) => step.type !== 'none' && !step.value.trim())) return
+      // 等待步骤使用 number 输入框，v-model 会把值转成数字，这里统一转字符串再校验
+      if (form.steps.some((step) => step.type !== 'none' && !String(step.value ?? '').trim())) return
 
       const payload = {
         title: form.title.trim(),
@@ -855,7 +936,7 @@ export default {
         actions: form.steps
           .filter((step) => step.type !== 'none')
           .map((step) => {
-            const action = { type: step.type, value: step.value.trim() }
+            const action = { type: step.type, value: String(step.value ?? '').trim() }
             if (step.type === 'command' && step.keepRunning) action.keepRunning = true
             return action
           })
@@ -883,8 +964,16 @@ export default {
       this.diaryFormOpen = false
       this.editingDiaryId = null
     },
-    removeDiary(id) {
-      this.diaries = this.diaries.filter((diary) => diary.id !== id)
+    async removeDiary(id) {
+      const diary = this.diaries.find((item) => item.id === id)
+      if (!diary) return
+      const confirmed = await showDialog({
+        title: '删除事件',
+        message: `确定删除「${diary.title}」吗？删除后无法恢复。`,
+        confirmText: '删除'
+      })
+      if (!confirmed) return
+      this.diaries = this.diaries.filter((item) => item.id !== id)
       this.persistEvents()
     },
     handleDiaryClick(diary) {
@@ -899,6 +988,9 @@ export default {
     },
     closeEventDetail() {
       this.$router.push('/events')
+    },
+    editSelectedEvent() {
+      if (this.selectedEvent) this.openDiaryForm(this.selectedEvent)
     },
     async triggerSelectedEvent() {
       if (!this.selectedEvent) return
@@ -946,15 +1038,19 @@ export default {
 </script>
 
 <template>
-  <div class="window">
+  <div class="window" :class="{ 'cursor-hidden': cursorIdle }">
     <TitleBar
       v-if="!isFullscreen"
       :menus="menus"
       :active-menu="activeMenu"
+      :current-menu="currentMenu"
+      :show-i-only="isIOnly"
+      :i-only-editing="iOnlyEditMode"
+      :i-only-dirty="layoutDirty"
       :is-maximized="isMaximized"
       @toggle-menu="toggleMenu"
       @run-action="runAction"
-      @enter-ionly="enterIOnly"
+      @enter-ionly="toggleIOnlyEdit"
       @minimize="api?.minimize()"
       @toggle-maximize="api?.toggleMaximize()"
       @close="api?.close()"
@@ -977,9 +1073,12 @@ export default {
     <HardwareInfoModal v-model:open="hardwareModalOpen" :groups="hardwareGroups" />
 
     <EventFormModal
+      ref="eventFormModal"
       v-model:open="diaryFormOpen"
       :form="diaryForm"
       :editing="Boolean(editingDiaryId)"
+      :event-id="editingDiaryId || ''"
+      :events="diaries"
       :smtp-configured="smtpConfigured"
       @save="saveDiary"
       @pick-sound="pickDiarySound"
@@ -994,6 +1093,8 @@ export default {
     />
 
     <SmtpModal v-model:open="smtpOpen" :form="smtpForm" @save="saveSmtp" />
+
+    <AboutModal v-model:open="aboutOpen" :info="info" />
 
     <AppDialog
       :model-value="dialog.visible"

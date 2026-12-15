@@ -1,10 +1,15 @@
 <script>
+import { getEventActions } from '../utils/events'
+import { showDialog } from '../utils/dialog'
+
 const ACTION_TYPES = [
   { value: 'none', label: '无动作' },
   { value: 'url', label: '打开网址' },
   { value: 'command', label: '执行命令' },
   { value: 'app', label: '打开程序' },
-  { value: 'wait', label: '等待' }
+  { value: 'killApp', label: '关闭程序' },
+  { value: 'wait', label: '等待' },
+  { value: 'stopKeep', label: '结束保持运行' }
 ]
 
 export default {
@@ -13,13 +18,16 @@ export default {
     open: { type: Boolean, default: false },
     form: { type: Object, required: true },
     editing: { type: Boolean, default: false },
+    eventId: { type: String, default: '' },
+    events: { type: Array, default: () => [] },
     smtpConfigured: { type: Boolean, default: false }
   },
   emits: ['update:open', 'save', 'pick-sound'],
   data() {
     return {
       actionTypes: ACTION_TYPES,
-      error: ''
+      error: '',
+      initialSnapshot: ''
     }
   },
   computed: {
@@ -39,21 +47,73 @@ export default {
     },
     showWeekday() {
       return this.form.frequency === 'weekly'
+    },
+    // 可供「结束保持运行」选择的步骤：本事件与其他事件中勾选了保持运行的执行命令步骤
+    keepRunningSteps() {
+      const options = []
+      const seen = new Set()
+      const push = (steps, prefix) => {
+        steps.forEach((step, index) => {
+          if (!step || step.type !== 'command' || !step.keepRunning) return
+          const value = String(step.value ?? '').trim()
+          if (!value || seen.has(value)) return
+          seen.add(value)
+          options.push({
+            key: `${prefix}-${index}`,
+            value,
+            label: `${prefix ? `${prefix} · ` : ''}步骤 ${index + 1}：${value}`
+          })
+        })
+      }
+      push(this.form.steps || [], '本事件')
+      this.events.forEach((event) => {
+        if (!event || event.id === this.eventId) return
+        const title = event.title || '未命名事件'
+        push(getEventActions(event), title)
+      })
+      return options
     }
   },
   watch: {
     open(value) {
-      if (value) this.error = ''
+      if (value) {
+        this.error = ''
+        // 打开时记录表单快照，用于判断关闭前是否有未保存修改
+        this.initialSnapshot = JSON.stringify(this.form)
+      }
     }
   },
   methods: {
-    close() {
+    isDirty() {
+      return this.initialSnapshot !== JSON.stringify(this.form)
+    },
+    async close() {
+      if (this.isDirty()) {
+        const confirmed = await showDialog({
+          title: '未保存的表单',
+          message: '表单有未保存的修改，确定放弃并关闭吗？',
+          confirmText: '放弃修改',
+          cancelText: '取消'
+        })
+        if (!confirmed) return
+      }
       this.$emit('update:open', false)
     },
     addStep() {
       this.form.steps.push({ type: 'url', value: '', keepRunning: false })
     },
-    removeStep(index) {
+    async removeStep(index) {
+      const step = this.form.steps[index]
+      if (!step) return
+      if (step.type !== 'none' || String(step.value ?? '').trim()) {
+        const label = this.actionTypes.find((item) => item.value === step.type)?.label || step.type
+        const confirmed = await showDialog({
+          title: '删除步骤',
+          message: `确定删除第 ${index + 1} 步（${label}）吗？`,
+          confirmText: '删除'
+        })
+        if (!confirmed) return
+      }
       this.form.steps.splice(index, 1)
       if (!this.form.steps.length) this.form.steps.push({ type: 'none', value: '' })
     },
@@ -63,6 +123,13 @@ export default {
         return
       }
       this.form.email = !this.form.email
+    },
+    async pickExe(index) {
+      const step = this.form.steps[index]
+      if (!step) return
+      const kind = step.type === 'app' ? 'app' : 'kill'
+      const filePath = await window.electronAPI?.pickExeFile?.(kind)
+      if (filePath) step.value = filePath
     },
     submit() {
       const form = this.form
@@ -85,7 +152,17 @@ export default {
         return
       }
       if (form.steps.some((step) => step.type === 'wait' && !(Number.parseFloat(step.value) > 0))) {
-        this.error = '等待步骤请填写大于 0 的秒数'
+        this.error = '等待步骤请填写大于 0 的毫秒数'
+        return
+      }
+      if (
+        form.steps.some(
+          (step) =>
+            step.type === 'stopKeep' &&
+            !this.keepRunningSteps.some((option) => option.value === String(step.value ?? '').trim())
+        )
+      ) {
+        this.error = '「结束保持运行」请选择要结束的保持运行步骤'
         return
       }
       this.error = ''
@@ -200,31 +277,56 @@ export default {
                   </select>
                 </div>
                 <div class="step-value" :class="{ 'wait-mode': step.type === 'wait' }">
-                  <input
+                  <select
+                    v-if="step.type === 'stopKeep'"
                     v-model="step.value"
-                    class="input"
-                    :type="step.type === 'wait' ? 'number' : 'text'"
-                    :min="step.type === 'wait' ? 0.1 : undefined"
-                    :step="step.type === 'wait' ? 0.1 : undefined"
-                    :disabled="step.type === 'none'"
-                    :placeholder="
-                      step.type === 'url'
-                        ? 'https://example.com'
-                        : step.type === 'command'
-                          ? '例如：ipconfig，输出可用 {{result}} 传给下一步'
-                          : step.type === 'app'
-                            ? '例如：C:\\Windows\\notepad.exe'
+                    class="select step-select"
+                    :disabled="!keepRunningSteps.length"
+                  >
+                    <option value="" disabled>
+                      {{ keepRunningSteps.length ? '选择要结束的保持运行步骤' : '暂无保持运行的执行命令步骤' }}
+                    </option>
+                    <option v-for="option in keepRunningSteps" :key="option.key" :value="option.value">
+                      {{ option.label }}
+                    </option>
+                  </select>
+                  <template v-else-if="step.type === 'app' || step.type === 'killApp'">
+                    <input
+                      v-model="step.value"
+                      class="input"
+                      :placeholder="
+                        step.type === 'killApp'
+                          ? '选择或填写要关闭的程序，例如：notepad.exe'
+                          : '例如：C:\\Windows\\notepad.exe，也可手动填写'
+                      "
+                    />
+                    <button class="btn sm step-pick" type="button" @click="pickExe(index)">选择</button>
+                  </template>
+                  <template v-else>
+                    <input
+                      v-model="step.value"
+                      class="input"
+                      :type="step.type === 'wait' ? 'number' : 'text'"
+                      :min="step.type === 'wait' ? 1 : undefined"
+                      :step="step.type === 'wait' ? 1 : undefined"
+                      :disabled="step.type === 'none'"
+                      :placeholder="
+                        step.type === 'url'
+                          ? 'https://example.com'
+                          : step.type === 'command'
+                            ? '例如：ipconfig，输出可用 {{result}} 传给下一步'
                             : step.type === 'wait'
-                              ? '等待秒数，例如：5'
+                              ? '等待毫秒数，例如：500'
                               : '选择动作类型后填写内容'
-                    "
-                  />
-                  <span v-if="step.type === 'wait'" class="step-unit">秒</span>
+                      "
+                    />
+                    <span v-if="step.type === 'wait'" class="step-unit">毫秒</span>
+                  </template>
                 </div>
                 <label
                   v-if="step.type === 'command'"
                   class="step-keep"
-                  title="开启后命令后台启动并保持运行，不再等待执行完成，也不会因超时退出"
+                  title="开启后新开可见的命令行窗口执行并保持运行，不等待执行完成，也不会因超时退出"
                 >
                   <button
                     class="switch"
@@ -240,7 +342,7 @@ export default {
             <p class="steps-tip">
               步骤按顺序执行；「执行命令」会捕获输出，后续步骤可用
               <code v-pre>{{result}}</code> 引用上一条命令结果，
-              <code v-pre>{{result:2}}</code> 引用第 2 步结果。
+              <code v-pre>{{result:2}}</code> 引用第 2 步结果；「结束保持运行」用于结束之前勾选「保持运行」的执行命令窗口及其子进程，「关闭程序」按 exe 结束对应进程树。
             </p>
           </section>
 
@@ -358,8 +460,29 @@ export default {
   background: #f59e0b;
 }
 
+.step-dot.stopKeep {
+  background: #ef4444;
+}
+
+.step-dot.killApp {
+  background: #b91c1c;
+}
+
+.step-select {
+  height: 30px;
+  padding: 0 28px 0 10px;
+  background-position: calc(100% - 16px) 12px, calc(100% - 11px) 12px;
+  font-size: 12px;
+}
+
+.step-pick {
+  flex: none;
+  margin-left: 6px;
+  height: 30px;
+}
+
 .step-type {
-  width: 122px;
+  width: 134px;
   height: 30px;
   flex: none;
   padding: 0 24px 0 22px;
@@ -399,7 +522,7 @@ export default {
 }
 
 .step-value.wait-mode .input {
-  padding-right: 30px;
+  padding-right: 42px;
 }
 
 .step-unit {
@@ -476,15 +599,5 @@ export default {
   background: var(--primary-soft);
   color: var(--primary);
   font-size: 11.5px;
-}
-
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 180ms ease;
-}
-
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
 }
 </style>

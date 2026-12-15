@@ -1,19 +1,10 @@
 const { app, BrowserWindow, ipcMain, Menu, dialog, shell, screen } = require('electron')
 const { Worker } = require('node:worker_threads')
-const { execFile, spawn } = require('node:child_process')
+const { execFile, execFileSync, spawn } = require('node:child_process')
 const http = require('node:http')
 const os = require('node:os')
 const path = require('node:path')
 const fs = require('node:fs')
-
-// 数据保存调试日志：固定写入 %APPDATA%\toas\logs\store.log，便于排查偶发保存失败
-const DEBUG_LOG_NAME = 'store.log'
-const DEBUG_LOG_MAX_SIZE = 2 * 1024 * 1024
-let debugLogWriteFailed = false
-
-function getDebugLogPath() {
-  return path.join(app.getPath('userData'), 'logs', DEBUG_LOG_NAME)
-}
 
 function sleepSync(ms) {
   try {
@@ -23,37 +14,10 @@ function sleepSync(ms) {
   }
 }
 
-function logStore(message, extra) {
-  try {
-    const file = getDebugLogPath()
-    fs.mkdirSync(path.dirname(file), { recursive: true })
-    try {
-      if (fs.statSync(file).size > DEBUG_LOG_MAX_SIZE) fs.renameSync(file, `${file}.1`)
-    } catch {
-      // 日志文件不存在或轮转失败时忽略
-    }
-    let detail = ''
-    if (extra !== undefined) {
-      try {
-        detail = ` ${typeof extra === 'string' ? extra : JSON.stringify(extra)}`
-      } catch {
-        detail = ' [附加信息无法序列化]'
-      }
-    }
-    const now = new Date()
-    const pair = (value, length = 2) => String(value).padStart(length, '0')
-    const time = `${now.getFullYear()}-${pair(now.getMonth() + 1)}-${pair(now.getDate())} ${pair(now.getHours())}:${pair(now.getMinutes())}:${pair(now.getSeconds())}.${pair(now.getMilliseconds(), 3)}`
-    fs.appendFileSync(file, `[${time}] ${message}${detail}\n`, 'utf8')
-  } catch (error) {
-    if (!debugLogWriteFailed) {
-      debugLogWriteFailed = true
-      console.error('[Store] 写入调试日志失败:', error.message)
-    }
-  }
-}
-
 // i3-3240 等老平台多搭配旧款 Intel 核显，开启硬件加速容易出现白屏/闪烁，故关闭
 app.disableHardwareAcceleration()
+// 应用为纯本地工具，禁用 HTTP 磁盘缓存，避免用户目录 Cache 持续增长
+app.commandLine.appendSwitch('disable-http-cache')
 
 // 应用更名为 toas 后，迁移旧版本数据目录，避免配置与数据丢失
 function migrateOldUserData() {
@@ -166,6 +130,7 @@ let settings = {
   autoStart: false,
   requireAdmin: false,
   autoFullscreenIOnly: false,
+  hideCursorFullscreen: true,
   confirmLeaveServer: true,
   autoConnectServer: true
 }
@@ -233,8 +198,7 @@ function parseStoreSections(content) {
     try {
       const parsed = body ? JSON.parse(`[${body}]`) : []
       result[name] = Array.isArray(parsed) ? parsed : []
-    } catch (error) {
-      logStore('解析数据段失败', { section: name, length: body.length, message: error.message, sample: body.slice(0, 200) })
+    } catch {
       result[name] = []
     }
 
@@ -247,23 +211,15 @@ function parseStoreSections(content) {
 function readStoreFile(fileName, baseDir = getDataDir()) {
   const filePath = path.join(baseDir, fileName)
   try {
-    if (!fs.existsSync(filePath)) {
-      logStore('读取文件不存在', { file: fileName, dir: baseDir })
-      return {}
-    }
+    if (!fs.existsSync(filePath)) return {}
     const content = fs.readFileSync(filePath, 'utf8')
-    const parsed = parseStoreSections(content)
-    logStore('读取文件成功', { file: fileName, dir: baseDir, bytes: Buffer.byteLength(content) })
-    return parsed
-  } catch (error) {
-    logStore('读取文件失败', { file: fileName, dir: baseDir, message: error.message })
+    return parseStoreSections(content)
+  } catch {
     return {}
   }
 }
 
 function writeFileAtomic(filePath, content) {
-  const fileName = path.basename(filePath)
-  const bytes = Buffer.byteLength(content)
   const tempPath = `${filePath}.tmp`
   let lastError = null
   // Windows 下目标文件可能被杀毒/索引暂时占用，失败时重试，避免偶发保存丢失
@@ -272,16 +228,13 @@ function writeFileAtomic(filePath, content) {
       fs.mkdirSync(path.dirname(filePath), { recursive: true })
       fs.writeFileSync(tempPath, content, 'utf8')
       fs.renameSync(tempPath, filePath)
-      logStore('写入成功', { file: fileName, bytes, attempt })
       return true
     } catch (error) {
       lastError = error
-      logStore('写入失败', { file: fileName, bytes, attempt, code: error.code || '', message: error.message })
       sleepSync(60 * attempt)
     }
   }
   console.error(`[Store] 写入 ${filePath} 失败: ${lastError?.message}`)
-  logStore('写入最终失败', { file: fileName, bytes, message: lastError?.message || '' })
   return false
 }
 
@@ -290,11 +243,6 @@ function cloneList(list) {
 }
 
 function saveEventsFile() {
-  logStore('保存事件文件', {
-    count: events.length,
-    dir: getDataDir(),
-    titles: events.map((item) => item?.title || '').join('|').slice(0, 300)
-  })
   return writeFileAtomic(getDataFilePath(EVENTS_FILE_NAME), serializeStoreSection('events', events))
 }
 
@@ -716,21 +664,98 @@ function execCommandCapture(command, timeout = 60000) {
   })
 }
 
-// 后台启动命令并保持运行：不等待、不超时终止，适用于长期运行的服务进程
-function execCommandDetached(command) {
+// 前台启动命令并保持运行：通过 start 新开一个可见的命令行窗口执行，窗口不自动关闭、不等待结束
+// 不能用 detached + /k 直接启动：stdio 为 ignore 时 cmd 的标准输入是 NUL，命令结束回到提示符会立刻读到 EOF 而关闭窗口
+function execCommandForeground(command) {
   return new Promise((resolve) => {
     try {
-      const child = spawn('cmd.exe', ['/c', command], {
+      spawn('cmd.exe', ['/c', `start "" cmd.exe /k ${command}`], {
         detached: true,
         stdio: 'ignore',
-        windowsHide: true
-      })
-      child.unref()
-      resolve({ code: 0, output: '已后台启动，进程保持运行', error: '' })
+        windowsHide: false,
+        windowsVerbatimArguments: true
+      }).unref()
+      resolve({ code: 0, output: '已打开命令行窗口，进程保持运行', error: '' })
     } catch (error) {
       resolve({ code: 1, output: '', error: error?.message || '启动失败' })
     }
   })
+}
+
+// 结束之前「保持运行」的命令：按关键字匹配 cmd 进程命令行，连同其子进程一起结束
+function stopKeepRunningCommand(keyword) {
+  return new Promise((resolve) => {
+    const escaped = String(keyword).replace(/'/g, "''")
+    const script = [
+      "$ErrorActionPreference = 'SilentlyContinue'",
+      `$pids = @(Get-CimInstance Win32_Process -Filter "Name='cmd.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf('${escaped}', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | Select-Object -ExpandProperty ProcessId)`,
+      '$pids -join ","'
+    ].join('; ')
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      { windowsHide: true, timeout: 15000 },
+      (error, stdout) => {
+        if (error) {
+          resolve({ code: 1, output: '', error: `查询保持运行命令失败：${error.message}` })
+          return
+        }
+        const pids = String(stdout)
+          .split(/[\s,]+/)
+          .map((item) => Number(item))
+          .filter((item) => Number.isInteger(item) && item > 0)
+        if (!pids.length) {
+          resolve({ code: 0, output: `未找到匹配「${keyword}」的保持运行命令`, error: '' })
+          return
+        }
+        let killed = 0
+        let lastError = ''
+        for (const pid of pids) {
+          try {
+            execFileSync('taskkill.exe', ['/F', '/T', '/PID', String(pid)], { windowsHide: true, stdio: 'ignore' })
+            killed += 1
+          } catch (killError) {
+            lastError = killError?.message || '结束失败'
+          }
+        }
+        if (!killed) {
+          resolve({ code: 1, output: '', error: lastError || '结束失败' })
+          return
+        }
+        resolve({ code: 0, output: `已结束 ${killed} 个保持运行的命令`, error: '' })
+      }
+    )
+  })
+}
+
+// 关闭程序：按 exe 名称结束进程树，等价于 taskkill /F /IM xxx.exe /T
+function killAppByName(exePath) {
+  return new Promise((resolve) => {
+    const exeName = path.basename(String(exePath).trim())
+    if (!exeName) {
+      resolve({ code: 1, output: '', error: '未选择要关闭的程序' })
+      return
+    }
+    execFile(
+      'taskkill.exe',
+      ['/F', '/IM', exeName, '/T'],
+      { windowsHide: true, timeout: 15000, encoding: 'buffer' },
+      (error, stdout, stderr) => {
+        const code = typeof error?.code === 'number' ? error.code : 0
+        const output = [decodeConsoleBuffer(stdout).trim(), decodeConsoleBuffer(stderr).trim()].filter(Boolean).join('\n')
+        resolve({
+          code,
+          output,
+          error: !error ? '' : `退出码 ${code}`
+        })
+      }
+    )
+  })
+}
+
+// 去掉复制粘贴混入的不可见字符（零宽空格、双向文本控制符等），避免路径被当成相对路径
+function stripInvisibleChars(text) {
+  return String(text ?? '').replace(/[\u200B-\u200F\u202A-\u202E\u2060-\u2069\uFEFF]/g, '')
 }
 
 // 将上一步命令输出替换进当前步骤内容：{{result}} 上一条命令，{{result:2}} 第 2 步
@@ -778,7 +803,12 @@ function buildActionDetail(steps) {
       const output = step.output ? step.output.slice(0, 400) : '（命令无输出）'
       return `${label}命令输出：\n${output}`
     }
+    if (step.type === 'killApp') {
+      const output = step.output ? step.output.slice(0, 400) : '（无输出）'
+      return `${label}关闭程序输出：\n${output}`
+    }
     if (step.type === 'wait') return `${label}等待完成`
+    if (step.type === 'stopKeep') return step.output ? `${label}${step.output}` : `${label}执行成功`
     return `${label}执行成功`
   })
   const text = lines.join('\n')
@@ -787,12 +817,13 @@ function buildActionDetail(steps) {
 
 async function runEventAction(action = {}) {
   const type = action.type
-  const value = String(action.value || '').trim()
+  const value = stripInvisibleChars(action.value).trim()
   if (type !== 'wait' && !value) throw new Error('事件内容为空')
 
   if (type === 'wait') {
-    const seconds = Math.min(3600, Math.max(0, Number.parseFloat(value) || 0))
-    await new Promise((resolve) => setTimeout(resolve, seconds * 1000))
+    // 等待单位为毫秒，最长 1 小时
+    const milliseconds = Math.min(3600000, Math.max(0, Number.parseFloat(value) || 0))
+    await new Promise((resolve) => setTimeout(resolve, milliseconds))
     return ''
   }
 
@@ -803,9 +834,17 @@ async function runEventAction(action = {}) {
   }
 
   if (type === 'command') {
-    // 勾选「保持运行」的命令后台启动，不等待执行完成、不因超时退出
-    if (action.keepRunning) return execCommandDetached(value)
+    // 勾选「保持运行」的命令在前台新命令行窗口运行，窗口保持打开、不因超时退出
+    if (action.keepRunning) return execCommandForeground(value)
     return execCommandCapture(value)
+  }
+
+  if (type === 'stopKeep') {
+    return stopKeepRunningCommand(value)
+  }
+
+  if (type === 'killApp') {
+    return killAppByName(value)
   }
 
   if (type === 'app') {
@@ -1410,6 +1449,20 @@ app.whenReady().then(async () => {
     })
     return result.canceled ? '' : result.filePaths[0]
   })
+  ipcMain.handle('pick-exe-file', async (_event, kind = 'kill') => {
+    const isApp = kind === 'app'
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: isApp ? '选择要打开的程序' : '选择要关闭的程序',
+      properties: ['openFile'],
+      filters: isApp
+        ? [
+            { name: '应用程序', extensions: ['exe', 'bat', 'cmd', 'lnk'] },
+            { name: '所有文件', extensions: ['*'] }
+          ]
+        : [{ name: '应用程序', extensions: ['exe'] }]
+    })
+    return result.canceled ? '' : result.filePaths[0]
+  })
   ipcMain.handle('play-diary-sound', (_event, count) => {
     const times = Math.max(1, Math.min(20, Number(count) || 3))
     let played = 0
@@ -1476,12 +1529,6 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('events:save', (_event, payload = {}) => {
     const incoming = Array.isArray(payload.events) ? payload.events : null
-    logStore('收到 events:save', {
-      hasEvents: Boolean(incoming),
-      count: incoming ? incoming.length : -1,
-      logsCount: Array.isArray(payload.logs) ? payload.logs.length : -1,
-      titles: incoming ? incoming.map((item) => item?.title || '').join('|').slice(0, 300) : ''
-    })
     if (incoming) events = cloneList(incoming)
     if (Array.isArray(payload.logs)) {
       eventLogs = cloneList(payload.logs)
@@ -1489,15 +1536,8 @@ app.whenReady().then(async () => {
     }
     const saved = saveEventsFile()
     broadcastEvents()
-    logStore('events:save 完成', { ok: saved })
     return { ok: saved }
   })
-
-  ipcMain.on('debug:log', (_event, message) => {
-    logStore(String(message ?? ''))
-  })
-
-  ipcMain.handle('debug:log-path', () => getDebugLogPath())
 
   ipcMain.handle('build:get', () => cloneList(buildItems))
 
@@ -1993,17 +2033,6 @@ app.whenReady().then(async () => {
     app.exit(0)
   })
   ipcMain.on('app:quit', () => app.quit())
-  ipcMain.on('app:about', () => {
-    if (!mainWindow) return
-    dialog.showMessageBox(mainWindow, {
-      type: 'info',
-      title: '关于',
-      message: 'ToAS工具箱',
-      detail: `版本：${app.getVersion()}\nElectron：${process.versions.electron}\nChromium：${process.versions.chrome}`,
-      buttons: ['确定'],
-      noLink: true
-    })
-  })
 
   // 系统状态采样与本地接口
   sampleStatus()
@@ -2019,7 +2048,12 @@ app.whenReady().then(async () => {
   migrateLegacyStoreFiles()
   ensureDiyDefaultFiles()
   loadEventsFile()
-  logStore('应用启动', { version: app.getVersion(), dataDir: getDataDir(), events: events.length, logPath: getDebugLogPath() })
+  // 清理旧版本遗留的调试日志目录
+  try {
+    fs.rmSync(path.join(app.getPath('userData'), 'logs'), { recursive: true, force: true })
+  } catch {
+    // 清理失败不影响启动
+  }
   loadBuildFile()
   applyAutoStart()
   startEventScheduler()

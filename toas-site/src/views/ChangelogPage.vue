@@ -3,10 +3,39 @@ import { ref, computed } from 'vue'
 
 const releases = [
   {
-    version: 'v1.0.1',
+    version: 'v1.0.2',
     date: '2026-12-16',
     tag: '正式版',
     current: true,
+    labels: ['功能迭代', 'BUG修复', '稳定更新'],
+    items: [
+      '新增「实用工具」页面，包含 JSON 格式化、编码转换、进制转换、单位转换',
+      '事件动作新增「结束保持运行」步骤，可直接选择之前保持运行的命令步骤进行终止',
+      '事件动作新增「关闭程序」步骤，选择或填写 exe 名称即可结束对应进程树',
+      '「打开程序」步骤支持文件选择与手动填写路径',
+      '事件「保持运行」命令改为可见的 cmd 前台窗口运行，方便查看日志与交互',
+      '设置新增「全屏时自动隐藏鼠标」，全屏 8 秒无操作自动隐藏光标',
+      '首页新增「编辑 / 取消」按钮，用于显示或隐藏布局编辑栏',
+      '事件详情页新增编辑按钮，支持在详情页直接编辑事件',
+      '菜单调整：「实用工具」并入「工具」菜单，并调整菜单顺序',
+      '新增自定义「关于」弹窗，展示应用信息与版本，开发者工具入口移至关于内',
+      '修复事件保存按钮偶发点击无效的问题（等待时间输入为数字导致校验异常）',
+      '修复保持运行命令窗口闪退、无法访问服务的问题',
+      '修复命令中混入不可见字符导致 python 无法打开脚本的问题',
+      '修复菜单「开发者工具」点击无效的问题',
+      '修复 IOnly 按钮在首页未显示的问题',
+      '修复未保存布局时返回首页或切换页面缺少提示、布局不刷新的问题',
+      '删除所有危险操作（删除事件、删除步骤、删除栏位、恢复默认目录）新增二次确认',
+      '移除调试日志与 HTTP 磁盘缓存，减少运行期间的存储占用',
+      '统一全局页面切换与弹窗进出场动画，交互过渡更加平滑'
+    ]
+  },
+  {
+    version: 'v1.0.1',
+    date: '2026-12-16',
+    tag: '正式版',
+    current: false,
+    labels: ['功能迭代', 'BUG修复', '稳定更新'],
     items: [
       '修复覆盖安装时误删 .ryiod / .iolyt 用户数据的问题，升级不再丢数据',
       '安装前检测运行中的客户端，提示「请先关闭 ToAS工具箱 再继续」',
@@ -20,6 +49,7 @@ const releases = [
     date: '2026-12-14',
     tag: '正式版',
     current: false,
+    labels: ['重大更新', '功能迭代'],
     items: [
       '品牌升级为 ToAS工具箱，应用标识、安装包与数据目录统一为 toas',
       'IOnly 全屏监控支持自定义布局，布局文件独立保存与导入导出',
@@ -35,6 +65,7 @@ const releases = [
     date: '2026-11-02',
     tag: '测试版',
     current: false,
+    labels: ['功能迭代', 'BUG修复'],
     items: [
       '新增命令历史记录，最多保留 50 条并支持上下键切换',
       '终端输出清洗 ANSI 控制码，修复中文乱码问题',
@@ -47,12 +78,20 @@ const releases = [
     date: '2026-09-18',
     tag: '测试版',
     current: false,
+    labels: ['重大更新', '功能迭代'],
     items: [
       '首个公开测试版本，包含 IOnly 监控、事件提醒与服务器模块',
       '支持无边框窗口与自定义标题栏，适配低配 Windows 设备'
     ]
   }
 ]
+
+const LABEL_CLASS = {
+  BUG修复: 'fix',
+  功能迭代: 'feat',
+  稳定更新: 'stable',
+  重大更新: 'major'
+}
 
 const selectedIndex = ref(0)
 const selected = computed(() => releases[selectedIndex.value])
@@ -82,6 +121,15 @@ const selected = computed(() => releases[selectedIndex.value])
       <div class="log-detail">
         <transition name="detail" mode="out-in">
           <div :key="selected.version" class="detail-inner">
+            <div v-if="selected.labels?.length" class="detail-labels">
+              <span
+                v-for="label in selected.labels"
+                :key="label"
+                class="label"
+                :class="LABEL_CLASS[label] || ''"
+              >{{ label }}</span>
+            </div>
+
             <div class="detail-head">
               <span class="detail-version mono">{{ selected.version }}</span>
               <span v-if="selected.current" class="badge current">最新</span>
@@ -186,6 +234,51 @@ const selected = computed(() => releases[selectedIndex.value])
 .log-detail {
   overflow-y: auto;
   padding: 24px 26px;
+}
+
+.detail-labels {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 14px;
+}
+
+.label {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text-2);
+  background: var(--bg-soft);
+}
+
+.label.fix {
+  color: #e05252;
+  border-color: rgba(224, 82, 82, 0.35);
+  background: rgba(224, 82, 82, 0.1);
+}
+
+.label.feat {
+  color: var(--primary);
+  border-color: rgba(64, 158, 255, 0.35);
+  background: rgba(64, 158, 255, 0.1);
+}
+
+.label.stable {
+  color: #2e9e5b;
+  border-color: rgba(46, 158, 91, 0.35);
+  background: rgba(46, 158, 91, 0.1);
+}
+
+.label.major {
+  color: #b8791a;
+  border-color: rgba(184, 121, 26, 0.35);
+  background: rgba(184, 121, 26, 0.1);
 }
 
 .detail-head {

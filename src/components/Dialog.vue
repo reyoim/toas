@@ -71,7 +71,7 @@ export default {
 </script>
 
 <template>
-  <transition name="dialog">
+  <transition name="fade">
     <div v-if="modelValue" class="modal-mask">
       <div class="dialog">
         <div class="dialog-title">{{ title }}</div>
@@ -95,7 +95,6 @@ export default {
   background: var(--panel);
   border-radius: 14px;
   box-shadow: var(--shadow-lg);
-  animation: modal-in 200ms cubic-bezier(0.2, 0.9, 0.3, 1.15) both;
 }
 
 .dialog-title {
@@ -122,15 +121,5 @@ export default {
   justify-content: flex-end;
   gap: 10px;
   margin-top: 20px;
-}
-
-.dialog-enter-active,
-.dialog-leave-active {
-  transition: opacity 160ms ease;
-}
-
-.dialog-enter-from,
-.dialog-leave-to {
-  opacity: 0;
 }
 </style>

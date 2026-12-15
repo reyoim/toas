@@ -46,7 +46,7 @@ onBeforeUnmount(() => {
           <router-link to="/changelog" class="btn">版本日志</router-link>
         </div>
         <div class="hero-meta reveal muted">
-          <span>v1.0.1 正式版</span>
+          <span>v1.0.2 正式版</span>
           <span class="sep">·</span>
           <span>支持 Windows 7 / 10 / 11</span>
         </div>

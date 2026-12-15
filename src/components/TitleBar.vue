@@ -4,6 +4,10 @@ export default {
   props: {
     menus: { type: Array, default: () => [] },
     activeMenu: { type: String, default: '' },
+    currentMenu: { type: String, default: '' },
+    showIOnly: { type: Boolean, default: false },
+    iOnlyEditing: { type: Boolean, default: false },
+    iOnlyDirty: { type: Boolean, default: false },
     isMaximized: { type: Boolean, default: false }
   },
   emits: ['toggle-menu', 'run-action', 'enter-ionly', 'minimize', 'toggle-maximize', 'close'],
@@ -33,31 +37,49 @@ export default {
       <div v-for="menu in menus" :key="menu.name" class="menu-wrap">
         <button
           class="menu-button"
-          :class="{ active: activeMenu === menu.name }"
+          :class="{ active: activeMenu === menu.name, current: currentMenu === menu.name }"
           type="button"
           @click.stop="onMenuClick(menu)"
         >
           {{ menu.name }}
         </button>
-        <div v-if="menu.items && activeMenu === menu.name" class="menu-pop" @click.stop>
-          <button
-            v-for="item in menu.items"
-            :key="item.action"
-            class="menu-item"
-            type="button"
-            @click="onItemClick(item)"
-          >
-            {{ item.label }}
-          </button>
-        </div>
+        <transition name="menu-pop">
+          <div v-if="menu.items && activeMenu === menu.name" class="menu-pop" @click.stop>
+            <button
+              v-for="item in menu.items"
+              :key="item.action"
+              class="menu-item"
+              type="button"
+              @click="onItemClick(item)"
+            >
+              {{ item.label }}
+            </button>
+          </div>
+        </transition>
       </div>
     </nav>
 
-    <button class="ionly-btn" type="button" title="进入 IOnly 模式" @click="$emit('enter-ionly')">
-      IOnly
-    </button>
-
     <div class="spacer"></div>
+
+    <transition name="ionly-btn">
+      <button
+        v-if="showIOnly"
+        class="ionly-btn"
+        :class="{ active: iOnlyEditing }"
+        type="button"
+        :disabled="iOnlyEditing && iOnlyDirty"
+        :title="
+          iOnlyEditing
+            ? iOnlyDirty
+              ? '布局未保存，请先保存后再取消编辑'
+              : '取消编辑'
+            : '编辑布局'
+        "
+        @click="$emit('enter-ionly')"
+      >
+        {{ iOnlyEditing ? '取消' : '编辑' }}
+      </button>
+    </transition>
 
     <div class="window-controls">
       <button class="win-btn" type="button" title="最小化" @click="$emit('minimize')">
@@ -116,6 +138,10 @@ export default {
 }
 
 .menus {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
   display: flex;
   align-items: center;
   gap: 2px;
@@ -127,6 +153,7 @@ export default {
 }
 
 .menu-button {
+  position: relative;
   height: 30px;
   padding: 0 12px;
   border: none;
@@ -138,14 +165,55 @@ export default {
   transition: background var(--transition), color var(--transition);
 }
 
+.menu-button::after {
+  content: '';
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  bottom: 2px;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(90deg, #6ba1ff, var(--primary));
+  opacity: 0;
+  transform: scaleX(0);
+  transition: transform 280ms var(--ease-spring), opacity 180ms ease;
+}
+
 .menu-button:hover,
 .menu-button.active {
   background: var(--bg-soft);
   color: var(--text);
 }
 
+.menu-button.current::after {
+  opacity: 1;
+  transform: scaleX(1);
+}
+
+.menu-pop-enter-active,
+.menu-pop-leave-active {
+  transition: opacity 160ms ease, transform 200ms var(--ease-spring);
+}
+
+.menu-pop-enter-from,
+.menu-pop-leave-to {
+  opacity: 0;
+  transform: translateY(-6px) scale(0.96);
+}
+
+.ionly-btn-enter-active,
+.ionly-btn-leave-active {
+  transition: opacity 180ms ease, transform 220ms var(--ease-spring);
+}
+
+.ionly-btn-enter-from,
+.ionly-btn-leave-to {
+  opacity: 0;
+  transform: scale(0.85);
+}
+
 .ionly-btn {
-  margin-left: 8px;
+  margin-right: 4px;
   height: 26px;
   padding: 0 12px;
   border: 1px solid rgba(47, 111, 237, 0.35);
@@ -159,13 +227,21 @@ export default {
   transition: background var(--transition), color var(--transition), transform var(--transition);
 }
 
-.ionly-btn:hover {
+.ionly-btn:hover:not(:disabled),
+.ionly-btn.active:not(:disabled) {
   background: var(--primary);
   color: #fff;
 }
 
-.ionly-btn:active {
+.ionly-btn:active:not(:disabled) {
   transform: scale(0.96);
+}
+
+.ionly-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  background: var(--primary-soft);
+  color: var(--primary);
 }
 
 .window-controls {

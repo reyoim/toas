@@ -106,14 +106,4 @@ export default {
   font-size: 12px;
   color: var(--text-2);
 }
-
-.fade-enter-active,
-.fade-leave-active {
-  transition: opacity 180ms ease;
-}
-
-.fade-enter-from,
-.fade-leave-to {
-  opacity: 0;
-}
 </style>

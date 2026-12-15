@@ -1,4 +1,6 @@
 <script>
+import { showDialog } from '../utils/dialog'
+
 const FIXED_SLOTS = [
   { slot: 'cpu', category: 'cpu', label: 'CPU' },
   { slot: 'cooler', category: 'cooling', label: '散热' },
@@ -121,9 +123,17 @@ export default {
     addRow() {
       this.extraRows.push(makeRow('rom', '', 1, true))
     },
-    removeRow(row) {
+    async removeRow(row) {
       const index = this.extraRows.indexOf(row)
-      if (index >= 0) this.extraRows.splice(index, 1)
+      if (index < 0) return
+      const confirmed = await showDialog({
+        title: '删除栏位',
+        message: `确定删除「${this.labelFor(row)}」这个栏位吗？`,
+        confirmText: '删除'
+      })
+      if (!confirmed) return
+      const currentIndex = this.extraRows.indexOf(row)
+      if (currentIndex >= 0) this.extraRows.splice(currentIndex, 1)
     },
     scheduleSave() {
       if (!this.loaded) return
