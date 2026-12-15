@@ -1,0 +1,32 @@
+[
+  {
+    "id": "samsung-990-pro-1tb",
+    "name": "三星 990 PRO 1TB",
+    "vendor": "Samsung",
+    "type": "NVMe SSD",
+    "interface": "PCIe 4.0 x4",
+    "formFactor": "M.2 2280",
+    "capacity": 1000,
+    "readSpeed": 7450,
+    "writeSpeed": 6900,
+    "nandType": "TLC",
+    "dramCache": true,
+    "tbw": 600,
+    "price": 799
+  },
+  {
+    "id": "seagate-barracuda-4tb",
+    "name": "希捷 酷鱼 4TB",
+    "vendor": "Seagate",
+    "type": "HDD",
+    "interface": "SATA 6Gb/s",
+    "formFactor": "3.5 英寸",
+    "capacity": 4000,
+    "readSpeed": 190,
+    "writeSpeed": 190,
+    "nandType": "",
+    "dramCache": false,
+    "tbw": 0,
+    "price": 599
+  }
+]

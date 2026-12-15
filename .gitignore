@@ -1,0 +1,13 @@
+node_modules
+dist
+release
+release-next
+data
+layouts
+*.log
+.screenshots/
+*.tmp
+
+# 软著材料与生成数据，不上传
+ruanzhu/
+/diy-default/

@@ -1,0 +1,202 @@
+<script>
+export default {
+  name: 'TitleBar',
+  props: {
+    menus: { type: Array, default: () => [] },
+    activeMenu: { type: String, default: '' },
+    isMaximized: { type: Boolean, default: false }
+  },
+  emits: ['toggle-menu', 'run-action', 'enter-ionly', 'minimize', 'toggle-maximize', 'close'],
+  methods: {
+    onMenuClick(menu) {
+      if (menu.items && menu.items.length) {
+        this.$emit('toggle-menu', menu.name)
+      } else {
+        this.$emit('run-action', menu.action)
+      }
+    },
+    onItemClick(item) {
+      this.$emit('run-action', item.action)
+    }
+  }
+}
+</script>
+
+<template>
+  <header class="titlebar">
+    <div class="brand">
+      <img src="../../build/icon.png" alt="ToAS" class="brand-icon" />
+      <span class="brand-name">ToAS工具箱</span>
+    </div>
+
+    <nav class="menus">
+      <div v-for="menu in menus" :key="menu.name" class="menu-wrap">
+        <button
+          class="menu-button"
+          :class="{ active: activeMenu === menu.name }"
+          type="button"
+          @click.stop="onMenuClick(menu)"
+        >
+          {{ menu.name }}
+        </button>
+        <div v-if="menu.items && activeMenu === menu.name" class="menu-pop" @click.stop>
+          <button
+            v-for="item in menu.items"
+            :key="item.action"
+            class="menu-item"
+            type="button"
+            @click="onItemClick(item)"
+          >
+            {{ item.label }}
+          </button>
+        </div>
+      </div>
+    </nav>
+
+    <button class="ionly-btn" type="button" title="进入 IOnly 模式" @click="$emit('enter-ionly')">
+      IOnly
+    </button>
+
+    <div class="spacer"></div>
+
+    <div class="window-controls">
+      <button class="win-btn" type="button" title="最小化" @click="$emit('minimize')">
+        <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2" /></svg>
+      </button>
+      <button class="win-btn" type="button" :title="isMaximized ? '还原' : '最大化'" @click="$emit('toggle-maximize')">
+        <svg v-if="!isMaximized" viewBox="0 0 12 12" width="12" height="12">
+          <rect x="2.5" y="2.5" width="7" height="7" fill="none" stroke="currentColor" stroke-width="1.2" />
+        </svg>
+        <svg v-else viewBox="0 0 12 12" width="12" height="12">
+          <rect x="2.5" y="4" width="5.5" height="5.5" fill="none" stroke="currentColor" stroke-width="1.2" />
+          <path d="M4.5 4V2.5h5v5H8" fill="none" stroke="currentColor" stroke-width="1.2" />
+        </svg>
+      </button>
+      <button class="win-btn close" type="button" title="关闭" @click="$emit('close')">
+        <svg viewBox="0 0 12 12" width="12" height="12">
+          <path d="M3 3l6 6M9 3L3 9" stroke="currentColor" stroke-width="1.2" />
+        </svg>
+      </button>
+    </div>
+  </header>
+</template>
+
+<style scoped>
+.titlebar {
+  position: relative;
+  z-index: 300;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: var(--titlebar-height);
+  padding: 0 8px 0 12px;
+  background: rgba(255, 255, 255, 0.92);
+  border-bottom: 1px solid var(--border);
+  -webkit-app-region: drag;
+  backdrop-filter: blur(8px);
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-right: 10px;
+}
+
+.brand-icon {
+  width: 20px;
+  height: 20px;
+  object-fit: contain;
+}
+
+.brand-name {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.2px;
+}
+
+.menus {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  -webkit-app-region: no-drag;
+}
+
+.menu-wrap {
+  position: relative;
+}
+
+.menu-button {
+  height: 30px;
+  padding: 0 12px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  font-size: 13px;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+}
+
+.menu-button:hover,
+.menu-button.active {
+  background: var(--bg-soft);
+  color: var(--text);
+}
+
+.ionly-btn {
+  margin-left: 8px;
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid rgba(47, 111, 237, 0.35);
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: background var(--transition), color var(--transition), transform var(--transition);
+}
+
+.ionly-btn:hover {
+  background: var(--primary);
+  color: #fff;
+}
+
+.ionly-btn:active {
+  transform: scale(0.96);
+}
+
+.window-controls {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: 6px;
+  -webkit-app-region: no-drag;
+}
+
+.win-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 28px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+}
+
+.win-btn:hover {
+  background: var(--bg-soft);
+  color: var(--text);
+}
+
+.win-btn.close:hover {
+  background: #e81123;
+  color: #fff;
+}
+</style>

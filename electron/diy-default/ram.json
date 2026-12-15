@@ -1,0 +1,122 @@
+[
+  {
+    "id": "kingston-fury-ddr4-3200-16",
+    "name": "金士顿 FURY DDR4 3200 16GB(8G×2)",
+    "vendor": "Kingston",
+    "type": "DDR4",
+    "capacity": 16,
+    "speed": 3200,
+    "kit": "8G×2",
+    "price": 299
+  },
+  {
+    "id": "kingston-fury-ddr4-3200-32",
+    "name": "金士顿 FURY DDR4 3200 32GB(16G×2)",
+    "vendor": "Kingston",
+    "type": "DDR4",
+    "capacity": 32,
+    "speed": 3200,
+    "kit": "16G×2",
+    "price": 559
+  },
+  {
+    "id": "corsair-vengeance-ddr4-3600-32",
+    "name": "海盗船 复仇者 DDR4 3600 32GB(16G×2)",
+    "vendor": "Corsair",
+    "type": "DDR4",
+    "capacity": 32,
+    "speed": 3600,
+    "kit": "16G×2",
+    "price": 649
+  },
+  {
+    "id": "gskill-ripjaws-ddr4-3600-32",
+    "name": "芝奇  Ripjaws V DDR4 3600 32GB(16G×2)",
+    "vendor": "G.Skill",
+    "type": "DDR4",
+    "capacity": 32,
+    "speed": 3600,
+    "kit": "16G×2",
+    "price": 629
+  },
+  {
+    "id": "kingbank-ddr5-6000-32",
+    "name": "金百达 银爵 DDR5 6000 32GB(16G×2)",
+    "vendor": "金百达",
+    "type": "DDR5",
+    "capacity": 32,
+    "speed": 6000,
+    "kit": "16G×2",
+    "price": 599
+  },
+  {
+    "id": "kingston-fury-ddr5-6000-32",
+    "name": "金士顿 FURY Beast DDR5 6000 32GB(16G×2)",
+    "vendor": "Kingston",
+    "type": "DDR5",
+    "capacity": 32,
+    "speed": 6000,
+    "kit": "16G×2",
+    "price": 799
+  },
+  {
+    "id": "corsair-vengeance-ddr5-6000-32",
+    "name": "海盗船 复仇者 DDR5 6000 32GB(16G×2)",
+    "vendor": "Corsair",
+    "type": "DDR5",
+    "capacity": 32,
+    "speed": 6000,
+    "kit": "16G×2",
+    "price": 829
+  },
+  {
+    "id": "gskill-trident-ddr5-6400-32",
+    "name": "芝奇 幻锋戟 DDR5 6400 32GB(16G×2)",
+    "vendor": "G.Skill",
+    "type": "DDR5",
+    "capacity": 32,
+    "speed": 6400,
+    "kit": "16G×2",
+    "price": 999
+  },
+  {
+    "id": "gskill-trident-ddr5-7200-32",
+    "name": "芝奇 幻锋戟 DDR5 7200 32GB(16G×2)",
+    "vendor": "G.Skill",
+    "type": "DDR5",
+    "capacity": 32,
+    "speed": 7200,
+    "kit": "16G×2",
+    "price": 1399
+  },
+  {
+    "id": "corsair-dominator-ddr5-6400-64",
+    "name": "海盗船 统治者 DDR5 6400 64GB(32G×2)",
+    "vendor": "Corsair",
+    "type": "DDR5",
+    "capacity": 64,
+    "speed": 6400,
+    "kit": "32G×2",
+    "price": 1899
+  },
+  {
+    "id": "kingbank-ddr5-6000-64",
+    "name": "金百达 银爵 DDR5 6000 64GB(32G×2)",
+    "vendor": "金百达",
+    "type": "DDR5",
+    "capacity": 64,
+    "speed": 6000,
+    "kit": "32G×2",
+    "price": 1199
+  },
+  {
+    "id": "crucial-pro-ddr5-5600-32",
+    "name": "英睿达 Pro DDR5 5600 32GB(16G×2)",
+    "vendor": "Crucial",
+    "type": "DDR5",
+    "capacity": 32,
+    "speed": 5600,
+    "kit": "16G×2",
+    "price": 699
+  }
+]

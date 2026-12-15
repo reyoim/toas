@@ -1,0 +1,30 @@
+[
+  {
+    "id": "corsair-rm750e",
+    "name": "海盗船 RM750e",
+    "vendor": "Corsair",
+    "wattage": 750,
+    "efficiency": "80PLUS 金牌",
+    "modular": "全模组",
+    "formFactor": "ATX",
+    "atxVersion": "ATX 3.0",
+    "length": 140,
+    "pcie8pin": 4,
+    "fanSize": 120,
+    "price": 649
+  },
+  {
+    "id": "cooler-master-v650-sfx",
+    "name": "酷冷至尊 V650 SFX Gold",
+    "vendor": "Cooler Master",
+    "wattage": 650,
+    "efficiency": "80PLUS 金牌",
+    "modular": "全模组",
+    "formFactor": "SFX",
+    "atxVersion": "ATX 3.0",
+    "length": 100,
+    "pcie8pin": 2,
+    "fanSize": 92,
+    "price": 599
+  }
+]

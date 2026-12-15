@@ -1,0 +1,59 @@
+import { createRouter, createWebHashHistory } from 'vue-router'
+import IOnlyView from '../components/IOnlyView.vue'
+import HomePage from '../views/HomePage.vue'
+import CpuTestPage from '../views/CpuTestPage.vue'
+import BuildPage from '../views/BuildPage.vue'
+import EventsPage from '../views/EventsPage.vue'
+import EventDetailPage from '../views/EventDetailPage.vue'
+import HardwarePage from '../views/HardwarePage.vue'
+import ServerPage from '../views/ServerPage.vue'
+import SettingsPage from '../views/SettingsPage.vue'
+import { serverSession, setServerConnected, shouldConfirmServerLeave } from '../utils/serverSession'
+import { showDialog } from '../utils/dialog'
+
+const routes = [
+  { path: '/', redirect: '/ionly' },
+  { path: '/ionly', name: 'ionly', component: IOnlyView },
+  { path: '/home', name: 'home', component: HomePage },
+  { path: '/cpu', name: 'cpu', component: CpuTestPage },
+  { path: '/build', name: 'build', component: BuildPage },
+  { path: '/events', name: 'events', component: EventsPage },
+  { path: '/events/:id', name: 'eventDetail', component: EventDetailPage },
+  { path: '/hardware', name: 'hardware', component: HardwarePage },
+  { path: '/server', name: 'server', component: ServerPage },
+  { path: '/settings', name: 'settings', component: SettingsPage },
+  { path: '/:pathMatch(.*)*', redirect: '/ionly' }
+]
+
+const router = createRouter({
+  // 打包后通过 file:// 加载，必须使用 hash 模式
+  history: createWebHashHistory(),
+  routes
+})
+
+// 服务器页面或 IOnly 正在连接时，离开前统一确认并断开
+router.beforeEach(async (to, from) => {
+  if (!serverSession.connected) return true
+  if (from.name !== 'server' && from.name !== 'ionly') return true
+  if (to.name === from.name) return true
+
+  const needConfirm = await shouldConfirmServerLeave()
+  if (needConfirm) {
+    const confirmed = await showDialog({
+      message: '离开此页面将断开服务器连接，是否确认？',
+      confirmText: '离开',
+      cancelText: '留下'
+    })
+    if (!confirmed) return false
+  }
+
+  try {
+    await window.electronAPI?.sshDisconnect?.()
+  } catch {
+    // 断开失败时仍允许离开页面
+  }
+  setServerConnected(false)
+  return true
+})
+
+export default router

@@ -1,0 +1,32 @@
+[
+  {
+    "id": "deepcool-ak620",
+    "name": "九州风神 AK620",
+    "vendor": "DeepCool",
+    "type": "风冷",
+    "height": 160,
+    "radiatorSize": "",
+    "tdpRating": 260,
+    "socketSupport": ["AM4", "AM5", "LGA1700", "LGA1851"],
+    "fanSize": 120,
+    "fanCount": 2,
+    "noise": 28,
+    "rgb": false,
+    "price": 299
+  },
+  {
+    "id": "thermalright-aqua-elite-240",
+    "name": "利民 水族精灵 240 SCENIC",
+    "vendor": "Thermalright",
+    "type": "一体式水冷",
+    "height": 55,
+    "radiatorSize": "240",
+    "tdpRating": 280,
+    "socketSupport": ["AM4", "AM5", "LGA1700", "LGA1851"],
+    "fanSize": 120,
+    "fanCount": 2,
+    "noise": 25,
+    "rgb": true,
+    "price": 399
+  }
+]
