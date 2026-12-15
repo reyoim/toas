@@ -19,20 +19,34 @@
   ${Loop}
 
   ; 备份用户数据（ryiod/iolyt 文件、数据目录、布局目录及自定义目录），
-  ; 避免旧版本卸载程序在覆盖安装时误删
+  ; 避免旧版本卸载程序在覆盖安装时误删。
+  ; 注意：只备份用户数据，绝不能把旧程序文件一并备份并在安装后还原，否则会覆盖新版本。
   InitPluginsDir
   CreateDirectory "$PLUGINSDIR\toas-backup"
-  CopyFiles /SILENT "$INSTDIR\*.ryiod" "$PLUGINSDIR\toas-backup"
-  CopyFiles /SILENT "$INSTDIR\*.iolyt" "$PLUGINSDIR\toas-backup"
-
   FindFirst $R1 $R2 "$INSTDIR\*.*"
   ${DoWhile} $R2 != ""
-    IfFileExists "$INSTDIR\$R2\*.*" 0 toas_backup_next
-    ; resources/locales 为程序目录，其余目录均视为用户数据（含嵌套布局/数据目录）
-    ${If} $R2 != "resources"
-    ${AndIf} $R2 != "locales"
-      nsExec::ExecToLog 'robocopy "$INSTDIR\$R2" "$PLUGINSDIR\toas-backup\$R2" /E /NFL /NDL /NJH /NJS /NC /NS /NP'
-      Pop $R0
+    ; 跳过当前目录与上级目录，否则会整目录递归备份到程序文件
+    ${If} $R2 == "."
+    ${OrIf} $R2 == ".."
+      Goto toas_backup_next
+    ${EndIf}
+    StrCpy $R3 ""
+    FindFirst $R4 $R3 "$INSTDIR\$R2\*.*"
+    FindClose $R4
+    ${If} $R3 != ""
+      ; 目录：resources/locales 为程序目录，其余目录均视为用户数据（含嵌套布局/数据目录）
+      ${If} $R2 != "resources"
+      ${AndIf} $R2 != "locales"
+        nsExec::ExecToLog 'robocopy "$INSTDIR\$R2" "$PLUGINSDIR\toas-backup\$R2" /E /NFL /NDL /NJH /NJS /NC /NS /NP'
+        Pop $R0
+      ${EndIf}
+    ${Else}
+      ; 文件：只保留根部 ryiod/iolyt 数据文件
+      StrCpy $R3 $R2 6 -6
+      ${If} $R3 == ".ryiod"
+      ${OrIf} $R3 == ".iolyt"
+        CopyFiles /SILENT "$INSTDIR\$R2" "$PLUGINSDIR\toas-backup"
+      ${EndIf}
     ${EndIf}
     toas_backup_next:
     FindNext $R1 $R2
@@ -50,6 +64,10 @@
 !macro customRemoveFiles
   FindFirst $0 $1 "$INSTDIR\*.*"
   ${DoWhile} $1 != ""
+    ${If} $1 == "."
+    ${OrIf} $1 == ".."
+      Goto toas_remove_next
+    ${EndIf}
     IfFileExists "$INSTDIR\$1\*.*" 0 toas_remove_file
 
     ; 目录：只删除程序目录，其余一律保留
