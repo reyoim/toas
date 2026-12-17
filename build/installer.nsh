@@ -5,11 +5,17 @@
 
 !include "LogicLib.nsh"
 
+; 旧版本（1.0.0 ~ 1.0.6a）使用 appId com.toas.app，对应的 NSIS 安装注册表 GUID 与当前不同
+!define TOAS_LEGACY_INSTALL_KEY "Software\6bb6a92f-b054-54fc-8b50-986b91e1b997"
+!define TOAS_LEGACY_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\6bb6a92f-b054-54fc-8b50-986b91e1b997"
+
 !ifndef BUILD_UNINSTALLER
   Var toasOldDirHklm
   Var toasOldDirHkcu
   Var toasBackupHklm
   Var toasBackupHkcu
+  Var toasLegacyDirHklm
+  Var toasLegacyDirHkcu
 !endif
 
 ; 判断根目录下的文件是否属于 ToAS 程序本体
@@ -96,6 +102,12 @@
   ; 覆盖安装保护：旧版本卸载程序可能删除非程序文件，安装前先备份旧目录中的非程序文件
   ReadRegStr $toasOldDirHklm HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
   ReadRegStr $toasOldDirHkcu HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ${If} $toasOldDirHklm == ""
+    StrCpy $toasOldDirHklm $toasLegacyDirHklm
+  ${EndIf}
+  ${If} $toasOldDirHkcu == ""
+    StrCpy $toasOldDirHkcu $toasLegacyDirHkcu
+  ${EndIf}
   InitPluginsDir
   StrCpy $toasBackupHklm "$PLUGINSDIR\toas-backup-allusers"
   StrCpy $toasBackupHkcu "$PLUGINSDIR\toas-backup-currentuser"
@@ -188,6 +200,29 @@
 !macroend
 
 !macro customInit
+  ; 读取旧版 appId 注册表中的安装目录，兼容旧版覆盖安装
+  ReadRegStr $toasLegacyDirHklm HKLM "${TOAS_LEGACY_INSTALL_KEY}" InstallLocation
+  ReadRegStr $toasLegacyDirHkcu HKCU "${TOAS_LEGACY_INSTALL_KEY}" InstallLocation
+
+  ; 新注册表项不存在时，自动沿用旧版注册表中的安装目录；/D 指定目录时不覆盖
+  ${StdUtils.GetParameter} $R0 "D" ""
+  ${If} $R0 == ""
+    ReadRegStr $R7 HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ReadRegStr $R8 HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+    ${If} $R7 == ""
+    ${AndIf} $R8 == ""
+      ${If} $toasLegacyDirHklm != ""
+      ${AndIf} ${FileExists} "$toasLegacyDirHklm\toas.exe"
+        StrCpy $INSTDIR $toasLegacyDirHklm
+      ${Else}
+        ${If} $toasLegacyDirHkcu != ""
+        ${AndIf} ${FileExists} "$toasLegacyDirHkcu\toas.exe"
+          StrCpy $INSTDIR $toasLegacyDirHkcu
+        ${EndIf}
+      ${EndIf}
+    ${EndIf}
+  ${EndIf}
+
   ${Do}
     nsExec::ExecToLog 'cmd /c tasklist /FI "IMAGENAME eq toas.exe" /NH | find /I "toas.exe" >nul'
     Pop $0
@@ -195,9 +230,10 @@
       ${ExitDo}
     ${EndIf}
 
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "检测到 ToAS工具箱 正在运行。$\r$\n请先关闭 ToAS工具箱 再继续安装。" IDRETRY toas_running_retry IDCANCEL toas_running_cancel
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "检测到 ToAS工具箱 正在运行。$\r$\n请先完全退出 ToAS工具箱 再继续安装。$\r$\n$\r$\n提示：如果关闭窗口后程序仍在后台运行，请右键点击系统托盘中的 ToAS 图标并选择「退出」，然后点击「重试」。" IDRETRY toas_running_retry IDCANCEL toas_running_cancel
 
     toas_running_retry:
+      Sleep 800
       Goto toas_running_check_end
 
     toas_running_cancel:
@@ -220,6 +256,18 @@
   Push "$toasOldDirHkcu"
   Push "$toasBackupHkcu"
   Call toasRestorePreservedFiles
+
+  ; 旧版安装已被当前安装覆盖时，清理旧版 appId 的安装/卸载注册表项，避免重复条目
+  ${If} $toasLegacyDirHklm != ""
+  ${AndIf} $toasLegacyDirHklm == $INSTDIR
+    DeleteRegKey HKLM "${TOAS_LEGACY_INSTALL_KEY}"
+    DeleteRegKey HKLM "${TOAS_LEGACY_UNINSTALL_KEY}"
+  ${EndIf}
+  ${If} $toasLegacyDirHkcu != ""
+  ${AndIf} $toasLegacyDirHkcu == $INSTDIR
+    DeleteRegKey HKCU "${TOAS_LEGACY_INSTALL_KEY}"
+    DeleteRegKey HKCU "${TOAS_LEGACY_UNINSTALL_KEY}"
+  ${EndIf}
 !macroend
 
 ; 卸载时只删除 ToAS 自身安装的已知程序文件，保留用户数据与其他项目文件

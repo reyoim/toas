@@ -2,7 +2,7 @@ node_modules
 dist
 release
 release-next
-data
+/data
 layouts
 *.log
 .screenshots/
