@@ -10,7 +10,7 @@ export default {
     iOnlyDirty: { type: Boolean, default: false },
     isMaximized: { type: Boolean, default: false }
   },
-  emits: ['toggle-menu', 'run-action', 'enter-ionly', 'minimize', 'toggle-maximize', 'close'],
+  emits: ['toggle-menu', 'run-action', 'enter-ionly', 'open-palette', 'minimize', 'toggle-maximize', 'close'],
   methods: {
     onMenuClick(menu) {
       if (menu.items && menu.items.length) {
@@ -60,6 +60,17 @@ export default {
     </nav>
 
     <div class="spacer"></div>
+
+    <button
+      class="palette-trigger"
+      type="button"
+      title="命令面板 (Ctrl+K)"
+      @click="$emit('open-palette')"
+    >
+      <span class="palette-trigger-icon">⌕</span>
+      <span class="palette-trigger-text">搜索</span>
+      <kbd>Ctrl K</kbd>
+    </button>
 
     <transition name="ionly-btn">
       <button
@@ -210,6 +221,50 @@ export default {
 .ionly-btn-leave-to {
   opacity: 0;
   transform: scale(0.85);
+}
+
+.palette-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 26px;
+  padding: 0 9px;
+  margin-right: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-soft);
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  -webkit-app-region: no-drag;
+  transition: border-color var(--transition), color var(--transition), background var(--transition);
+}
+
+.palette-trigger:hover {
+  border-color: rgba(47, 111, 237, 0.4);
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.palette-trigger-icon {
+  font-size: 14px;
+  line-height: 1;
+}
+
+.palette-trigger kbd {
+  font-family: inherit;
+  font-size: 10px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  color: var(--text-3);
+}
+
+@media (max-width: 900px) {
+  .palette-trigger-text,
+  .palette-trigger kbd {
+    display: none;
+  }
 }
 
 .ionly-btn {

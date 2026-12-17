@@ -1,7 +1,10 @@
-const { app, BrowserWindow, ipcMain, Menu, dialog, shell, screen } = require('electron')
+const { app, BrowserWindow, ipcMain, Menu, dialog, shell, screen, Notification, clipboard, Tray, globalShortcut, nativeImage } = require('electron')
+const crypto = require('node:crypto')
 const { Worker } = require('node:worker_threads')
 const { execFile, execFileSync, spawn } = require('node:child_process')
 const http = require('node:http')
+const https = require('node:https')
+const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
 const fs = require('node:fs')
@@ -65,6 +68,24 @@ let telemetry = {
 }
 let telemetryRunning = false
 
+// 网速、进程占用、电池、风扇等扩展监测数据
+let extras = {
+  networkSpeed: { down: 0, up: 0 },
+  processes: [],
+  battery: null,
+  fanSpeed: null
+}
+let extrasRunning = false
+let lastProcessSample = { at: 0, cpu: new Map() }
+// 阈值告警：记录每个指标超阈值的起始时间，避免持续触发
+const alertBreaches = {}
+let alertCheckRunning = false
+
+// 历史趋势：按分钟聚合 CPU/内存/温度，保存最近 7 天，供 IOnly 回看
+const HISTORY_TREND_LIMIT = 7 * 24 * 60
+let minuteHistory = []
+let historyBucket = null
+
 // 折线图历史数据：每 2.5 秒采样一次，保留最近 60 个点
 const HISTORY_SIZE = 60
 const history = {
@@ -90,6 +111,11 @@ const SERVER_CONFIG_FILE_NAME = 'serverconfig.ryiod'
 const HISTORY_CMD_FILE_NAME = 'historycmd.ryiod'
 // 快捷动作独立保存在数据目录中，不再写入布局文件
 const QUICK_COMMAND_FILE_NAME = 'quick_command.ryiod'
+const SNIPPETS_FILE_NAME = 'snippets.ryiod'
+const NOTES_FILE_NAME = 'notes.ryiod'
+const CLIPBOARD_FILE_NAME = 'clipboard.ryiod'
+const CLIPBOARD_LIMIT = 30
+const NOTES_LIMIT = 100
 const HISTORY_CMD_LIMIT = 50
 const LEGACY_LOCATION_FILE_NAME = 'location.ryiod'
 const STORE_INTERVAL_MS = 10000
@@ -128,14 +154,33 @@ let events = []
 let eventLogs = []
 let buildItems = []
 let smtpConfig = null
+const DEFAULT_MONITOR_ALERTS = {
+  enabled: false,
+  cpuUsage: 90,
+  cpuTemperature: 85,
+  memoryUsage: 90,
+  diskFreeGb: 5,
+  duration: 10
+}
 let settings = {
   autoStart: false,
   requireAdmin: false,
   autoFullscreenIOnly: false,
   hideCursorFullscreen: true,
   confirmLeaveServer: true,
-  autoConnectServer: true
+  autoConnectServer: true,
+  sshKeepAlive: true,
+  commandPanelEnabled: true,
+  commandPanelHotkey: 'CommandOrControl+Shift+Space',
+  closeToTray: false,
+  miniWidgetOpen: false,
+  monitorAlerts: { ...DEFAULT_MONITOR_ALERTS }
 }
+let tray = null
+let miniWindow = null
+let isQuitting = false
+let hotkeyRegistered = false
+let hotkeyError = ''
 // 自定义数据目录记录在默认 data 目录的 location.ryiod 中
 let customDataDir = ''
 const statusSamples = []
@@ -299,6 +344,57 @@ function loadEventsFile() {
   }
 }
 
+function loadHistoryFile() {
+  try {
+    const data = readStoreFile(INFO_FILE_NAME)
+    const list = Array.isArray(data.history) ? data.history : []
+    minuteHistory = list
+      .filter((item) => item && Number.isFinite(Number(item.t)))
+      .map((item) => ({
+        t: Number(item.t),
+        cpuUsage: Number.isFinite(Number(item.cpuUsage)) ? Number(item.cpuUsage) : null,
+        memoryUsage: Number.isFinite(Number(item.memoryUsage)) ? Number(item.memoryUsage) : null,
+        cpuTemperature: Number.isFinite(Number(item.cpuTemperature)) ? Number(item.cpuTemperature) : null,
+        gpuTemperature: Number.isFinite(Number(item.gpuTemperature)) ? Number(item.gpuTemperature) : null
+      }))
+      .slice(-HISTORY_TREND_LIMIT)
+  } catch {
+    minuteHistory = []
+  }
+}
+
+function accumulateHistorySample() {
+  if (!statusCache) return
+  const now = Date.now()
+  const minute = Math.floor(now / 60000) * 60000
+  if (historyBucket && historyBucket.t !== minute) {
+    const count = historyBucket.count || 1
+    minuteHistory.push({
+      t: historyBucket.t,
+      cpuUsage: Math.round(historyBucket.cpuUsage / count),
+      memoryUsage: Math.round(historyBucket.memoryUsage / count),
+      cpuTemperature: historyBucket.cpuTemperature ? Number((historyBucket.cpuTemperature / count).toFixed(1)) : null,
+      gpuTemperature: historyBucket.gpuTemperature ? Number((historyBucket.gpuTemperature / count).toFixed(1)) : null
+    })
+    if (minuteHistory.length > HISTORY_TREND_LIMIT) {
+      minuteHistory = minuteHistory.slice(-HISTORY_TREND_LIMIT)
+    }
+    historyBucket = null
+  }
+  if (!historyBucket) {
+    historyBucket = { t: minute, count: 0, cpuUsage: 0, memoryUsage: 0, cpuTemperature: 0, gpuTemperature: 0 }
+  }
+  historyBucket.count += 1
+  historyBucket.cpuUsage += Math.max(0, Math.min(100, Number(statusCache.cpuUsage) || 0))
+  historyBucket.memoryUsage += Math.max(0, Math.min(100, Number(statusCache.memory?.usage) || 0))
+  if (Number.isFinite(statusCache.cpuTemperature) && statusCache.cpuTemperature > 0) {
+    historyBucket.cpuTemperature += statusCache.cpuTemperature
+  }
+  if (Number.isFinite(statusCache.gpuTemperature) && statusCache.gpuTemperature > 0) {
+    historyBucket.gpuTemperature += statusCache.gpuTemperature
+  }
+}
+
 function writeInformationFile() {
   if (statusCache) {
     statusSamples.push({
@@ -313,9 +409,14 @@ function writeInformationFile() {
       gpuTemperature: statusCache.gpuTemperature
     })
     if (statusSamples.length > STORE_STATUS_LIMIT) statusSamples.shift()
+    accumulateHistorySample()
   }
 
-  writeFileAtomic(getDataFilePath(INFO_FILE_NAME), serializeStoreSection('devicestatus', statusSamples))
+  const content = [
+    serializeStoreSection('devicestatus', statusSamples),
+    serializeStoreSection('history', minuteHistory)
+  ].join(',')
+  writeFileAtomic(getDataFilePath(INFO_FILE_NAME), content)
 }
 
 // 默认数据目录首次启用时，把旧用户数据目录中的 ryiod 文件迁移过来
@@ -465,6 +566,10 @@ function loadSettingsFile() {
     (Array.isArray(defaultData.settings) && defaultData.settings[0]) ||
     null
   if (savedSettings) settings = { ...settings, ...savedSettings }
+  settings.monitorAlerts = {
+    ...DEFAULT_MONITOR_ALERTS,
+    ...(settings.monitorAlerts && typeof settings.monitorAlerts === 'object' ? settings.monitorAlerts : {})
+  }
   smtpConfig = settings.smtp || null
 
   if (migratedLocation) saveSettingsFile()
@@ -504,10 +609,15 @@ function sanitizeActionStep(step) {
   const legacyCommand = String(item.command || '').trim()
   const type = String(item.type || (legacyCommand ? 'command' : 'none')).trim()
   const value = item.value !== undefined ? item.value : legacyCommand
+  const rawUnit = String(item.unit || '').trim()
+  // 等待步骤支持秒/毫秒；旧数据无 unit 时按毫秒处理
+  const unit = rawUnit === 's' || rawUnit === 'ms' ? rawUnit : type === 'wait' ? 'ms' : 's'
   return {
     type,
     value: String(value ?? '').trim().slice(0, 500),
-    keepRunning: Boolean(item.keepRunning)
+    content: String(item.content ?? '').slice(0, 4000),
+    keepRunning: Boolean(item.keepRunning),
+    unit
   }
 }
 
@@ -693,6 +803,31 @@ function relaunchAsAdmin(extraArgs = []) {
   })
 }
 
+// 通过 Windows 兼容性 RUNASADMIN 标记，让双击 exe / 快捷方式时由系统直接弹出 UAC 请求管理员权限
+const RUN_AS_ADMIN_REG_KEY = 'HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\AppCompatFlags\\Layers'
+
+function syncRunAsAdminFlag(enabled) {
+  if (process.platform !== 'win32' || !app.isPackaged) return
+  const exePath = path.resolve(process.execPath)
+  try {
+    if (enabled) {
+      execFileSync(
+        'reg.exe',
+        ['add', RUN_AS_ADMIN_REG_KEY, '/v', exePath, '/t', 'REG_SZ', '/d', '~ RUNASADMIN', '/f'],
+        { windowsHide: true, timeout: 5000, stdio: 'ignore' }
+      )
+    } else {
+      execFileSync(
+        'reg.exe',
+        ['delete', RUN_AS_ADMIN_REG_KEY, '/v', exePath, '/f'],
+        { windowsHide: true, timeout: 5000, stdio: 'ignore' }
+      )
+    }
+  } catch {
+    // 关闭标记时注册表值可能本来就不存在；写入失败也不阻塞主流程
+  }
+}
+
 function pad2(value) {
   return String(value).padStart(2, '0')
 }
@@ -704,9 +839,42 @@ function formatTimestamp(date) {
 function formatEventFrequency(event) {
   if (event.frequency === 'once') return '一次'
   if (event.frequency === 'daily') return '每日'
+  if (event.frequency === 'workday') return '工作日'
+  if (event.frequency === 'monthEnd') return '每月最后一天'
   if (event.frequency === 'date') return event.date || '指定日期'
   const labels = ['一', '二', '三', '四', '五', '六', '日']
   return `每周${labels[(Number(event.weekday) || 1) - 1]}`
+}
+
+// 内置法定节假日（含周末调休不处理，仅用于跳过节假日规则）
+const CN_HOLIDAYS = new Set([
+  // 2025
+  '2025-01-01', '2025-01-28', '2025-01-29', '2025-01-30', '2025-01-31', '2025-02-01', '2025-02-02', '2025-02-03', '2025-02-04',
+  '2025-04-04', '2025-04-05', '2025-04-06', '2025-05-01', '2025-05-02', '2025-05-03', '2025-05-04', '2025-05-05',
+  '2025-05-31', '2025-06-01', '2025-06-02', '2025-10-01', '2025-10-02', '2025-10-03', '2025-10-04', '2025-10-05', '2025-10-06', '2025-10-07', '2025-10-08',
+  // 2026
+  '2026-01-01', '2026-01-02', '2026-01-03', '2026-02-15', '2026-02-16', '2026-02-17', '2026-02-18', '2026-02-19', '2026-02-20', '2026-02-21', '2026-02-22', '2026-02-23',
+  '2026-04-04', '2026-04-05', '2026-04-06', '2026-05-01', '2026-05-02', '2026-05-03', '2026-05-04', '2026-05-05',
+  '2026-06-19', '2026-06-20', '2026-06-21', '2026-09-25', '2026-09-26', '2026-09-27', '2026-10-01', '2026-10-02', '2026-10-03', '2026-10-04', '2026-10-05', '2026-10-06', '2026-10-07'
+])
+
+function eventOccursOnDate(event, date) {
+  if (!event || !date) return false
+  const dateKey = `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
+  const weekday = date.getDay() || 7
+  const frequency = event.frequency || 'daily'
+  const skipApplicable = ['daily', 'weekly', 'workday'].includes(frequency)
+  if (event.skipHolidays && skipApplicable) {
+    if (weekday >= 6 || CN_HOLIDAYS.has(dateKey)) return false
+  }
+  if (frequency === 'daily') return true
+  if (frequency === 'once' || frequency === 'date') return event.date === dateKey
+  if (frequency === 'workday') return weekday <= 5
+  if (frequency === 'monthEnd') {
+    return new Date(date.getFullYear(), date.getMonth() + 1, 0).getDate() === date.getDate()
+  }
+  if (frequency === 'weekly') return Number(event.weekday) === weekday
+  return false
 }
 
 // 命令输出在中文 Windows 下多为 GBK，优先按 GBK 解码，失败时退回 UTF-8
@@ -848,29 +1016,48 @@ function applyActionVariables(value, context) {
   })
 }
 
-async function runEventActions(actions) {
+async function runEventActions(actions, options = {}) {
   const context = { output: '', results: [] }
   const steps = []
+  const retryCount = Math.max(0, Math.min(5, Number(options.retryCount) || 0))
+  const retryDelay = Math.max(0, Math.min(60, Number(options.retryDelay) || 0)) * 1000
   for (let index = 0; index < actions.length; index += 1) {
     const action = actions[index]
     if (!action?.type || action.type === 'none') continue
     const value = applyActionVariables(action.value || '', context)
-    try {
-      const result = await runEventAction({ ...action, value })
-      // 命令返回 { code, output, error }，其余类型返回字符串或空
-      if (result && typeof result === 'object') {
-        const text = String(result.output || '')
-        context.results[index] = text
-        context.output = text
-        steps.push({ index, type: action.type, ok: !result.error, output: text, error: result.error || '' })
-      } else {
-        const text = typeof result === 'string' ? result : ''
-        context.results[index] = text
-        steps.push({ index, type: action.type, ok: true, output: text, error: '' })
+    const content = applyActionVariables(action.content || '', context)
+    const unit = action.type === 'wait' ? (action.unit === 's' ? 's' : 'ms') : ''
+    let attempts = 0
+    for (;;) {
+      attempts += 1
+      try {
+        const result = await runEventAction({ ...action, value, content })
+        // 命令返回 { code, output, error }，其余类型返回字符串或空
+        if (result && typeof result === 'object') {
+          const text = String(result.output || '')
+          if (result.error && attempts <= retryCount) {
+            await new Promise((resolve) => setTimeout(resolve, retryDelay))
+            continue
+          }
+          context.results[index] = text
+          context.output = text
+          steps.push({ index, type: action.type, value: String(value || '').slice(0, 200), unit, ok: !result.error, output: text, error: result.error || '', attempts })
+        } else {
+          const text = typeof result === 'string' ? result : ''
+          context.results[index] = text
+          context.output = text
+          steps.push({ index, type: action.type, value: String(value || '').slice(0, 200), unit, ok: true, output: text, error: '', attempts })
+        }
+        break
+      } catch (error) {
+        if (attempts <= retryCount) {
+          await new Promise((resolve) => setTimeout(resolve, retryDelay))
+          continue
+        }
+        // 单步失败不影响后续步骤，失败原因写入触发记录
+        steps.push({ index, type: action.type, value: String(value || '').slice(0, 200), unit, ok: false, output: '', error: error?.message || '执行失败', attempts })
+        break
       }
-    } catch (error) {
-      // 单步失败不影响后续步骤，失败原因写入触发记录
-      steps.push({ index, type: action.type, ok: false, output: '', error: error?.message || '执行失败' })
     }
   }
   return steps
@@ -891,6 +1078,14 @@ function buildActionDetail(steps) {
     }
     if (step.type === 'wait') return `${label}等待完成`
     if (step.type === 'stopKeep') return step.output ? `${label}${step.output}` : `${label}执行成功`
+    if (step.type === 'http') {
+      const output = step.output ? step.output.slice(0, 400) : '（无返回内容）'
+      return `${label}请求结果：\n${output}`
+    }
+    if (step.type === 'powershell' || step.type === 'python' || step.type === 'writeFile') {
+      const output = step.output ? step.output.slice(0, 400) : '（无输出）'
+      return `${label}${step.output ? `输出：\n${output}` : '执行成功'}`
+    }
     return `${label}执行成功`
   })
   const text = lines.join('\n')
@@ -903,8 +1098,10 @@ async function runEventAction(action = {}) {
   if (type !== 'wait' && !value) throw new Error('事件内容为空')
 
   if (type === 'wait') {
-    // 等待单位为毫秒，最长 1 小时
-    const milliseconds = Math.min(3600000, Math.max(0, Number.parseFloat(value) || 0))
+    // 等待支持秒/毫秒（旧数据无 unit 时按毫秒处理），最长 1 小时
+    const unit = action.unit === 's' ? 's' : 'ms'
+    const factor = unit === 's' ? 1000 : 1
+    const milliseconds = Math.min(3600000, Math.max(0, (Number.parseFloat(value) || 0) * factor))
     await new Promise((resolve) => setTimeout(resolve, milliseconds))
     return ''
   }
@@ -934,7 +1131,134 @@ async function runEventAction(action = {}) {
     return
   }
 
+  if (type === 'notify') {
+    showSystemNotification('ToAS工具箱', value)
+    return '已发送系统通知'
+  }
+
+  if (type === 'sound') {
+    mainWindow?.webContents.send('events:sound', { file: value, count: 1 })
+    return '已播放提示音'
+  }
+
+  if (type === 'http') {
+    return runHttpAction(value)
+  }
+
+  if (type === 'powershell') {
+    return runPowerShellCapture(value)
+  }
+
+  if (type === 'python') {
+    return runPythonCapture(value)
+  }
+
+  if (type === 'writeFile') {
+    const target = path.resolve(value)
+    const content = String(action.content ?? '')
+    fs.mkdirSync(path.dirname(target), { recursive: true })
+    fs.writeFileSync(target, content, 'utf8')
+    return `已写入 ${target}`
+  }
+
   throw new Error('未知事件类型')
+}
+
+function runHttpAction(input) {
+  return new Promise((resolve) => {
+    let method = 'GET'
+    let target = input
+    let body = ''
+    const methodMatch = input.match(/^(GET|POST|PUT|DELETE|PATCH)\s+([\s\S]+)$/i)
+    if (methodMatch) {
+      method = methodMatch[1].toUpperCase()
+      target = methodMatch[2]
+    }
+    const pipeIndex = target.indexOf('|')
+    if (pipeIndex >= 0) {
+      body = target.slice(pipeIndex + 1)
+      target = target.slice(0, pipeIndex).trim()
+    }
+    let url
+    try {
+      url = new URL(target)
+    } catch {
+      resolve({ code: 1, output: '', error: '请求地址格式不正确' })
+      return
+    }
+    const lib = url.protocol === 'https:' ? https : http
+    const headers = {}
+    if (body) {
+      headers['Content-Type'] = 'application/json'
+      headers['Content-Length'] = Buffer.byteLength(body)
+    }
+    const req = lib.request(url, { method, headers, timeout: 15000 }, (res) => {
+      const chunks = []
+      let size = 0
+      res.on('data', (chunk) => {
+        if (size < 65536) chunks.push(chunk)
+        size += chunk.length
+      })
+      res.on('end', () => {
+        const text = Buffer.concat(chunks).toString('utf8').slice(0, 1000)
+        const status = res.statusCode || 0
+        resolve({
+          code: status >= 400 ? 1 : 0,
+          output: `HTTP ${status}${text ? `\n${text}` : ''}`,
+          error: status >= 400 ? `HTTP ${status}` : ''
+        })
+      })
+    })
+    req.on('timeout', () => {
+      req.destroy(new Error('请求超时'))
+    })
+    req.on('error', (error) => {
+      resolve({ code: 1, output: '', error: error?.message || '请求失败' })
+    })
+    if (body) req.write(body)
+    req.end()
+  })
+}
+
+function runPowerShellCapture(script, timeout = 60000) {
+  return new Promise((resolve) => {
+    execFile(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-Command', script],
+      { timeout, windowsHide: true, maxBuffer: 1024 * 1024, encoding: 'buffer' },
+      (error, stdout, stderr) => {
+        const code = typeof error?.code === 'number' ? error.code : error ? 1 : 0
+        const output = (decodeConsoleBuffer(stdout) || decodeConsoleBuffer(stderr)).trim()
+        resolve({
+          code,
+          output,
+          error: error ? (error.killed ? `执行超时（${Math.round(timeout / 1000)} 秒）` : decodeConsoleBuffer(stderr).trim() || `退出码 ${code}`) : ''
+        })
+      }
+    )
+  })
+}
+
+function runPythonCapture(value, timeout = 60000) {
+  return new Promise((resolve) => {
+    const isCode = value.startsWith('code:')
+    const args = isCode ? ['-u', '-c', value.slice(5)] : ['-u', value]
+    execFile(
+      'python',
+      args,
+      { timeout, windowsHide: true, maxBuffer: 1024 * 1024, encoding: 'buffer' },
+      (error, stdout, stderr) => {
+        const code = typeof error?.code === 'number' ? error.code : error ? 1 : 0
+        const output = (decodeConsoleBuffer(stdout) || decodeConsoleBuffer(stderr)).trim()
+        const errorText = error?.code === 'ENOENT'
+          ? '未找到 Python，请确认已安装并加入 PATH'
+          : error
+            ? (error.killed ? `执行超时（${Math.round(timeout / 1000)} 秒）` : decodeConsoleBuffer(stderr).trim() || `退出码 ${code}`)
+            : ''
+        resolve({ code, output, error: errorText })
+      }
+    )
+  })
 }
 
 async function sendEventMail(event) {
@@ -974,7 +1298,7 @@ function triggerEvent(event, source) {
   eventLogs.unshift(logEntry)
   if (eventLogs.length > 50) eventLogs.length = 50
 
-  if (source === 'time' && Number(event.soundCount) > 0) {
+  if (Number(event.soundCount) > 0) {
     const times = Math.max(1, Math.min(20, Number(event.soundCount)))
     if (event.soundFile) {
       mainWindow?.webContents.send('events:sound', { file: event.soundFile, count: times })
@@ -990,11 +1314,29 @@ function triggerEvent(event, source) {
       : event.action
         ? [event.action]
         : []
-  runEventActions(actions)
+  runEventActions(actions, { retryCount: event.retryCount, retryDelay: event.retryDelay })
     .then((steps) => {
       if (!steps.length) return
       logEntry.detail = buildActionDetail(steps)
       logEntry.failed = steps.some((step) => !step.ok)
+      // 保存各步骤的运行状态，供事件日志详情弹窗逐条查看
+      logEntry.steps = steps.map((step) => ({
+        index: step.index,
+        type: step.type,
+        value: String(step.value || '').slice(0, 200),
+        unit: step.unit || '',
+        ok: Boolean(step.ok),
+        output: String(step.output || '').slice(0, 600),
+        error: String(step.error || '').slice(0, 300),
+        attempts: step.attempts || 1
+      }))
+      if (logEntry.failed && event.notifyOnFail !== false) {
+        const failedStep = steps.find((step) => !step.ok)
+        showSystemNotification(
+          `事件执行失败：${event.title || '未命名事件'}`,
+          `第 ${Number(failedStep?.index || 0) + 1} 步失败：${String(failedStep?.error || '未知错误').slice(0, 120)}`
+        )
+      }
       saveEventLogsFile()
       broadcastEvents()
     })
@@ -1019,13 +1361,10 @@ function startEventScheduler() {
 
     for (const event of events) {
       if (!event.enabled) continue
-      if ((event.triggerMode || 'time') === 'click') continue
+      const mode = event.triggerMode || 'time'
+      if (mode === 'click' || mode === 'condition') continue
       if (event.time !== time) continue
-      if (event.frequency === 'weekly' && Number(event.weekday) !== (current.getDay() || 7)) continue
-      if (event.frequency === 'date') {
-        const today = `${current.getFullYear()}-${pad2(current.getMonth() + 1)}-${pad2(current.getDate())}`
-        if (event.date !== today) continue
-      }
+      if (!eventOccursOnDate(event, current)) continue
       if (event.lastTriggeredAt === stamp) continue
 
       event.lastTriggeredAt = stamp
@@ -1036,6 +1375,138 @@ function startEventScheduler() {
 
     if (changed) saveEventsFile()
   }, 500)
+}
+
+// ---------- 条件触发 ----------
+const conditionStates = new Map()
+let conditionChecking = false
+
+function isProcessRunning(name) {
+  return new Promise((resolve) => {
+    const raw = String(name || '').trim()
+    if (!raw) {
+      resolve(false)
+      return
+    }
+    const exe = raw.toLowerCase().endsWith('.exe') ? raw : `${raw}.exe`
+    execFile(
+      'tasklist.exe',
+      ['/FI', `IMAGENAME eq ${exe}`, '/NH'],
+      { timeout: 8000, windowsHide: true, maxBuffer: 512 * 1024 },
+      (error, stdout) => {
+        if (error) {
+          resolve(false)
+          return
+        }
+        resolve(decodeConsoleBuffer(stdout).toLowerCase().includes(exe.toLowerCase()))
+      }
+    )
+  })
+}
+
+function checkTcpReachable(host, port, timeout = 2500) {
+  return new Promise((resolve) => {
+    const socket = net.connect({ host, port })
+    let settled = false
+    const finish = (value) => {
+      if (settled) return
+      settled = true
+      socket.destroy()
+      resolve(value)
+    }
+    socket.setTimeout(timeout)
+    socket.once('connect', () => finish(true))
+    socket.once('timeout', () => finish(false))
+    socket.once('error', () => finish(false))
+  })
+}
+
+function parseHostPort(value, defaultPort = 80) {
+  const raw = String(value || '').trim()
+  if (!raw) return null
+  const match = raw.match(/^\[?([^\]]+?)\]?:(\d+)$/)
+  if (match) return { host: match[1], port: Number(match[2]) }
+  const host = raw.replace(/:\d+$/, '')
+  const portMatch = raw.match(/:(\d+)$/)
+  return { host, port: portMatch ? Number(portMatch[1]) : defaultPort }
+}
+
+function getDriveFreeGb(target) {
+  return new Promise((resolve) => {
+    const drive = /^[A-Za-z]:\\?$/.test(String(target || '').trim())
+      ? `${String(target).trim().slice(0, 1).toUpperCase()}:`
+      : 'C:'
+    const escaped = drive.replace(/'/g, "''")
+    runPowerShell(
+      `[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $d = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='${escaped}'"; if ($d) { [math]::Round($d.FreeSpace / 1GB, 2) }`,
+      10000
+    )
+      .then((out) => resolve(Number(out)))
+      .catch(() => resolve(null))
+  })
+}
+
+async function evaluateConditionState(event) {
+  const condition = event.condition || {}
+  const type = condition.type
+  if (!type) return null
+  const target = String(condition.target || '').trim()
+  if (type === 'processExit') {
+    if (!target) return null
+    const running = await isProcessRunning(target)
+    return { state: running, triggerOnFirst: false }
+  }
+  if (type === 'portDown' || type === 'networkDown') {
+    const parsed = type === 'networkDown'
+      ? parseHostPort(target || '223.5.5.5:53', 53)
+      : parseHostPort(target || '', 22)
+    if (!parsed?.host) return null
+    const reachable = await checkTcpReachable(parsed.host, parsed.port)
+    return { state: reachable, triggerOnFirst: true }
+  }
+  if (type === 'diskLow') {
+    const freeGb = await getDriveFreeGb(target || 'C:')
+    if (!Number.isFinite(freeGb)) return null
+    const threshold = Math.max(0, Number(condition.threshold) || 10)
+    return { state: freeGb >= threshold, triggerOnFirst: true }
+  }
+  return null
+}
+
+function startConditionChecker() {
+  setInterval(async () => {
+    if (conditionChecking || !events.length) return
+    const targets = events.filter((event) => event && event.enabled && event.triggerMode === 'condition')
+    if (!targets.length) return
+    conditionChecking = true
+    try {
+      let changed = false
+      for (const event of targets) {
+        if (!event.enabled) continue
+        let result = null
+        try {
+          result = await evaluateConditionState(event)
+        } catch {
+          result = null
+        }
+        if (!result) continue
+        const prev = conditionStates.get(event.id)
+        conditionStates.set(event.id, result.state)
+        const unhealthy = !result.state
+        if (!unhealthy) continue
+        const shouldTrigger = prev === undefined ? result.triggerOnFirst : prev === true
+        if (!shouldTrigger) continue
+        if (event.lastTriggeredAt === formatTimestamp(new Date())) continue
+        event.lastTriggeredAt = formatTimestamp(new Date())
+        if (event.frequency === 'once' || event.frequency === 'date') event.enabled = false
+        changed = true
+        triggerEvent(event, 'condition')
+      }
+      if (changed) saveEventsFile()
+    } finally {
+      conditionChecking = false
+    }
+  }, 5000)
 }
 
 function getLocalIp() {
@@ -1109,16 +1580,21 @@ function sampleStatus() {
     cpuTemperature: telemetry.cpuTemperature,
     gpuFrequency: telemetry.gpuFrequency,
     gpuTemperature: telemetry.gpuTemperature,
+    networkSpeed: { ...extras.networkSpeed },
+    processes: extras.processes.map((item) => ({ ...item })),
+    battery: extras.battery ? { ...extras.battery } : null,
+    fanSpeed: extras.fanSpeed,
     history
   }
+  checkThresholdAlerts()
 }
 
-function runPowerShell(script) {
+function runPowerShell(script, timeout = 5000) {
   return new Promise((resolve, reject) => {
     execFile(
       'powershell.exe',
       ['-NoProfile', '-NonInteractive', '-Command', script],
-      { timeout: 5000, windowsHide: true, maxBuffer: 1024 * 1024 },
+      { timeout, windowsHide: true, maxBuffer: 1024 * 1024 },
       (error, stdout) => {
         if (error) {
           reject(error)
@@ -1128,6 +1604,162 @@ function runPowerShell(script) {
       }
     )
   })
+}
+
+function showSystemNotification(title, body) {
+  try {
+    if (Notification.isSupported()) {
+      const notification = new Notification({ title, body: String(body || '') })
+      notification.on('click', () => {
+        if (mainWindow) {
+          if (mainWindow.isMinimized()) mainWindow.restore()
+          mainWindow.show()
+          mainWindow.focus()
+        }
+      })
+      notification.show()
+    } else {
+      shell.beep()
+    }
+  } catch {
+    try {
+      shell.beep()
+    } catch {
+      // 通知不可用时忽略
+    }
+  }
+}
+
+// 每 5 秒采集一次网速、TOP 进程、电池与风扇数据
+async function collectSystemExtras() {
+  if (process.platform !== 'win32' || extrasRunning) return
+  extrasRunning = true
+  try {
+    const script = [
+      "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8",
+      "$ErrorActionPreference='SilentlyContinue'",
+      "$rx=0; $tx=0; Get-CimInstance Win32_PerfFormattedData_Tcpip_NetworkInterface | ForEach-Object { $rx += [double]$_.BytesReceivedPersec; $tx += [double]$_.BytesSentPersec }",
+      "'NET|' + [math]::Round($rx) + '|' + [math]::Round($tx)",
+      "Get-Process | Sort-Object -Property CPU -Descending | Select-Object -First 8 | ForEach-Object { 'PROC|' + $_.ProcessName + '|' + $_.Id + '|' + [math]::Round($_.WorkingSet64/1MB,1) + '|' + [math]::Round([double]$_.CPU,2) }",
+      "$bat = Get-CimInstance Win32_Battery | Select-Object -First 1; if ($bat) { 'BAT|' + $bat.EstimatedChargeRemaining + '|' + $bat.BatteryStatus }",
+      "$fan = Get-CimInstance Win32_Fan | Where-Object { $_.DesiredSpeed -gt 0 } | Select-Object -First 1; if ($fan) { 'FAN|' + [math]::Round($fan.DesiredSpeed) }"
+    ].join('; ')
+    const output = await runPowerShell(script, 12000)
+    const now = Date.now()
+    const elapsed = Math.max(0.5, (now - lastProcessSample.at) / 1000)
+    const cores = Math.max(1, os.cpus().length)
+    const cpuMap = new Map()
+    const processes = []
+    let nextNetwork = null
+    let nextBattery = extras.battery
+    let nextFan = extras.fanSpeed
+
+    for (const line of output.split(/\r?\n/)) {
+      const parts = line.split('|')
+      const tag = parts[0]
+      if (tag === 'NET') {
+        nextNetwork = {
+          down: Math.max(0, Number(parts[1]) || 0),
+          up: Math.max(0, Number(parts[2]) || 0)
+        }
+      } else if (tag === 'PROC') {
+        const name = parts[1] || ''
+        const pid = Number(parts[2])
+        const memMB = Number(parts[3]) || 0
+        const cpuSeconds = Number(parts[4]) || 0
+        if (!pid || !name) continue
+        cpuMap.set(pid, cpuSeconds)
+        const previous = lastProcessSample.cpu.get(pid)
+        const cpuPercent = previous !== undefined && lastProcessSample.at
+          ? Math.max(0, Math.min(100, Math.round(((cpuSeconds - previous) / elapsed / cores) * 1000) / 10))
+          : 0
+        processes.push({ name, pid, memMB, cpuPercent, cpuSeconds })
+      } else if (tag === 'BAT') {
+        const percent = Number(parts[1])
+        const statusCode = Number(parts[2])
+        if (Number.isFinite(percent)) {
+          nextBattery = {
+            percent: Math.max(0, Math.min(100, Math.round(percent))),
+            status: statusCode,
+            charging: statusCode === 2 || statusCode === 6 || statusCode === 7 || statusCode === 8
+          }
+        }
+      } else if (tag === 'FAN') {
+        const rpm = Number(parts[1])
+        if (Number.isFinite(rpm) && rpm > 0) nextFan = Math.round(rpm)
+      }
+    }
+
+    if (nextNetwork) extras.networkSpeed = nextNetwork
+    if (nextBattery !== undefined) extras.battery = nextBattery
+    extras.fanSpeed = nextFan
+    processes.sort((a, b) => (b.cpuPercent - a.cpuPercent) || (b.memMB - a.memMB))
+    extras.processes = processes.slice(0, 5)
+    lastProcessSample = { at: now, cpu: cpuMap }
+  } catch {
+    // 老系统缺少部分性能计数器时保持上一次数据
+  } finally {
+    extrasRunning = false
+  }
+}
+
+// 阈值告警：持续超过阈值指定秒数后发送系统通知
+function checkThresholdAlerts() {
+  if (!statusCache) return
+  const config = settings.monitorAlerts || DEFAULT_MONITOR_ALERTS
+  if (!config.enabled) {
+    Object.keys(alertBreaches).forEach((key) => delete alertBreaches[key])
+    return
+  }
+  const duration = Math.max(1, Number(config.duration) || 10) * 1000
+  const diskFreeGb = hardwareInfo.storage ? hardwareInfo.storage.free / (1024 ** 3) : null
+  const checks = [
+    {
+      key: 'cpuUsage',
+      label: 'CPU 使用率',
+      active: Number(statusCache.cpuUsage) > Number(config.cpuUsage || 90),
+      text: `CPU 使用率 ${statusCache.cpuUsage ?? 0}%，阈值 ${config.cpuUsage}%`
+    },
+    {
+      key: 'memoryUsage',
+      label: '内存使用率',
+      active: Number(statusCache.memory?.usage) > Number(config.memoryUsage || 90),
+      text: `内存使用率 ${statusCache.memory?.usage ?? 0}%，阈值 ${config.memoryUsage}%`
+    },
+    {
+      key: 'cpuTemperature',
+      label: 'CPU 温度',
+      active: Number.isFinite(statusCache.cpuTemperature) && statusCache.cpuTemperature > Number(config.cpuTemperature || 85),
+      text: `CPU 温度 ${statusCache.cpuTemperature ?? '—'}℃，阈值 ${config.cpuTemperature}℃`
+    },
+    {
+      key: 'diskFree',
+      label: '磁盘剩余空间',
+      active: diskFreeGb !== null && diskFreeGb < Number(config.diskFreeGb || 5),
+      text: `磁盘剩余 ${diskFreeGb !== null ? diskFreeGb.toFixed(1) : '—'} GB，阈值 ${config.diskFreeGb} GB`
+    }
+  ]
+  const now = Date.now()
+  for (const check of checks) {
+    if (!check.active) {
+      delete alertBreaches[check.key]
+      continue
+    }
+    if (!alertBreaches[check.key]) {
+      alertBreaches[check.key] = { since: now, alerted: false }
+    }
+    const breach = alertBreaches[check.key]
+    if (!breach.alerted && now - breach.since >= duration) {
+      breach.alerted = true
+      showSystemNotification('ToAS 阈值告警', `${check.label}：${check.text}`)
+      mainWindow?.webContents.send('monitor:alert', {
+        key: check.key,
+        label: check.label,
+        text: check.text,
+        at: formatTimestamp(new Date())
+      })
+    }
+  }
 }
 
 function getDisplayInfo() {
@@ -1450,6 +2082,474 @@ async function runCpuBenchmark() {
 // 应用图标（开发环境直接引用 build 目录；打包后使用 exe 内嵌图标）
 const APP_ICON = path.join(__dirname, '..', 'build', 'icon.png')
 
+// ---------- 启动项与服务管理 ----------
+function psQuote(text) {
+  return String(text ?? '').replace(/'/g, "''")
+}
+
+function registryPathFromLocation(location) {
+  const loc = String(location || '').trim()
+  if (/^HKLM\\/i.test(loc)) return `Registry::HKEY_LOCAL_MACHINE\\${loc.slice(5)}`
+  if (/^HKCU\\/i.test(loc)) return `Registry::HKEY_CURRENT_USER\\${loc.slice(5)}`
+  if (/^HKU\\/i.test(loc)) return `Registry::HKEY_USERS\\${loc.slice(4)}`
+  if (/^HKEY_/i.test(loc)) return `Registry::${loc}`
+  return ''
+}
+
+async function listStartupItems() {
+  try {
+    const output = await runPowerShell(
+      "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_StartupCommand | ForEach-Object { $_.Name + '|' + $_.Command + '|' + $_.Location + '|' + $_.User }",
+      15000
+    )
+    return output
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const parts = line.split('|')
+        const name = parts[0] || ''
+        const user = parts.pop() || ''
+        const location = parts.pop() || ''
+        const command = parts.slice(1).join('|').trim()
+        return { name, command, location, user, canRemove: Boolean(registryPathFromLocation(location)) || /\.lnk$/i.test(command) }
+      })
+      .filter((item) => item.name)
+  } catch (error) {
+    return { error: error?.message || '读取启动项失败' }
+  }
+}
+
+function runScCommand(args, actionLabel) {
+  return new Promise((resolve) => {
+    execFile(
+      'sc.exe',
+      args,
+      { windowsHide: true, timeout: 15000, encoding: 'buffer' },
+      (error, stdout, stderr) => {
+        const output = (decodeConsoleBuffer(stdout) || decodeConsoleBuffer(stderr)).trim()
+        if (error) {
+          resolve({ ok: false, error: output || error.message || `${actionLabel}失败` })
+          return
+        }
+        resolve({ ok: true, output })
+      }
+    )
+  })
+}
+
+async function listServices() {
+  try {
+    const output = await runPowerShell(
+      "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Get-CimInstance Win32_Service | Sort-Object State,Name | ForEach-Object { $_.Name + '|' + $_.DisplayName + '|' + $_.State + '|' + $_.StartMode + '|' + $_.ProcessId }",
+      15000
+    )
+    return output
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .map((line) => {
+        const [name, displayName, state, startMode, pid] = line.split('|')
+        return { name: name || '', displayName: displayName || '', state: state || '', startMode: startMode || '', pid: Number(pid) || 0 }
+      })
+      .filter((item) => item.name)
+  } catch (error) {
+    return { error: error?.message || '读取服务列表失败' }
+  }
+}
+
+async function serviceAction(name, action) {
+  const serviceName = String(name || '').trim()
+  if (!/^[A-Za-z0-9_.\-]+$/.test(serviceName)) return { ok: false, error: '服务名称不正确' }
+  if (action === 'start') return runScCommand(['start', serviceName], '启动服务')
+  if (action === 'stop') return runScCommand(['stop', serviceName], '停止服务')
+  if (action === 'restart') {
+    await runScCommand(['stop', serviceName], '停止服务')
+    await new Promise((resolve) => setTimeout(resolve, 800))
+    return runScCommand(['start', serviceName], '启动服务')
+  }
+  if (action === 'auto') return runScCommand(['config', serviceName, 'start=', 'auto'], '设置自动启动')
+  if (action === 'disabled') return runScCommand(['config', serviceName, 'start=', 'disabled'], '禁用服务')
+  return { ok: false, error: '不支持的操作' }
+}
+
+function showMainWindow() {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  if (mainWindow.isMinimized()) mainWindow.restore()
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function navigateMain(route) {
+  showMainWindow()
+  mainWindow?.webContents.send('app:navigate', route)
+}
+
+function toggleMiniWindow(force) {
+  const nextOpen = force === undefined ? !settings.miniWidgetOpen : Boolean(force)
+  settings = { ...settings, miniWidgetOpen: nextOpen }
+  saveSettingsFile()
+  ensureMiniWindow()
+  if (!miniWindow || miniWindow.isDestroyed()) return nextOpen
+  if (nextOpen) {
+    miniWindow.showInactive()
+    miniWindow.setAlwaysOnTop(true, 'floating')
+  } else {
+    miniWindow.hide()
+  }
+  refreshTrayMenu()
+  return nextOpen
+}
+
+function ensureMiniWindow() {
+  if (miniWindow && !miniWindow.isDestroyed()) return miniWindow
+  miniWindow = new BrowserWindow({
+    icon: fs.existsSync(APP_ICON) ? APP_ICON : undefined,
+    width: 340,
+    height: 156,
+    minWidth: 300,
+    minHeight: 130,
+    frame: false,
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    skipTaskbar: true,
+    show: false,
+    alwaysOnTop: true,
+    backgroundColor: '#111a24',
+    title: 'ToAS 悬浮窗',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  })
+  miniWindow.setAlwaysOnTop(true, 'floating')
+  if (app.isPackaged) {
+    miniWindow.loadFile(path.join(__dirname, '../dist/index.html'), { hash: '/mini' })
+  } else {
+    miniWindow.loadURL('http://127.0.0.1:5173/#/mini')
+  }
+  miniWindow.once('ready-to-show', () => {
+    if (settings.miniWidgetOpen && miniWindow && !miniWindow.isDestroyed()) miniWindow.showInactive()
+  })
+  miniWindow.on('close', (event) => {
+    if (isQuitting) return
+    event.preventDefault()
+    toggleMiniWindow(false)
+  })
+  miniWindow.on('closed', () => {
+    miniWindow = null
+  })
+  return miniWindow
+}
+
+function refreshTrayMenu() {
+  if (!tray) return
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: '显示主界面', click: () => showMainWindow() },
+      {
+        label: '桌面迷你悬浮窗',
+        type: 'checkbox',
+        checked: Boolean(settings.miniWidgetOpen),
+        click: (item) => toggleMiniWindow(Boolean(item.checked))
+      },
+      { label: '进入全屏 IOnly', click: () => navigateMain('/ionly-fullscreen') },
+      { type: 'separator' },
+      {
+        label: '退出 ToAS工具箱',
+        click: () => {
+          isQuitting = true
+          app.quit()
+        }
+      }
+    ])
+  )
+}
+
+function createTray() {
+  if (tray) return
+  try {
+    let icon = nativeImage.createFromPath(APP_ICON)
+    if (icon.isEmpty()) icon = nativeImage.createEmpty()
+    else icon = icon.resize({ width: 16, height: 16 })
+    tray = new Tray(icon)
+    tray.setToolTip('ToAS工具箱')
+    tray.on('click', () => showMainWindow())
+    tray.on('double-click', () => showMainWindow())
+    refreshTrayMenu()
+  } catch (error) {
+    tray = null
+    console.error(`[Tray] 创建托盘失败: ${error.message}`)
+  }
+}
+
+function registerGlobalShortcuts() {
+  globalShortcut.unregisterAll()
+  hotkeyRegistered = false
+  hotkeyError = ''
+  if (!settings.commandPanelEnabled) return
+  const accelerator = String(settings.commandPanelHotkey || '').trim() || 'CommandOrControl+Shift+Space'
+  try {
+    const ok = globalShortcut.register(accelerator, () => {
+      showMainWindow()
+      mainWindow?.webContents.send('command-panel:open')
+    })
+    hotkeyRegistered = Boolean(ok)
+    if (!ok) hotkeyError = `快捷键 ${accelerator} 已被占用`
+  } catch (error) {
+    hotkeyError = error.message || '快捷键注册失败'
+  }
+}
+
+// ---------- 笔记 / 命令片段 / 剪贴板 ----------
+function readSimpleList(fileName, section) {
+  const data = readStoreFile(fileName)
+  return Array.isArray(data[section]) ? data[section] : []
+}
+
+function writeSimpleList(fileName, section, list) {
+  return writeFileAtomic(getDataFilePath(fileName), serializeStoreSection(section, list))
+}
+
+function loadNotes() {
+  return readSimpleList(NOTES_FILE_NAME, 'notes')
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => ({
+      id: String(item.id || `note-${Date.now().toString(36)}`),
+      title: String(item.title || ''),
+      content: String(item.content || ''),
+      updatedAt: Number(item.updatedAt) || Date.now()
+    }))
+    .slice(0, NOTES_LIMIT)
+}
+
+function loadSnippets() {
+  return readSimpleList(SNIPPETS_FILE_NAME, 'snippets')
+    .filter((item) => item && typeof item === 'object')
+    .map((item) => ({
+      id: String(item.id || `snip-${Date.now().toString(36)}`),
+      name: String(item.name || ''),
+      command: String(item.command || '')
+    }))
+    .filter((item) => item.command.trim())
+    .slice(0, 100)
+}
+
+let clipboardHistory = []
+let lastClipboardText = ''
+function loadClipboardHistory() {
+  clipboardHistory = readSimpleList(CLIPBOARD_FILE_NAME, 'clipboard')
+    .filter((item) => item && typeof item.text === 'string' && item.text)
+    .map((item) => ({
+      id: String(item.id || `clip-${Date.now().toString(36)}`),
+      text: item.text,
+      at: Number(item.at) || Date.now()
+    }))
+    .slice(0, CLIPBOARD_LIMIT)
+  try {
+    lastClipboardText = clipboard.readText() || ''
+  } catch {
+    lastClipboardText = ''
+  }
+}
+
+function pushClipboardText(text) {
+  const value = String(text || '')
+  if (!value.trim() || value.length > 200000) return
+  if (clipboardHistory[0]?.text === value) return
+  clipboardHistory = [
+    { id: `clip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, text: value, at: Date.now() },
+    ...clipboardHistory.filter((item) => item.text !== value)
+  ].slice(0, CLIPBOARD_LIMIT)
+  writeSimpleList(CLIPBOARD_FILE_NAME, 'clipboard', clipboardHistory)
+}
+
+function startClipboardWatcher() {
+  loadClipboardHistory()
+  setInterval(() => {
+    try {
+      const text = clipboard.readText() || ''
+      if (text && text !== lastClipboardText) {
+        lastClipboardText = text
+        pushClipboardText(text)
+      }
+    } catch {
+      // 剪贴板读取失败时忽略本轮
+    }
+  }, 1200)
+}
+
+// ---------- 实用工具：哈希与文件处理 ----------
+function hashText(text) {
+  const buffer = Buffer.from(String(text ?? ''), 'utf8')
+  return {
+    md5: crypto.createHash('md5').update(buffer).digest('hex'),
+    sha1: crypto.createHash('sha1').update(buffer).digest('hex'),
+    sha256: crypto.createHash('sha256').update(buffer).digest('hex'),
+    sha512: crypto.createHash('sha512').update(buffer).digest('hex')
+  }
+}
+
+function hashFileStream(filePath) {
+  return new Promise((resolve, reject) => {
+    const md5 = crypto.createHash('md5')
+    const sha1 = crypto.createHash('sha1')
+    const sha256 = crypto.createHash('sha256')
+    const stream = fs.createReadStream(filePath)
+    stream.on('data', (chunk) => {
+      md5.update(chunk)
+      sha1.update(chunk)
+      sha256.update(chunk)
+    })
+    stream.on('error', reject)
+    stream.on('end', () => {
+      resolve({
+        md5: md5.digest('hex'),
+        sha1: sha1.digest('hex'),
+        sha256: sha256.digest('hex')
+      })
+    })
+  })
+}
+
+function isInsideDir(root, target) {
+  const rootPath = path.resolve(root)
+  const targetPath = path.resolve(target)
+  return targetPath === rootPath || targetPath.startsWith(rootPath + path.sep)
+}
+
+async function walkFiles(rootDir, limit = 30000) {
+  const result = []
+  const stack = [path.resolve(rootDir)]
+  const skipNames = new Set(['$RECYCLE.BIN', 'System Volume Information', 'node_modules', '.git'])
+  while (stack.length && result.length < limit) {
+    const dir = stack.pop()
+    let entries = []
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    for (const entry of entries) {
+      if (skipNames.has(entry.name)) continue
+      const full = path.join(dir, entry.name)
+      try {
+        if (entry.isDirectory()) {
+          stack.push(full)
+        } else if (entry.isFile()) {
+          const stat = await fs.promises.stat(full)
+          if (stat.size > 0) result.push({ path: full, name: entry.name, size: stat.size })
+        }
+      } catch {
+        // 单个文件无法访问时跳过
+      }
+      if (result.length >= limit) break
+    }
+  }
+  return result
+}
+
+async function findDuplicateFiles(rootDir) {
+  const files = await walkFiles(rootDir)
+  const bySize = new Map()
+  for (const file of files) {
+    const list = bySize.get(file.size) || []
+    list.push(file)
+    bySize.set(file.size, list)
+  }
+  const groups = []
+  for (const [size, list] of bySize) {
+    if (list.length < 2) continue
+    const byHash = new Map()
+    for (const file of list) {
+      try {
+        const hashes = await hashFileStream(file.path)
+        const bucket = byHash.get(hashes.sha256) || []
+        bucket.push(file)
+        byHash.set(hashes.sha256, bucket)
+      } catch {
+        // 无法读取的文件跳过
+      }
+    }
+    for (const [hash, same] of byHash) {
+      if (same.length > 1) groups.push({ size, hash, files: same.map((item) => ({ path: item.path, name: item.name })) })
+    }
+  }
+  groups.sort((a, b) => b.size * (b.files.length - 1) - a.size * (a.files.length - 1))
+  return groups
+}
+
+async function findEmptyDirs(rootDir) {
+  const result = []
+  const root = path.resolve(rootDir)
+  async function walk(dir) {
+    let entries = []
+    try {
+      entries = await fs.promises.readdir(dir, { withFileTypes: true })
+    } catch {
+      return false
+    }
+    if (!entries.length) return true
+    let allRemovable = true
+    for (const entry of entries) {
+      if (entry.isDirectory()) {
+        const full = path.join(dir, entry.name)
+        const removable = await walk(full)
+        if (removable) result.push(full)
+        else allRemovable = false
+      } else {
+        allRemovable = false
+      }
+    }
+    return allRemovable
+  }
+  await walk(root)
+  return Array.from(new Set(result)).sort((a, b) => b.length - a.length)
+}
+
+// ---------- 配置备份与恢复 ----------
+function buildBackupPayload() {
+  const dataFiles = {}
+  const dataDir = getDataDir()
+  try {
+    for (const name of fs.readdirSync(dataDir)) {
+      if (!/\.ryiod$/i.test(name)) continue
+      const full = path.join(dataDir, name)
+      try {
+        if (fs.statSync(full).isFile()) dataFiles[name] = fs.readFileSync(full, 'utf8')
+      } catch {
+        // 忽略无法读取的文件
+      }
+    }
+  } catch {
+    // 数据目录不存在时导出空备份
+  }
+  const layoutFiles = {}
+  const layoutDir = getLayoutDir()
+  try {
+    for (const name of fs.readdirSync(layoutDir)) {
+      if (!/\.iolyt$/i.test(name)) continue
+      const full = path.join(layoutDir, name)
+      try {
+        if (fs.statSync(full).isFile()) layoutFiles[name] = fs.readFileSync(full, 'utf8')
+      } catch {
+        // 忽略
+      }
+    }
+  } catch {
+    // 布局目录不存在时忽略
+  }
+  return {
+    app: 'toas',
+    version: app.getVersion(),
+    createdAt: new Date().toISOString(),
+    dataFiles,
+    layoutFiles
+  }
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     icon: fs.existsSync(APP_ICON) ? APP_ICON : undefined,
@@ -1487,8 +2587,17 @@ function createWindow() {
     mainWindow.loadURL('http://127.0.0.1:5173')
   }
 
+  mainWindow.on('close', (event) => {
+    if (isQuitting) return
+    if (settings.closeToTray) {
+      event.preventDefault()
+      mainWindow.hide()
+    }
+  })
+
   mainWindow.on('closed', () => {
     mainWindow = null
+    if (!settings.closeToTray && !isQuitting) app.quit()
   })
 }
 
@@ -1496,16 +2605,20 @@ app.whenReady().then(async () => {
   // 使用自绘菜单，去掉系统默认菜单
   Menu.setApplicationMenu(null)
 
-  // 先读取设置：开启“请求管理员权限”时在创建窗口前完成提权
+  // 先读取设置：同步双击自动请求管理员权限的系统标记，并处理首次提权
   loadSettingsFile()
+  syncRunAsAdminFlag(Boolean(settings.requireAdmin))
   if (
     settings.requireAdmin &&
     !process.argv.includes('--elevated-attempt') &&
-    !(await checkAdmin()) &&
-    (await relaunchAsAdmin(['--elevated-attempt']))
+    !(await checkAdmin())
   ) {
-    app.exit(0)
-    return
+    const started = await relaunchAsAdmin(['--elevated-attempt'])
+    if (started) {
+      // 给新启动的管理员实例留出初始化时间，避免旧实例过早退出导致启动失败
+      setTimeout(() => app.exit(0), 500)
+      return
+    }
   }
 
   ipcMain.handle('get-system-info', () => ({
@@ -1516,6 +2629,63 @@ app.whenReady().then(async () => {
     platform: `${process.platform} ${process.arch}`
   }))
   ipcMain.handle('get-status', () => statusCache)
+  ipcMain.handle('history:get', () => {
+    const list = cloneList(minuteHistory)
+    if (historyBucket && historyBucket.count > 0) {
+      const count = historyBucket.count
+      list.push({
+        t: historyBucket.t,
+        cpuUsage: Math.round(historyBucket.cpuUsage / count),
+        memoryUsage: Math.round(historyBucket.memoryUsage / count),
+        cpuTemperature: historyBucket.cpuTemperature ? Number((historyBucket.cpuTemperature / count).toFixed(1)) : null,
+        gpuTemperature: historyBucket.gpuTemperature ? Number((historyBucket.gpuTemperature / count).toFixed(1)) : null
+      })
+    }
+    return list
+  })
+  ipcMain.handle('process:kill', async (_event, pid) => {
+    const targetPid = Number(pid)
+    if (!Number.isInteger(targetPid) || targetPid <= 0) return { ok: false, error: '进程 ID 不正确' }
+    if (targetPid === process.pid) return { ok: false, error: '不能结束工具箱自身进程' }
+    return new Promise((resolve) => {
+      execFile('taskkill.exe', ['/F', '/T', '/PID', String(targetPid)], { timeout: 10000, windowsHide: true, encoding: 'buffer' }, (error, stdout, stderr) => {
+        const output = (decodeConsoleBuffer(stdout) || decodeConsoleBuffer(stderr)).trim()
+        if (error) {
+          resolve({ ok: false, error: output || error.message || '结束进程失败' })
+          return
+        }
+        setTimeout(() => collectSystemExtras(), 400)
+        resolve({ ok: true, output })
+      })
+    })
+  })
+  ipcMain.handle('system:startup-list', () => listStartupItems())
+  ipcMain.handle('system:startup-remove', async (_event, item = {}) => {
+    const name = String(item.name || '').trim()
+    const location = String(item.location || '').trim()
+    const command = String(item.command || '').trim()
+    if (!name) return { ok: false, error: '启动项名称不能为空' }
+    const regPath = registryPathFromLocation(location)
+    if (regPath) {
+      try {
+        await runPowerShell(`$ErrorActionPreference='Stop'; Remove-ItemProperty -LiteralPath '${psQuote(regPath)}' -Name '${psQuote(name)}'`, 10000)
+        return { ok: true, output: '已移除启动项' }
+      } catch (error) {
+        return { ok: false, error: '移除失败，可能需要管理员权限' }
+      }
+    }
+    if (/\.lnk$/i.test(command) && fs.existsSync(command)) {
+      try {
+        fs.unlinkSync(command)
+        return { ok: true, output: '已移除启动项' }
+      } catch {
+        return { ok: false, error: '移除失败，文件可能被占用' }
+      }
+    }
+    return { ok: false, error: '暂不支持移除该系统启动项' }
+  })
+  ipcMain.handle('system:service-list', () => listServices())
+  ipcMain.handle('system:service-action', (_event, name, action) => serviceAction(name, action))
   ipcMain.handle('api:get-info', () => ({
     port: API_PORT,
     baseUrl: `http://127.0.0.1:${API_PORT}`,
@@ -1693,6 +2863,8 @@ app.whenReady().then(async () => {
     defaultDataDir: getDefaultDataDir(),
     layoutDir: getLayoutDir(),
     defaultLayoutDir: getDefaultLayoutDir(),
+    hotkeyRegistered,
+    hotkeyError,
     isAdmin: await checkAdmin()
   })
 
@@ -1716,9 +2888,356 @@ app.whenReady().then(async () => {
       }
     }
     settings = { ...settings, ...rest }
+    if (rest.monitorAlerts && typeof rest.monitorAlerts === 'object') {
+      settings.monitorAlerts = { ...DEFAULT_MONITOR_ALERTS, ...rest.monitorAlerts }
+    }
     if (rest.autoStart !== undefined) applyAutoStart()
+    if (rest.requireAdmin !== undefined) syncRunAsAdminFlag(Boolean(settings.requireAdmin))
+    saveSettingsFile()
+    if (
+      rest.commandPanelEnabled !== undefined ||
+      rest.commandPanelHotkey !== undefined
+    ) {
+      registerGlobalShortcuts()
+    }
+    if (rest.miniWidgetOpen !== undefined) toggleMiniWindow(Boolean(settings.miniWidgetOpen))
     saveSettingsFile()
     return getSettingsSnapshot()
+  })
+
+  // ---------- 桌面效率：悬浮窗 / 托盘 / 剪贴板 ----------
+  ipcMain.handle('mini:toggle', () => ({ open: toggleMiniWindow() }))
+  ipcMain.handle('mini:state', () => ({ open: Boolean(settings.miniWidgetOpen) }))
+  ipcMain.on('mini:hide', () => toggleMiniWindow(false))
+  ipcMain.on('mini:open-main', (_event, route) => {
+    if (route === '/ionly-fullscreen') {
+      navigateMain('/ionly')
+      mainWindow?.webContents.send('window:enter-fullscreen-request')
+    } else if (route) {
+      navigateMain(route)
+    } else {
+      showMainWindow()
+    }
+  })
+  ipcMain.handle('clipboard:history-get', () => cloneList(clipboardHistory))
+  ipcMain.handle('clipboard:copy', (_event, text) => {
+    const value = String(text ?? '')
+    clipboard.writeText(value)
+    lastClipboardText = value
+    return { ok: true }
+  })
+  ipcMain.handle('clipboard:delete', (_event, id) => {
+    clipboardHistory = clipboardHistory.filter((item) => item.id !== id)
+    writeSimpleList(CLIPBOARD_FILE_NAME, 'clipboard', clipboardHistory)
+    return cloneList(clipboardHistory)
+  })
+  ipcMain.handle('clipboard:clear', () => {
+    clipboardHistory = []
+    writeSimpleList(CLIPBOARD_FILE_NAME, 'clipboard', [])
+    return []
+  })
+
+  // ---------- 便签 ----------
+  ipcMain.handle('notes:get', () => loadNotes())
+  ipcMain.handle('notes:save', (_event, notes = []) => {
+    const list = (Array.isArray(notes) ? notes : [])
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => ({
+        id: String(item.id || `note-${Date.now().toString(36)}`),
+        title: String(item.title || '').slice(0, 120),
+        content: String(item.content || '').slice(0, 200000),
+        updatedAt: Number(item.updatedAt) || Date.now()
+      }))
+      .slice(0, NOTES_LIMIT)
+    const ok = writeSimpleList(NOTES_FILE_NAME, 'notes', list)
+    return { ok, notes: list }
+  })
+
+  // ---------- 哈希计算 ----------
+  ipcMain.handle('util:hash-text', (_event, text) => hashText(text))
+  ipcMain.handle('util:hash-file', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择要计算哈希的文件',
+      properties: ['openFile']
+    })
+    if (result.canceled || !result.filePaths.length) return { ok: false, canceled: true }
+    const filePath = result.filePaths[0]
+    try {
+      const hashes = await hashFileStream(filePath)
+      return { ok: true, path: filePath, name: path.basename(filePath), ...hashes }
+    } catch (error) {
+      return { ok: false, error: error.message }
+    }
+  })
+
+  // ---------- 文件批量处理工具 ----------
+  ipcMain.handle('files:pick-directory', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择目录',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (result.canceled || !result.filePaths.length) return { ok: false, canceled: true }
+    return { ok: true, path: result.filePaths[0] }
+  })
+  ipcMain.handle('files:list-dir', async (_event, dir) => {
+    const root = path.resolve(String(dir || ''))
+    try {
+      const entries = await fs.promises.readdir(root, { withFileTypes: true })
+      const files = []
+      for (const entry of entries) {
+        if (!entry.isFile()) continue
+        try {
+          const stat = await fs.promises.stat(path.join(root, entry.name))
+          files.push({ name: entry.name, path: path.join(root, entry.name), size: stat.size })
+        } catch {
+          // 忽略无法访问的文件
+        }
+      }
+      files.sort((a, b) => a.name.localeCompare(b.name))
+      return { ok: true, dir: root, files }
+    } catch (error) {
+      return { ok: false, error: error.message }
+    }
+  })
+  ipcMain.handle('files:batch-rename', async (_event, payload = {}) => {
+    const root = path.resolve(String(payload.dir || ''))
+    const renames = Array.isArray(payload.renames) ? payload.renames : []
+    if (!renames.length) return { ok: false, error: '没有需要重命名的文件' }
+    let existingNames = []
+    try {
+      const stat = await fs.promises.stat(root)
+      if (!stat.isDirectory()) return { ok: false, error: '目录不存在' }
+      existingNames = await fs.promises.readdir(root)
+    } catch {
+      return { ok: false, error: '目录不存在或无法访问' }
+    }
+    const existingSet = new Set(existingNames.map((name) => name.toLowerCase()))
+    const results = new Array(renames.length)
+    const ops = []
+    const seenSources = new Set()
+    for (let index = 0; index < renames.length; index += 1) {
+      const item = renames[index]
+      const from = String(item?.from || '')
+      const to = String(item?.to || '').trim()
+      if (!from || !to || from !== path.basename(from) || to !== path.basename(to)) {
+        results[index] = { from, to, ok: false, error: '文件名不合法' }
+        continue
+      }
+      const source = path.join(root, from)
+      const target = path.join(root, to)
+      if (!isInsideDir(root, source) || !isInsideDir(root, target)) {
+        results[index] = { from, to, ok: false, error: '路径不合法' }
+        continue
+      }
+      if (from === to) {
+        results[index] = { from, to, ok: true, skipped: true }
+        continue
+      }
+      if (seenSources.has(from.toLowerCase())) {
+        results[index] = { from, to, ok: false, error: '源文件重复' }
+        continue
+      }
+      if (!fs.existsSync(source)) {
+        results[index] = { from, to, ok: false, error: '源文件不存在' }
+        continue
+      }
+      seenSources.add(from.toLowerCase())
+      ops.push({ index, from, to, source, target })
+    }
+
+    // 目标名称重复的条目全部拒绝，避免互相覆盖
+    const targetCount = new Map()
+    for (const op of ops) {
+      const key = op.to.toLowerCase()
+      targetCount.set(key, (targetCount.get(key) || 0) + 1)
+    }
+    const validOps = []
+    const movingSources = new Set(ops.map((op) => op.from.toLowerCase()))
+    for (const op of ops) {
+      if ((targetCount.get(op.to.toLowerCase()) || 0) > 1) {
+        results[op.index] = { from: op.from, to: op.to, ok: false, error: '目标名称重复' }
+        continue
+      }
+      const targetKey = op.to.toLowerCase()
+      if (existingSet.has(targetKey) && !movingSources.has(targetKey)) {
+        results[op.index] = { from: op.from, to: op.to, ok: false, error: '目标文件已存在' }
+        continue
+      }
+      validOps.push(op)
+    }
+
+    // 两阶段重命名：先全部改为临时名，再改为目标名，支持互换与链式重命名
+    const temped = []
+    const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    for (let i = 0; i < validOps.length; i += 1) {
+      const op = validOps[i]
+      const tempPath = path.join(root, `.toas-rename-${suffix}-${i}`)
+      try {
+        await fs.promises.rename(op.source, tempPath)
+        temped.push({ ...op, tempPath })
+      } catch (error) {
+        results[op.index] = { from: op.from, to: op.to, ok: false, error: error.message }
+      }
+    }
+    for (const op of temped) {
+      try {
+        await fs.promises.rename(op.tempPath, op.target)
+        results[op.index] = { from: op.from, to: op.to, ok: true }
+      } catch (error) {
+        // 目标名写入失败时尽量还原原始文件名
+        try {
+          await fs.promises.rename(op.tempPath, op.source)
+        } catch {
+          // 还原失败时保留临时文件，避免数据丢失
+        }
+        results[op.index] = { from: op.from, to: op.to, ok: false, error: error.message }
+      }
+    }
+
+    const finalResults = results.map((item, index) => item || {
+      from: String(renames[index]?.from || ''),
+      to: String(renames[index]?.to || ''),
+      ok: false,
+      error: '未处理'
+    })
+    const failed = finalResults.filter((item) => !item.ok)
+    const renamed = finalResults.filter((item) => item.ok && !item.skipped).length
+    return { ok: failed.length === 0, renamed, failed, results: finalResults }
+  })
+  ipcMain.handle('files:find-duplicates', async (_event, dir) => {
+    const root = path.resolve(String(dir || ''))
+    try {
+      const groups = await findDuplicateFiles(root)
+      return { ok: true, groups }
+    } catch (error) {
+      return { ok: false, error: error.message }
+    }
+  })
+  ipcMain.handle('files:find-empty-dirs', async (_event, dir) => {
+    const root = path.resolve(String(dir || ''))
+    try {
+      const dirs = await findEmptyDirs(root)
+      return { ok: true, dirs }
+    } catch (error) {
+      return { ok: false, error: error.message }
+    }
+  })
+  ipcMain.handle('files:delete-files', async (_event, payload = {}) => {
+    const root = path.resolve(String(payload.dir || ''))
+    const files = Array.isArray(payload.files) ? payload.files : []
+    let deleted = 0
+    const failed = []
+    for (const file of files) {
+      const target = path.resolve(String(file || ''))
+      if (!isInsideDir(root, target) || target === root) {
+        failed.push({ path: target, error: '路径不合法' })
+        continue
+      }
+      try {
+        await fs.promises.unlink(target)
+        deleted += 1
+      } catch (error) {
+        failed.push({ path: target, error: error.message })
+      }
+    }
+    return { ok: failed.length === 0, deleted, failed }
+  })
+  ipcMain.handle('files:delete-empty-dirs', async (_event, payload = {}) => {
+    const root = path.resolve(String(payload.dir || ''))
+    const dirs = (Array.isArray(payload.dirs) ? payload.dirs : [])
+      .map((item) => path.resolve(String(item || '')))
+      .sort((a, b) => b.length - a.length)
+    let deleted = 0
+    const failed = []
+    for (const target of dirs) {
+      if (!isInsideDir(root, target) || target === root) {
+        failed.push({ path: target, error: '路径不合法' })
+        continue
+      }
+      try {
+        const entries = await fs.promises.readdir(target)
+        if (entries.length) {
+          failed.push({ path: target, error: '目录非空，已跳过' })
+          continue
+        }
+        await fs.promises.rmdir(target)
+        deleted += 1
+      } catch (error) {
+        failed.push({ path: target, error: error.message })
+      }
+    }
+    return { ok: failed.length === 0, deleted, failed }
+  })
+
+  // ---------- 配置备份与恢复 ----------
+  ipcMain.handle('config:backup', async () => {
+    const now = new Date()
+    const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, '0')}${String(now.getDate()).padStart(2, '0')}`
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: '备份配置',
+      defaultPath: path.join(app.getPath('documents'), `toas-backup-${stamp}.ryiod`),
+      filters: [{ name: 'ToAS 配置备份', extensions: ['ryiod'] }]
+    })
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true }
+    const target = result.filePath.toLowerCase().endsWith('.ryiod')
+      ? result.filePath
+      : `${result.filePath}.ryiod`
+    try {
+      const payload = buildBackupPayload()
+      fs.writeFileSync(target, JSON.stringify(payload, null, 2), 'utf8')
+      return {
+        ok: true,
+        path: target,
+        dataCount: Object.keys(payload.dataFiles).length,
+        layoutCount: Object.keys(payload.layoutFiles).length
+      }
+    } catch (error) {
+      return { ok: false, error: error.message }
+    }
+  })
+  ipcMain.handle('config:restore', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '恢复配置',
+      properties: ['openFile'],
+      filters: [{ name: 'ToAS 配置备份', extensions: ['ryiod'] }]
+    })
+    if (result.canceled || !result.filePaths.length) return { ok: false, canceled: true }
+    try {
+      const content = fs.readFileSync(result.filePaths[0], 'utf8')
+      const payload = JSON.parse(content)
+      if (!payload || payload.app !== 'toas' || typeof payload.dataFiles !== 'object') {
+        return { ok: false, error: '备份文件格式不正确' }
+      }
+      const dataDir = getDataDir()
+      const layoutDir = getLayoutDir()
+      fs.mkdirSync(dataDir, { recursive: true })
+      fs.mkdirSync(layoutDir, { recursive: true })
+      let dataCount = 0
+      let layoutCount = 0
+      for (const [name, text] of Object.entries(payload.dataFiles || {})) {
+        if (!/\.ryiod$/i.test(name) || path.basename(name) !== name) continue
+        if (typeof text !== 'string') continue
+        writeFileAtomic(path.join(dataDir, name), text)
+        dataCount += 1
+      }
+      for (const [name, text] of Object.entries(payload.layoutFiles || {})) {
+        if (!/\.iolyt$/i.test(name) || path.basename(name) !== name) continue
+        if (typeof text !== 'string') continue
+        writeFileAtomic(path.join(layoutDir, name), text)
+        layoutCount += 1
+      }
+      // 重新载入内存中的设置、事件、硬件清单与历史数据
+      loadSettingsFile()
+      loadEventsFile()
+      loadBuildFile()
+      loadHistoryFile()
+      registerGlobalShortcuts()
+      if (settings.miniWidgetOpen) toggleMiniWindow(true)
+      broadcastEvents()
+      return { ok: true, dataCount, layoutCount, dataDir, layoutDir }
+    } catch (error) {
+      return { ok: false, error: error.message }
+    }
   })
 
   ipcMain.handle('settings:pick-data-dir', async () => {
@@ -1864,12 +3383,23 @@ app.whenReady().then(async () => {
       .replace(/\r/g, '')
   }
 
-  let sshConnection = null
-  let sshShell = null
+  // 多标签终端：每个 sessionId 对应一条独立 SSH 连接
+  const sshSessions = new Map()
 
-  // 服务器连接配置统一保存在数据目录的 serverconfig.ryiod 中，支持多服务器与默认服务器
   function makeServerId() {
     return `srv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
+  }
+
+  function normalizeForwards(list) {
+    if (!Array.isArray(list)) return []
+    return list
+      .map((item) => ({
+        localPort: Number(item?.localPort) || 0,
+        remoteHost: String(item?.remoteHost || '127.0.0.1').trim() || '127.0.0.1',
+        remotePort: Number(item?.remotePort) || 0
+      }))
+      .filter((item) => item.localPort >= 1 && item.localPort <= 65535 && item.remotePort >= 1 && item.remotePort <= 65535)
+      .slice(0, 20)
   }
 
   function normalizeServer(input = {}) {
@@ -1880,7 +3410,12 @@ app.whenReady().then(async () => {
       host,
       port: Number(input.port) || 22,
       username: String(input.username || 'root').trim() || 'root',
-      password: String(input.password || '')
+      password: String(input.password || ''),
+      authType: input.authType === 'key' ? 'key' : 'password',
+      privateKey: String(input.privateKey || ''),
+      passphrase: String(input.passphrase || ''),
+      keepAlive: input.keepAlive !== false,
+      forwards: normalizeForwards(input.forwards)
     }
   }
 
@@ -1949,16 +3484,499 @@ app.whenReady().then(async () => {
     return loadServerConfig()
   }
 
-  function closeSshConnection() {
-    sshShell = null
-    if (!sshConnection) return
-    try {
-      sshConnection.end()
-    } catch {
-      // 忽略关闭异常
-    }
-    sshConnection = null
+  function getSshSession(sessionId) {
+    if (sessionId && sshSessions.has(sessionId)) return sshSessions.get(sessionId)
+    if (!sessionId) return sshSessions.values().next().value || null
+    return null
   }
+
+  function buildSshConnectOptions(config = {}) {
+    const host = String(config.host || '').trim()
+    const port = Number(config.port) || 22
+    const username = String(config.username || 'root').trim() || 'root'
+    const options = {
+      host,
+      port,
+      username,
+      readyTimeout: 15000,
+      keepaliveInterval: config.keepAlive === false ? 0 : 15000,
+      keepaliveCountMax: 3
+    }
+    if (config.authType === 'key' && String(config.privateKey || '').trim()) {
+      options.privateKey = String(config.privateKey)
+      if (config.passphrase) options.passphrase = String(config.passphrase)
+    } else {
+      options.password = String(config.password || '')
+    }
+    return options
+  }
+
+  function closeSshSession(sessionId) {
+    const session = sessionId ? sshSessions.get(sessionId) : null
+    const targets = session ? [session] : Array.from(sshSessions.values())
+    for (const item of targets) {
+      item.closed = true
+      for (const localServer of item.localServers || []) {
+        try {
+          localServer.close()
+        } catch {
+          // 忽略关闭异常
+        }
+      }
+      item.localServers = []
+      try {
+        item.stream?.end()
+      } catch {
+        // 忽略关闭异常
+      }
+      try {
+        item.client?.end()
+      } catch {
+        // 忽略关闭异常
+      }
+      if (item.sessionId) sshSessions.delete(item.sessionId)
+    }
+  }
+
+  function closeAllSshSessions() {
+    closeSshSession(null)
+  }
+
+  function startPortForwards(client, session) {
+    const statuses = []
+    const localServers = []
+    for (const rule of session.forwards || []) {
+      const status = {
+        localPort: rule.localPort,
+        remoteHost: rule.remoteHost,
+        remotePort: rule.remotePort,
+        status: 'listening',
+        error: ''
+      }
+      statuses.push(status)
+      const server = net.createServer((socket) => {
+        client.forwardOut('127.0.0.1', rule.localPort, rule.remoteHost, rule.remotePort, (error, stream) => {
+          if (error) {
+            socket.destroy()
+            return
+          }
+          socket.pipe(stream).pipe(socket)
+          socket.on('error', () => stream.destroy())
+          stream.on('error', () => socket.destroy())
+        })
+      })
+      server.on('error', (error) => {
+        status.status = 'error'
+        status.error = error.code === 'EADDRINUSE' ? '本地端口已被占用' : error.message
+      })
+      server.listen(rule.localPort, '127.0.0.1', () => {
+        // 监听成功
+      })
+      localServers.push(server)
+    }
+    session.localServers = localServers
+    return statuses
+  }
+
+  // 服务器监控：定时 TCP 探测延迟，并对已连接会话读取负载与内存
+  const serverMonitorState = {}
+  let serverMonitorTimer = null
+
+  function tcpProbe(host, port, timeout = 3000) {
+    return new Promise((resolve) => {
+      const startedAt = Date.now()
+      const socket = new net.Socket()
+      let settled = false
+      const done = (result) => {
+        if (settled) return
+        settled = true
+        try {
+          socket.destroy()
+        } catch {
+          // 忽略
+        }
+        resolve(result)
+      }
+      socket.setTimeout(timeout)
+      socket.once('connect', () => done({ online: true, latency: Date.now() - startedAt }))
+      socket.once('timeout', () => done({ online: false, latency: null, error: '连接超时' }))
+      socket.once('error', (error) => done({ online: false, latency: null, error: error.code || error.message }))
+      try {
+        socket.connect(Number(port) || 22, host)
+      } catch (error) {
+        done({ online: false, latency: null, error: error.message })
+      }
+    })
+  }
+
+  function execOnClient(client, command, timeout = 5000) {
+    return new Promise((resolve) => {
+      let settled = false
+      const finish = (result) => {
+        if (settled) return
+        settled = true
+        resolve(result)
+      }
+      const timer = setTimeout(() => finish({ ok: false, error: '执行超时' }), timeout)
+      try {
+        client.exec(command, (error, stream) => {
+          if (error) {
+            clearTimeout(timer)
+            finish({ ok: false, error: error.message })
+            return
+          }
+          let output = ''
+          stream.on('data', (chunk) => {
+            output += chunk.toString()
+          })
+          stream.stderr.on('data', (chunk) => {
+            output += chunk.toString()
+          })
+          stream.on('close', () => {
+            clearTimeout(timer)
+            finish({ ok: true, output })
+          })
+        })
+      } catch (error) {
+        clearTimeout(timer)
+        finish({ ok: false, error: error.message })
+      }
+    })
+  }
+
+  async function readSshLoad(session) {
+    const result = await execOnClient(session.client, 'cat /proc/loadavg; free -m', 5000)
+    if (!result.ok) return null
+    const lines = result.output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+    const loadLine = lines.find((line) => /^[\d.]+\s+[\d.]+\s+[\d.]+/.test(line))
+    const memLine = lines.find((line) => /^Mem:/i.test(line))
+    const info = {}
+    if (loadLine) {
+      const parts = loadLine.split(/\s+/)
+      info.load1 = Number(parts[0])
+      info.load5 = Number(parts[1])
+      info.load15 = Number(parts[2])
+    }
+    if (memLine) {
+      const parts = memLine.split(/\s+/)
+      const total = Number(parts[1])
+      const used = Number(parts[2])
+      if (total > 0) info.memUsage = Math.min(100, Math.max(0, Math.round((used / total) * 100)))
+    }
+    return info
+  }
+
+  async function refreshServerMonitor() {
+    const state = loadServerConfig()
+    const servers = state.servers || []
+    const tasks = servers.map(async (server) => {
+      const probe = await tcpProbe(server.host, server.port)
+      const entry = {
+        id: server.id,
+        name: server.name,
+        host: server.host,
+        port: server.port,
+        online: probe.online,
+        latency: probe.latency,
+        error: probe.error || '',
+        load1: null,
+        load5: null,
+        load15: null,
+        memUsage: null,
+        lastCheck: Date.now()
+      }
+      if (probe.online) {
+        const session = Array.from(sshSessions.values()).find(
+          (item) => item.serverId === server.id || (item.host === server.host && item.port === server.port)
+        )
+        if (session && session.client) {
+          const load = await readSshLoad(session)
+          if (load) {
+            if (Number.isFinite(load.load1)) entry.load1 = load.load1
+            if (Number.isFinite(load.load5)) entry.load5 = load.load5
+            if (Number.isFinite(load.load15)) entry.load15 = load.load15
+            if (Number.isFinite(load.memUsage)) entry.memUsage = load.memUsage
+          }
+        }
+      }
+      serverMonitorState[server.id] = entry
+      return entry
+    })
+    await Promise.all(tasks)
+    // 清理已删除服务器
+    const validIds = new Set(servers.map((server) => server.id))
+    for (const id of Object.keys(serverMonitorState)) {
+      if (!validIds.has(id)) delete serverMonitorState[id]
+    }
+    return cloneList(Object.values(serverMonitorState))
+  }
+
+  ipcMain.handle('server:monitor-get', () => cloneList(Object.values(serverMonitorState)))
+  ipcMain.handle('server:monitor-refresh', () => refreshServerMonitor())
+
+  ipcMain.handle('ssh:pick-key-file', async () => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择私钥文件',
+      properties: ['openFile'],
+      filters: [
+        { name: '私钥文件', extensions: ['pem', 'key', 'ppk', 'id_rsa', 'id_ed25519', '*'] },
+        { name: '所有文件', extensions: ['*'] }
+      ]
+    })
+    if (result.canceled || !result.filePaths.length) return { ok: false, canceled: true }
+    try {
+      const content = fs.readFileSync(result.filePaths[0], 'utf8')
+      return { ok: true, path: result.filePaths[0], content }
+    } catch (error) {
+      return { ok: false, error: error.message }
+    }
+  })
+
+  // ---------- SFTP 文件浏览与上传下载 ----------
+  function withSftp(sessionId, handler) {
+    const session = getSshSession(sessionId)
+    if (!session?.client) return Promise.resolve({ ok: false, error: '尚未连接服务器' })
+    return new Promise((resolve) => {
+      session.client.sftp((error, sftp) => {
+        if (error) {
+          resolve({ ok: false, error: error.message || '打开 SFTP 失败' })
+          return
+        }
+        Promise.resolve(handler(sftp))
+          .then((result) => {
+            try {
+              sftp.end()
+            } catch {
+              // 忽略关闭异常
+            }
+            resolve(result)
+          })
+          .catch((err) => {
+            try {
+              sftp.end()
+            } catch {
+              // 忽略关闭异常
+            }
+            resolve({ ok: false, error: err?.message || String(err) })
+          })
+      })
+    })
+  }
+
+  ipcMain.handle('sftp:list', (_event, sessionId, remotePath = '') => {
+    return withSftp(sessionId, (sftp) => {
+      return new Promise((resolve) => {
+        const readDir = (target) => {
+          sftp.readdir(target, (error, list) => {
+            if (error) {
+              resolve({ ok: false, error: error.message || '读取远端目录失败' })
+              return
+            }
+            const entries = (Array.isArray(list) ? list : [])
+              .filter((entry) => entry.filename && entry.filename !== '.' && entry.filename !== '..')
+              .map((entry) => {
+                const isDir = entry.attrs?.isDirectory?.() || entry.attrs?.modeType === 'd' || String(entry.longname || '').startsWith('d')
+                return {
+                  name: entry.filename,
+                  path: path.posix.join(target, entry.filename),
+                  isDir: Boolean(isDir),
+                  size: Number(entry.attrs?.size) || 0,
+                  mtime: Number(entry.attrs?.mtime) ? Number(entry.attrs.mtime) * 1000 : 0
+                }
+              })
+              .sort((a, b) => (a.isDir === b.isDir ? a.name.localeCompare(b.name) : a.isDir ? -1 : 1))
+            resolve({ ok: true, path: target, entries })
+          })
+        }
+        const wanted = String(remotePath || '').trim()
+        if (wanted) {
+          readDir(wanted)
+        } else {
+          sftp.realpath('.', (error, absPath) => {
+            readDir(!error && absPath ? absPath : '.')
+          })
+        }
+      })
+    })
+  })
+
+  ipcMain.handle('sftp:download', async (_event, sessionId, remotePath) => {
+    const remote = String(remotePath || '').trim()
+    if (!remote) return { ok: false, error: '未选择文件' }
+    const result = await dialog.showSaveDialog(mainWindow, {
+      title: '下载文件',
+      defaultPath: path.join(app.getPath('downloads'), path.posix.basename(remote))
+    })
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true }
+    return withSftp(sessionId, (sftp) => {
+      return new Promise((resolve) => {
+        const readStream = sftp.createReadStream(remote)
+        const writeStream = fs.createWriteStream(result.filePath)
+        let done = false
+        const finish = (res) => {
+          if (done) return
+          done = true
+          resolve(res)
+        }
+        readStream.on('error', (error) => {
+          writeStream.destroy()
+          finish({ ok: false, error: error.message || '下载失败' })
+        })
+        writeStream.on('error', (error) => {
+          readStream.destroy()
+          finish({ ok: false, error: error.message || '写入本地文件失败' })
+        })
+        writeStream.on('finish', () => finish({ ok: true, path: result.filePath }))
+        readStream.pipe(writeStream)
+      })
+    })
+  })
+
+  ipcMain.handle('sftp:upload', async (_event, sessionId, remoteDir) => {
+    const result = await dialog.showOpenDialog(mainWindow, {
+      title: '选择要上传的文件',
+      properties: ['openFile', 'multiSelections']
+    })
+    if (result.canceled || !result.filePaths.length) return { ok: false, canceled: true }
+    return withSftp(sessionId, async (sftp) => {
+      const uploaded = []
+      const failed = []
+      for (const filePath of result.filePaths) {
+        const remote = path.posix.join(String(remoteDir || '.'), path.basename(filePath))
+        const item = await new Promise((resolve) => {
+          let done = false
+          const finish = (res) => {
+            if (done) return
+            done = true
+            resolve(res)
+          }
+          const readStream = fs.createReadStream(filePath)
+          const writeStream = sftp.createWriteStream(remote)
+          readStream.on('error', (error) => {
+            writeStream.destroy()
+            finish({ ok: false, error: error.message })
+          })
+          writeStream.on('error', (error) => {
+            readStream.destroy()
+            finish({ ok: false, error: error.message })
+          })
+          writeStream.on('finish', () => finish({ ok: true }))
+          readStream.pipe(writeStream)
+        })
+        if (item.ok) uploaded.push(remote)
+        else failed.push({ path: filePath, error: item.error })
+      }
+      return { ok: failed.length === 0, uploaded, failed }
+    })
+  })
+
+  ipcMain.handle('sftp:mkdir', (_event, sessionId, remotePath) => {
+    const target = String(remotePath || '').trim()
+    if (!target) return Promise.resolve({ ok: false, error: '目录名不能为空' })
+    return withSftp(sessionId, (sftp) => new Promise((resolve) => {
+      sftp.mkdir(target, (error) => {
+        if (error) resolve({ ok: false, error: error.message || '创建目录失败' })
+        else resolve({ ok: true, path: target })
+      })
+    }))
+  })
+
+  ipcMain.handle('sftp:delete', (_event, sessionId, remotePath, isDir = false) => {
+    const target = String(remotePath || '').trim()
+    if (!target) return Promise.resolve({ ok: false, error: '路径不能为空' })
+    return withSftp(sessionId, (sftp) => new Promise((resolve) => {
+      const callback = (error) => {
+        if (error) resolve({ ok: false, error: error.message || '删除失败' })
+        else resolve({ ok: true })
+      }
+      if (isDir) sftp.rmdir(target, callback)
+      else sftp.unlink(target, callback)
+    }))
+  })
+
+  ipcMain.handle('snippets:get', () => loadSnippets())
+  ipcMain.handle('snippets:save', (_event, snippets = []) => {
+    const list = (Array.isArray(snippets) ? snippets : [])
+      .filter((item) => item && typeof item === 'object')
+      .map((item) => ({
+        id: String(item.id || `snip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`),
+        name: String(item.name || '').slice(0, 80),
+        command: String(item.command || '').slice(0, 4000)
+      }))
+      .filter((item) => item.command.trim())
+      .slice(0, 100)
+    const ok = writeSimpleList(SNIPPETS_FILE_NAME, 'snippets', list)
+    return { ok, snippets: list }
+  })
+
+  // 多服务器批量执行：短连接逐台执行命令并汇总输出
+  ipcMain.handle('ssh:batch-exec', async (_event, payload = {}) => {
+    const ids = Array.isArray(payload.serverIds) ? payload.serverIds.map((id) => String(id)) : []
+    const command = String(payload.command || '').trim()
+    if (!command) return { ok: false, error: '命令不能为空' }
+    if (!ids.length) return { ok: false, error: '请选择至少一台服务器' }
+    const state = loadServerConfig()
+    const targets = state.servers.filter((server) => ids.includes(server.id))
+    if (!targets.length) return { ok: false, error: '未找到所选服务器' }
+
+    let Client
+    try {
+      ;({ Client } = require('ssh2'))
+    } catch (error) {
+      return { ok: false, error: `SSH 模块加载失败：${error.message}` }
+    }
+
+    const runOne = (server) =>
+      new Promise((resolve) => {
+        const startedAt = Date.now()
+        const client = new Client()
+        let settled = false
+        const finish = (result) => {
+          if (settled) return
+          settled = true
+          try {
+            client.end()
+          } catch {
+            // 忽略关闭异常
+          }
+          resolve({ serverId: server.id, name: server.name, host: server.host, elapsed: Date.now() - startedAt, ...result })
+        }
+        const timer = setTimeout(() => finish({ ok: false, error: '连接或执行超时' }), 25000)
+        client.on('ready', () => {
+          client.exec(command, (error, stream) => {
+            if (error) {
+              clearTimeout(timer)
+              finish({ ok: false, error: error.message })
+              return
+            }
+            let output = ''
+            stream.on('data', (chunk) => {
+              output += chunk.toString()
+            })
+            stream.stderr.on('data', (chunk) => {
+              output += chunk.toString()
+            })
+            stream.on('close', () => {
+              clearTimeout(timer)
+              finish({ ok: true, output: output.slice(0, 20000) })
+            })
+          })
+        })
+        client.on('error', (error) => {
+          clearTimeout(timer)
+          finish({ ok: false, error: error.message })
+        })
+        try {
+          client.connect(buildSshConnectOptions({ ...server, keepAlive: false }))
+        } catch (error) {
+          clearTimeout(timer)
+          finish({ ok: false, error: error.message })
+        }
+      })
+
+    const results = await Promise.all(targets.map((server) => runOne(server)))
+    return { ok: true, results, command }
+  })
 
   // 远程命令历史保存在数据目录的 historycmd.ryiod 中，最多保留 50 条
   function loadCommandHistory() {
@@ -2026,14 +4044,26 @@ app.whenReady().then(async () => {
   })
 
   ipcMain.handle('ssh:connect', async (event, config = {}) => {
-    closeSshConnection()
-    const host = String(config.host || '').trim()
-    const port = Number(config.port) || 22
-    const username = String(config.username || 'root').trim() || 'root'
-    const password = String(config.password || '')
+    const sessionId = String(config.sessionId || `ssh-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`)
+    closeSshSession(sessionId)
+    const savedState = loadServerConfig()
+    const saved = savedState.servers.find((item) => item.id && item.id === config.id) || {}
+    const merged = { ...saved, ...config }
+    const host = String(merged.host || '').trim()
+    const port = Number(merged.port) || 22
+    const username = String(merged.username || 'root').trim() || 'root'
+    const password = String(merged.password || '')
+    const authType = merged.authType === 'key' ? 'key' : 'password'
+    const privateKey = String(merged.privateKey || '')
+    const passphrase = String(merged.passphrase || '')
+    const keepAlive = merged.keepAlive !== false && settings.sshKeepAlive !== false
+    const forwards = normalizeForwards(merged.forwards)
     if (!host) return { ok: false, error: '请填写服务器 IP 或域名' }
     if (!Number.isInteger(port) || port < 1 || port > 65535) {
       return { ok: false, error: '端口需在 1-65535 之间' }
+    }
+    if (authType === 'key' && !privateKey.trim()) {
+      return { ok: false, error: '请填写或选择私钥内容' }
     }
 
     let Client
@@ -2045,11 +4075,38 @@ app.whenReady().then(async () => {
 
     return new Promise((resolve) => {
       const client = new Client()
+      const session = {
+        sessionId,
+        client,
+        stream: null,
+        serverId: merged.id || '',
+        name: merged.name || host,
+        host,
+        port,
+        sender: event.sender,
+        forwards,
+        localServers: [],
+        closed: false
+      }
       let settled = false
       const finish = (result) => {
         if (settled) return
         settled = true
         resolve(result)
+      }
+      const notifyClosed = () => {
+        if (session.closed) return
+        session.closed = true
+        if (sshSessions.get(sessionId) === session) sshSessions.delete(sessionId)
+        for (const localServer of session.localServers || []) {
+          try {
+            localServer.close()
+          } catch {
+            // 忽略关闭异常
+          }
+        }
+        session.localServers = []
+        if (!event.sender.isDestroyed()) event.sender.send('ssh:closed', { sessionId })
       }
 
       client.on('ready', () => {
@@ -2065,69 +4122,94 @@ app.whenReady().then(async () => {
             return
           }
           const sender = event.sender
-          sshConnection = client
-          sshShell = stream
-          rememberServerConnection({ id: config.id, name: config.name, host, port, username, password })
+          session.stream = stream
+          sshSessions.set(sessionId, session)
+          rememberServerConnection({
+            id: merged.id,
+            name: merged.name,
+            host,
+            port,
+            username,
+            password,
+            authType,
+            privateKey,
+            passphrase,
+            keepAlive,
+            forwards
+          })
+          const forwardStatuses = startPortForwards(client, session)
 
           stream.on('data', (chunk) => {
-            if (!sender.isDestroyed()) sender.send('ssh:output', sanitizeSshOutput(chunk.toString()))
+            if (!sender.isDestroyed()) sender.send('ssh:output', { sessionId, data: sanitizeSshOutput(chunk.toString()) })
           })
           stream.stderr.on('data', (chunk) => {
-            if (!sender.isDestroyed()) sender.send('ssh:output', sanitizeSshOutput(chunk.toString()))
+            if (!sender.isDestroyed()) sender.send('ssh:output', { sessionId, data: sanitizeSshOutput(chunk.toString()) })
           })
           stream.on('close', () => {
-            sshShell = null
-            if (sshConnection === client) sshConnection = null
-            if (!sender.isDestroyed()) sender.send('ssh:closed')
+            notifyClosed()
           })
 
-          finish({ ok: true })
+          finish({ ok: true, sessionId, forwards: forwardStatuses })
         })
       })
       client.on('error', (error) => {
-        finish({ ok: false, error: error.message })
+        finish({ ok: false, error: error.message, sessionId })
       })
       client.on('close', () => {
-        if (sshConnection === client) sshConnection = null
-        if (!event.sender.isDestroyed()) event.sender.send('ssh:closed')
-        finish({ ok: false, error: '连接已关闭' })
+        if (sshSessions.get(sessionId) === session) {
+          notifyClosed()
+        }
+        finish({ ok: false, error: '连接已关闭', sessionId })
       })
 
       try {
-        client.connect({ host, port, username, password, readyTimeout: 15000 })
+        client.connect(
+          buildSshConnectOptions({ host, port, username, password, authType, privateKey, passphrase, keepAlive })
+        )
       } catch (error) {
-        finish({ ok: false, error: error.message })
+        finish({ ok: false, error: error.message, sessionId })
       }
     })
   })
 
   // 直接写入原始字符（Ctrl+C 等控制字符），不追加换行
-  ipcMain.handle('ssh:input', async (_event, data) => {
+  ipcMain.handle('ssh:input', async (_event, sessionId, data) => {
+    if (data === undefined) {
+      data = sessionId
+      sessionId = null
+    }
     const text = String(data ?? '')
     if (!text) return { ok: false, error: '内容为空' }
-    if (!sshShell) return { ok: false, error: '尚未连接服务器' }
+    const session = getSshSession(sessionId)
+    if (!session?.stream) return { ok: false, error: '尚未连接服务器' }
     try {
-      sshShell.write(text)
+      session.stream.write(text)
       return { ok: true }
     } catch (error) {
       return { ok: false, error: error.message }
     }
   })
 
-  ipcMain.handle('ssh:exec', async (_event, command) => {
+  ipcMain.handle('ssh:exec', async (_event, sessionId, command) => {
+    if (command === undefined) {
+      command = sessionId
+      sessionId = null
+    }
     const text = String(command ?? '')
     if (!text.trim()) return { ok: false, error: '命令不能为空' }
-    if (!sshShell) return { ok: false, error: '尚未连接服务器' }
+    const session = getSshSession(sessionId)
+    if (!session?.stream) return { ok: false, error: '尚未连接服务器' }
     try {
-      sshShell.write(`${text}\n`)
+      session.stream.write(`${text}\n`)
       return { ok: true }
     } catch (error) {
       return { ok: false, error: error.message }
     }
   })
 
-  ipcMain.handle('ssh:disconnect', () => {
-    closeSshConnection()
+  ipcMain.handle('ssh:disconnect', (_event, sessionId) => {
+    if (sessionId) closeSshSession(String(sessionId))
+    else closeAllSshSessions()
     return { ok: true }
   })
 
@@ -2163,10 +4245,13 @@ app.whenReady().then(async () => {
   collectTelemetry()
   // CPU/GPU 频率与温度每 2.5 秒刷新一次
   setInterval(collectTelemetry, 2500)
+  collectSystemExtras()
+  setInterval(collectSystemExtras, 5000)
 
   // 加载事件、设置并启动全局事件调度
   loadSettingsFile()
   migrateLegacyStoreFiles()
+  loadHistoryFile()
   ensureDiyDefaultFiles()
   loadEventsFile()
   // 清理旧版本遗留的调试日志目录
@@ -2178,21 +4263,43 @@ app.whenReady().then(async () => {
   loadBuildFile()
   applyAutoStart()
   startEventScheduler()
+  startConditionChecker()
 
   // 自动存储首次写入并每 10 秒刷新一次
   writeInformationFile()
   storeTimer = setInterval(writeInformationFile, STORE_INTERVAL_MS)
 
   createWindow()
+  createTray()
+  registerGlobalShortcuts()
+  startClipboardWatcher()
+  ensureMiniWindow()
+  if (settings.miniWidgetOpen) toggleMiniWindow(true)
+  refreshServerMonitor().catch(() => {})
+  serverMonitorTimer = setInterval(() => {
+    refreshServerMonitor().catch(() => {})
+  }, 15000)
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
 })
 
+app.on('before-quit', () => {
+  isQuitting = true
+})
+
 app.on('will-quit', () => {
   if (statusTimer) clearInterval(statusTimer)
   if (storeTimer) clearInterval(storeTimer)
+  if (serverMonitorTimer) clearInterval(serverMonitorTimer)
+  globalShortcut.unregisterAll()
+  closeAllSshSessions()
+  try {
+    tray?.destroy()
+  } catch {
+    // 忽略托盘销毁异常
+  }
   saveEventsFile()
   saveEventLogsFile()
   saveBuildFile()

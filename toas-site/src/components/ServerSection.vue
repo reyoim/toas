@@ -4,10 +4,11 @@ defineProps({
 })
 
 const points = [
-  { t: '多服务器管理', d: '左侧列表管理多台服务器，配置本地保存。' },
-  { t: 'SSH 终端', d: '原生 SSH 会话，ANSI 控制码已清洗。' },
-  { t: '命令历史', d: '保留最近 50 条命令，上下键切换。' },
-  { t: '自动连接', d: '进入页面自动连接默认服务器。' }
+  { t: '多标签 SSH 终端', d: '每个标签独立会话，支持复制输出、清屏与命令历史。' },
+  { t: 'SFTP 文件管理', d: '浏览远端目录，上传、下载、新建目录与删除文件。' },
+  { t: '命令片段与批量执行', d: '收藏常用命令，可在多台服务器上同时执行并汇总输出。' },
+  { t: '密钥登录与端口转发', d: '支持私钥认证、本地端口转发与连接保活。' },
+  { t: '服务器监控卡片', d: '定时探测在线状态与延迟，连接后还能读取负载与内存。' }
 ]
 </script>
 
@@ -16,9 +17,9 @@ const points = [
     <div class="fp-inner server-grid">
       <div class="server-copy">
         <span class="eyebrow reveal">服务器</span>
-        <h2 class="section-title title-bar reveal">内置原生 SSH 终端</h2>
+        <h2 class="section-title title-bar reveal">多标签 SSH 与 SFTP</h2>
         <p class="section-lead reveal">
-          在应用内直连服务器，无需打开第三方终端；配置与命令历史独立保存。
+          直接在应用内连接服务器，支持多标签终端、SFTP 文件管理、批量执行与监控；配置、片段和命令历史分别保存在本地。
         </p>
 
         <ul class="server-points">
@@ -27,11 +28,21 @@ const points = [
             <p>{{ p.d }}</p>
           </li>
         </ul>
+
+        <div class="monitor-chips reveal">
+          <span class="chip-live"><i></i>prod-01 在线 · 12 ms</span>
+          <span class="chip-plain">内存 42%</span>
+        </div>
       </div>
 
       <div class="terminal card reveal">
         <div class="term-bar">
-          <span class="term-title mono">ssh root@127.0.0.1</span>
+          <div class="term-tabs">
+            <span class="on">prod-01</span>
+            <span>backup</span>
+            <span>test-env</span>
+          </div>
+          <span class="term-badge">SFTP</span>
         </div>
         <div class="term-body mono">
           <p class="term-line muted">$ ssh root@127.0.0.1 -p 22</p>
@@ -112,15 +123,72 @@ const points = [
 .term-bar {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   height: 40px;
-  padding: 0 16px;
+  padding: 0 12px;
   background: #1f2937;
   border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
 
-.term-title {
+.term-tabs {
+  display: flex;
+  align-items: flex-end;
+  gap: 4px;
+  height: 100%;
+  padding-top: 8px;
+}
+
+.term-tabs span {
+  padding: 5px 10px;
+  border-radius: 6px 6px 0 0;
   color: #9ca3af;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 11px;
+}
+
+.term-tabs .on {
+  background: #111827;
+  color: #93c5fd;
+}
+
+.term-badge {
+  padding: 2px 8px;
+  border-radius: 5px;
+  background: rgba(134, 239, 172, 0.12);
+  color: #86efac;
+  font-size: 10.5px;
+  font-family: "Cascadia Mono", Consolas, monospace;
+}
+
+.monitor-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.monitor-chips span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--panel-soft);
+  color: var(--text-2);
   font-size: 12px;
+}
+
+.chip-live i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.chip-plain {
+  color: var(--text-3) !important;
 }
 
 .term-body {

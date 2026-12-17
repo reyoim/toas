@@ -1,34 +1,130 @@
 <script>
-const TOOLS = [
-  {
-    id: 'json',
-    name: 'JSON格式化',
-    badge: '{}',
-    desc: 'JSON 美化、压缩与语法校验',
-    keywords: ['json', '格式化', '美化', '压缩', '校验', 'format']
-  },
-  {
-    id: 'encoding',
-    name: '编码转换',
-    badge: 'AB',
-    desc: 'UTF8 / Unicode / 时间戳 / BASE64',
-    keywords: ['utf8', 'utf-8', 'unicode', 'time', '时间戳', '时间', 'base64', '编码', '图片转base64']
-  },
-  {
-    id: 'radix',
-    name: '进制转换',
-    badge: '10',
-    desc: '二进制 / 八进制 / 十进制 / 十六进制互转',
-    keywords: ['进制', '二进制', '八进制', '十进制', '十六进制', 'radix', 'bin', 'hex']
-  },
-  {
-    id: 'unit',
-    name: '单位转换',
-    badge: 'm',
-    desc: '长度、重量、体积、温度等单位换算',
-    keywords: ['单位', '长度', '重量', '体积', '温度', '换算', '米', '千克', '摄氏度']
+import { TOOLS } from '../utils/tools'
+import { showDialog } from '../utils/dialog'
+
+// 逐行文本差异（LCS），超过上限时退化为逐行对比，避免页面卡顿
+function computeLineDiff(leftText, rightText) {
+  const left = String(leftText || '').split(/\r?\n/)
+  const right = String(rightText || '').split(/\r?\n/)
+  if (left.length > 1200 || right.length > 1200) {
+    const max = Math.max(left.length, right.length)
+    const rows = []
+    for (let index = 0; index < max; index += 1) {
+      const a = left[index]
+      const b = right[index]
+      if (a === b) rows.push({ type: 'same', left: a ?? '', right: b ?? '', leftNo: index + 1, rightNo: index + 1 })
+      else {
+        if (a !== undefined) rows.push({ type: 'del', left: a, right: '', leftNo: index + 1, rightNo: null })
+        if (b !== undefined) rows.push({ type: 'add', left: '', right: b, leftNo: null, rightNo: index + 1 })
+      }
+    }
+    return rows
   }
-]
+  const m = left.length
+  const n = right.length
+  const dp = Array.from({ length: m + 1 }, () => new Uint16Array(n + 1))
+  for (let i = m - 1; i >= 0; i -= 1) {
+    for (let j = n - 1; j >= 0; j -= 1) {
+      dp[i][j] = left[i] === right[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
+    }
+  }
+  const rows = []
+  let i = 0
+  let j = 0
+  while (i < m && j < n) {
+    if (left[i] === right[j]) {
+      rows.push({ type: 'same', left: left[i], right: right[j], leftNo: i + 1, rightNo: j + 1 })
+      i += 1
+      j += 1
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) {
+      rows.push({ type: 'del', left: left[i], right: '', leftNo: i + 1, rightNo: null })
+      i += 1
+    } else {
+      rows.push({ type: 'add', left: '', right: right[j], leftNo: null, rightNo: j + 1 })
+      j += 1
+    }
+  }
+  while (i < m) {
+    rows.push({ type: 'del', left: left[i], right: '', leftNo: i + 1, rightNo: null })
+    i += 1
+  }
+  while (j < n) {
+    rows.push({ type: 'add', left: '', right: right[j], leftNo: null, rightNo: j + 1 })
+    j += 1
+  }
+  return rows
+}
+
+function formatDiffValue(value) {
+  if (value === undefined) return '（不存在）'
+  if (typeof value === 'string') return JSON.stringify(value)
+  return JSON.stringify(value)
+}
+
+// JSON 结构对比：递归列出每个路径两侧的值
+function computeJsonDiff(left, right, path = '', rows = []) {
+  if (rows.length > 1500) return rows
+  const isObj = (v) => v && typeof v === 'object' && !Array.isArray(v)
+  if (isObj(left) && isObj(right)) {
+    const keys = Array.from(new Set([...Object.keys(left), ...Object.keys(right)]))
+    for (const key of keys) {
+      const nextPath = path ? `${path}.${key}` : key
+      if (!(key in left)) rows.push({ type: 'add', path: nextPath, left: undefined, right: right[key] })
+      else if (!(key in right)) rows.push({ type: 'del', path: nextPath, left: left[key], right: undefined })
+      else computeJsonDiff(left[key], right[key], nextPath, rows)
+    }
+    return rows
+  }
+  if (Array.isArray(left) && Array.isArray(right)) {
+    const max = Math.max(left.length, right.length)
+    for (let index = 0; index < max; index += 1) {
+      const nextPath = `${path}[${index}]`
+      if (index >= left.length) rows.push({ type: 'add', path: nextPath, left: undefined, right: right[index] })
+      else if (index >= right.length) rows.push({ type: 'del', path: nextPath, left: left[index], right: undefined })
+      else computeJsonDiff(left[index], right[index], nextPath, rows)
+    }
+    return rows
+  }
+  if (JSON.stringify(left) !== JSON.stringify(right)) {
+    rows.push({ type: left === undefined ? 'add' : right === undefined ? 'del' : 'change', path: path || '$', left, right })
+  }
+  return rows
+}
+
+function hexToRgb(hex) {
+  const value = String(hex || '').replace('#', '').trim()
+  const full = value.length === 3 ? value.split('').map((c) => c + c).join('') : value
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return null
+  return {
+    r: parseInt(full.slice(0, 2), 16),
+    g: parseInt(full.slice(2, 4), 16),
+    b: parseInt(full.slice(4, 6), 16)
+  }
+}
+
+function rgbToHsl({ r, g, b }) {
+  const rn = r / 255
+  const gn = g / 255
+  const bn = b / 255
+  const max = Math.max(rn, gn, bn)
+  const min = Math.min(rn, gn, bn)
+  let h = 0
+  let s = 0
+  const l = (max + min) / 2
+  if (max !== min) {
+    const d = max - min
+    s = l > 0.5 ? d / (2 - max - min) : d / (max + min)
+    if (max === rn) h = (gn - bn) / d + (gn < bn ? 6 : 0)
+    else if (max === gn) h = (bn - rn) / d + 2
+    else h = (rn - gn) / d + 4
+    h /= 6
+  }
+  return {
+    h: Math.round(h * 360),
+    s: Math.round(s * 100),
+    l: Math.round(l * 100)
+  }
+}
 
 const UNIT_GROUPS = {
   length: {
@@ -103,7 +199,7 @@ export default {
       tools: TOOLS,
       keyword: '',
       page: 1,
-      pageSize: 12,
+      pageSize: 16,
       activeTool: null,
       copied: '',
       // JSON
@@ -128,7 +224,59 @@ export default {
       unitCategory: 'length',
       unitValue: 1,
       unitFrom: 'm',
-      unitTo: 'km'
+      unitTo: 'km',
+      // 对比
+      diffTab: 'text',
+      diffLeft: '',
+      diffRight: '',
+      // 正则
+      regexPattern: '',
+      regexFlagList: ['g'],
+      regexInput: '',
+      regexReplace: '',
+      // 哈希
+      hashInput: '',
+      hashResult: null,
+      hashFileInfo: null,
+      hashError: '',
+      // 剪贴板
+      clipboardItems: [],
+      clipboardTimer: null,
+      clipboardMessage: '',
+      // 便签
+      notes: [],
+      activeNoteId: '',
+      noteSaveTimer: null,
+      noteMessage: '',
+      noteLoaded: false,
+      // 取色器
+      colorHex: '#2f6fed',
+      colorRecent: [],
+      colorMessage: '',
+      // 重命名
+      renameDir: '',
+      renameFiles: [],
+      renameMode: 'replace',
+      renameFind: '',
+      renameReplace: '',
+      renamePrefix: '',
+      renameSuffix: '',
+      renameStart: 1,
+      renamePad: 3,
+      renameMessage: '',
+      renameBusy: false,
+      // 重复文件
+      dupDir: '',
+      dupGroups: [],
+      dupScanning: false,
+      dupMessage: '',
+      dupBusy: false,
+      // 空目录
+      emptyDir: '',
+      emptyDirs: [],
+      emptyScanning: false,
+      emptyMessage: '',
+      emptyBusy: false
     }
   },
   computed: {
@@ -182,6 +330,140 @@ export default {
       const to = group.units.find((item) => item.value === this.unitTo)
       if (!from || !to) return '—'
       return this.formatNumber((value * from.factor) / to.factor)
+    },
+    diffJsonError() {
+      if (this.diffTab !== 'json') return ''
+      try {
+        JSON.parse(this.diffLeft || '')
+      } catch (error) {
+        return `左侧 JSON 解析失败：${error.message}`
+      }
+      try {
+        JSON.parse(this.diffRight || '')
+      } catch (error) {
+        return `右侧 JSON 解析失败：${error.message}`
+      }
+      return ''
+    },
+    diffRows() {
+      if (this.diffTab === 'json') {
+        if (this.diffJsonError) return []
+        const left = JSON.parse(this.diffLeft || 'null')
+        const right = JSON.parse(this.diffRight || 'null')
+        return computeJsonDiff(left, right)
+      }
+      return computeLineDiff(this.diffLeft, this.diffRight)
+    },
+    diffStats() {
+      const rows = this.diffRows
+      return {
+        added: rows.filter((row) => row.type === 'add').length,
+        removed: rows.filter((row) => row.type === 'del').length,
+        changed: rows.filter((row) => row.type === 'change').length
+      }
+    },
+    regexFlags() {
+      return this.regexFlagList.join('')
+    },
+    regexResult() {
+      if (!this.regexPattern) return { error: '', matches: [], replaced: '' }
+      let re
+      try {
+        re = new RegExp(this.regexPattern, this.regexFlags)
+      } catch (error) {
+        return { error: `正则表达式无效：${error.message}`, matches: [], replaced: '' }
+      }
+      const matches = []
+      const input = this.regexInput || ''
+      try {
+        if (this.regexFlags.includes('g')) {
+          const globalRe = new RegExp(this.regexPattern, this.regexFlags)
+          let match
+          while ((match = globalRe.exec(input)) && matches.length < 500) {
+            matches.push({ text: match[0], index: match.index, groups: match.slice(1) })
+            if (match[0] === '') globalRe.lastIndex += 1
+          }
+        } else {
+          const match = re.exec(input)
+          if (match) matches.push({ text: match[0], index: match.index, groups: match.slice(1) })
+        }
+      } catch (error) {
+        return { error: `匹配失败：${error.message}`, matches: [], replaced: '' }
+      }
+      let replaced = ''
+      try {
+        replaced = input.replace(re, this.regexReplace || '')
+      } catch (error) {
+        return { error: `替换失败：${error.message}`, matches, replaced: '' }
+      }
+      return { error: '', matches, replaced }
+    },
+    colorRgb() {
+      return hexToRgb(this.colorHex)
+    },
+    colorHsl() {
+      const rgb = this.colorRgb
+      return rgb ? rgbToHsl(rgb) : null
+    },
+    colorHexValid() {
+      return Boolean(this.colorRgb)
+    },
+    colorRgbText() {
+      const rgb = this.colorRgb
+      return rgb ? `rgb(${rgb.r}, ${rgb.g}, ${rgb.b})` : '—'
+    },
+    colorHslText() {
+      const hsl = this.colorHsl
+      return hsl ? `hsl(${hsl.h}, ${hsl.s}%, ${hsl.l}%)` : '—'
+    },
+    activeNote() {
+      return this.notes.find((note) => note.id === this.activeNoteId) || null
+    },
+    renamePreview() {
+      let seq = Math.max(0, Number(this.renameStart) || 0)
+      const rows = this.renameFiles.map((file) => {
+        const dot = file.name.lastIndexOf('.')
+        const base = dot > 0 ? file.name.slice(0, dot) : file.name
+        const ext = dot > 0 ? file.name.slice(dot) : ''
+        let nextBase = base
+        if (this.renameMode === 'replace') {
+          nextBase = this.renameFind ? base.split(this.renameFind).join(this.renameReplace ?? '') : base
+        } else if (this.renameMode === 'affix') {
+          nextBase = `${this.renamePrefix || ''}${base}${this.renameSuffix || ''}`
+        } else if (this.renameMode === 'sequence') {
+          nextBase = `${this.renamePrefix || ''}${String(seq).padStart(Math.max(1, Number(this.renamePad) || 1), '0')}${this.renameSuffix || ''}`
+          seq += 1
+        }
+        const next = `${nextBase}${ext}`
+        const invalid = !next.trim() || /[<>:"/\\|?*]/.test(next) || next === '.' || next === '..'
+        return {
+          from: file.name,
+          to: next,
+          changed: next !== file.name,
+          invalid,
+          duplicate: false,
+          conflict: false
+        }
+      })
+      const existingNames = new Set(this.renameFiles.map((file) => file.name.toLowerCase()))
+      const changingSources = new Set(
+        rows.filter((row) => row.changed && !row.invalid).map((row) => row.from.toLowerCase())
+      )
+      const outputCounts = new Map()
+      rows.forEach((row) => {
+        if (!row.changed || row.invalid) return
+        const key = row.to.toLowerCase()
+        outputCounts.set(key, (outputCounts.get(key) || 0) + 1)
+        if (existingNames.has(key) && !changingSources.has(key)) row.conflict = true
+      })
+      rows.forEach((row) => {
+        if (!row.changed || row.invalid) return
+        if ((outputCounts.get(row.to.toLowerCase()) || 0) > 1) row.duplicate = true
+      })
+      return rows
+    },
+    renameApplyCount() {
+      return this.renamePreview.filter((row) => row.changed && !row.invalid && !row.duplicate && !row.conflict).length
     }
   },
   watch: {
@@ -194,9 +476,38 @@ export default {
         this.unitFrom = units[0].value
         this.unitTo = units[1].value
       }
+    },
+    '$route.query.tool'(value) {
+      this.applyRouteTool(value)
+    }
+  },
+  mounted() {
+    this.api = window.electronAPI
+    try {
+      const saved = JSON.parse(localStorage.getItem('toas-color-recent') || '[]')
+      if (Array.isArray(saved)) this.colorRecent = saved.filter((item) => typeof item === 'string').slice(0, 12)
+    } catch {
+      this.colorRecent = []
+    }
+    this.clipboardTimer = setInterval(() => {
+      if (this.activeTool?.id === 'clipboard') this.loadClipboardHistory()
+    }, 2000)
+    this.applyRouteTool(this.$route?.query?.tool)
+  },
+  beforeUnmount() {
+    clearInterval(this.clipboardTimer)
+    if (this.noteSaveTimer) {
+      clearTimeout(this.noteSaveTimer)
+      this.saveNotesNow()
     }
   },
   methods: {
+    applyRouteTool(value) {
+      const id = Array.isArray(value) ? value[0] : value
+      if (!id) return
+      const tool = this.tools.find((item) => item.id === id)
+      if (tool) this.openTool(tool)
+    },
     formatNumber(value) {
       if (!Number.isFinite(value)) return '—'
       const rounded = Number(value.toPrecision(10))
@@ -211,9 +522,13 @@ export default {
     openTool(tool) {
       this.activeTool = tool
       this.copied = ''
+      if (tool.id === 'clipboard') this.loadClipboardHistory()
+      if (tool.id === 'notes') this.loadNotes()
     },
     closeTool() {
+      if (this.activeTool?.id === 'notes') this.saveNotesNow()
       this.activeTool = null
+      if (this.$route?.query?.tool) this.$router.replace({ path: '/tools' }).catch(() => {})
     },
     async copyText(text, field) {
       if (!text) return
@@ -345,6 +660,277 @@ export default {
         this.base64Output = this.imageBase64
       }
       reader.readAsDataURL(file)
+    },
+    // ---------- 哈希计算 ----------
+    async calcTextHash() {
+      if (!this.api) return
+      this.hashError = ''
+      this.hashFileInfo = null
+      this.hashResult = await this.api.hashText(this.hashInput)
+    },
+    async pickHashFile() {
+      if (!this.api) return
+      this.hashError = ''
+      const result = await this.api.hashFile()
+      if (result?.canceled) return
+      if (!result?.ok) {
+        this.hashError = result?.error || '读取文件失败'
+        return
+      }
+      this.hashFileInfo = { name: result.name, path: result.path }
+      this.hashResult = { md5: result.md5, sha1: result.sha1, sha256: result.sha256, sha512: '' }
+    },
+    // ---------- 剪贴板历史 ----------
+    async loadClipboardHistory() {
+      if (!this.api?.getClipboardHistory) return
+      const list = await this.api.getClipboardHistory()
+      this.clipboardItems = Array.isArray(list) ? list : []
+    },
+    async copyClipboardItem(item) {
+      await this.api?.copyClipboardItem?.(item.text)
+      this.clipboardMessage = '已复制到剪贴板'
+      setTimeout(() => {
+        if (this.clipboardMessage === '已复制到剪贴板') this.clipboardMessage = ''
+      }, 1500)
+    },
+    async deleteClipboardItem(item) {
+      const list = await this.api?.deleteClipboardItem?.(item.id)
+      if (Array.isArray(list)) this.clipboardItems = list
+    },
+    async clearClipboardHistory() {
+      const confirmed = await showDialog({
+        title: '清空剪贴板历史',
+        message: '确定清空全部剪贴板历史记录吗？',
+        confirmText: '清空'
+      })
+      if (!confirmed) return
+      const list = await this.api?.clearClipboardHistory?.()
+      this.clipboardItems = Array.isArray(list) ? list : []
+    },
+    formatTime(stamp) {
+      const date = new Date(Number(stamp) || Date.now())
+      const p = (value) => String(value).padStart(2, '0')
+      return `${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}`
+    },
+    // ---------- 便签 ----------
+    async loadNotes() {
+      if (!this.api?.getNotes) return
+      const list = await this.api.getNotes()
+      this.notes = Array.isArray(list) ? list : []
+      if (!this.notes.some((note) => note.id === this.activeNoteId)) {
+        this.activeNoteId = this.notes[0]?.id || ''
+      }
+      this.noteLoaded = true
+    },
+    addNote() {
+      const note = {
+        id: `note-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+        title: '新便签',
+        content: '',
+        updatedAt: Date.now()
+      }
+      this.notes.unshift(note)
+      this.activeNoteId = note.id
+      this.scheduleNotesSave()
+    },
+    selectNote(note) {
+      this.activeNoteId = note.id
+    },
+    async removeNote(note) {
+      const confirmed = await showDialog({
+        title: '删除便签',
+        message: `确定删除「${note.title || '未命名便签'}」吗？`,
+        confirmText: '删除'
+      })
+      if (!confirmed) return
+      this.notes = this.notes.filter((item) => item.id !== note.id)
+      if (this.activeNoteId === note.id) this.activeNoteId = this.notes[0]?.id || ''
+      this.scheduleNotesSave()
+    },
+    scheduleNotesSave() {
+      const note = this.activeNote
+      if (note) note.updatedAt = Date.now()
+      this.noteMessage = '正在保存…'
+      if (this.noteSaveTimer) clearTimeout(this.noteSaveTimer)
+      this.noteSaveTimer = setTimeout(() => {
+        this.noteSaveTimer = null
+        this.saveNotesNow()
+      }, 500)
+    },
+    async saveNotesNow() {
+      if (!this.api?.saveNotes || !this.noteLoaded) return
+      if (this.noteSaveTimer) {
+        clearTimeout(this.noteSaveTimer)
+        this.noteSaveTimer = null
+      }
+      const payload = JSON.parse(JSON.stringify(this.notes))
+      const result = await this.api.saveNotes(payload)
+      if (result?.ok) {
+        this.notes = result.notes || this.notes
+        this.noteMessage = '已自动保存'
+      } else {
+        this.noteMessage = '保存失败'
+      }
+    },
+    // ---------- 取色器 ----------
+    setColorHex(value) {
+      this.colorHex = value
+      this.rememberColor(value)
+    },
+    onColorPick(event) {
+      const value = String(event.target.value || '').toUpperCase()
+      this.colorHex = value
+      this.rememberColor(value)
+    },
+    applyHexInput() {
+      const raw = String(this.colorHex || '').trim()
+      const rgb = hexToRgb(raw)
+      if (!rgb) return
+      const normalized = `#${raw.replace('#', '')}`.toLowerCase()
+      this.colorHex = normalized.length === 4
+        ? `#${normalized.slice(1).split('').map((c) => c + c).join('')}`
+        : normalized
+      this.rememberColor(this.colorHex)
+    },
+    rememberColor(value) {
+      const hex = String(value || '').toLowerCase()
+      if (!hexToRgb(hex)) return
+      this.colorRecent = [hex, ...this.colorRecent.filter((item) => item !== hex)].slice(0, 12)
+      try {
+        localStorage.setItem('toas-color-recent', JSON.stringify(this.colorRecent))
+      } catch {
+        // 忽略本地存储失败
+      }
+    },
+    // ---------- 批量重命名 ----------
+    async pickRenameDir() {
+      const result = await this.api?.pickToolDirectory?.()
+      if (!result?.ok) return
+      this.renameDir = result.path
+      await this.refreshRenameFiles()
+    },
+    async refreshRenameFiles() {
+      if (!this.renameDir) return
+      const result = await this.api?.listDirectoryFiles?.(this.renameDir)
+      this.renameFiles = result?.ok ? result.files : []
+      if (!result?.ok) this.renameMessage = result?.error || '读取目录失败'
+      else this.renameMessage = ''
+    },
+    async applyRename() {
+      if (this.renameBusy || !this.renameDir) return
+      const renames = this.renamePreview
+        .filter((row) => row.changed && !row.invalid && !row.duplicate && !row.conflict)
+        .map((row) => ({ from: row.from, to: row.to }))
+      if (!renames.length) {
+        this.renameMessage = '没有可应用的重命名'
+        return
+      }
+      const confirmed = await showDialog({
+        title: '批量重命名',
+        message: `确定重命名 ${renames.length} 个文件吗？`,
+        confirmText: '重命名'
+      })
+      if (!confirmed) return
+      this.renameBusy = true
+      const result = await this.api?.batchRenameFiles?.({ dir: this.renameDir, renames })
+      this.renameBusy = false
+      await this.refreshRenameFiles()
+      if (result?.ok) {
+        this.renameMessage = `已重命名 ${result.renamed} 个文件`
+      } else {
+        this.renameMessage = `已重命名 ${result?.renamed || 0} 个，失败 ${result?.failed?.length || 0} 个：${result?.failed?.[0]?.error || result?.error || ''}`
+      }
+    },
+    // ---------- 重复文件查找 ----------
+    async pickDupDir() {
+      const result = await this.api?.pickToolDirectory?.()
+      if (!result?.ok) return
+      this.dupDir = result.path
+      this.dupGroups = []
+      this.dupMessage = ''
+    },
+    async scanDuplicates() {
+      if (this.dupScanning || !this.dupDir) return
+      this.dupScanning = true
+      this.dupMessage = '正在按文件大小与哈希扫描…'
+      const result = await this.api?.findDuplicateFiles?.(this.dupDir)
+      this.dupScanning = false
+      if (!result?.ok) {
+        this.dupMessage = result?.error || '扫描失败'
+        return
+      }
+      this.dupGroups = result.groups || []
+      this.dupMessage = this.dupGroups.length
+        ? `发现 ${this.dupGroups.length} 组重复文件`
+        : '未发现重复文件'
+    },
+    async deleteDuplicateGroup(group) {
+      const targets = group.files.slice(1).map((item) => item.path)
+      if (!targets.length) return
+      const confirmed = await showDialog({
+        title: '删除重复文件',
+        message: `将保留第一个文件，删除其余 ${targets.length} 个重复文件，是否继续？`,
+        confirmText: '删除'
+      })
+      if (!confirmed) return
+      this.dupBusy = true
+      await this.api?.deleteFiles?.({ dir: this.dupDir, files: targets })
+      this.dupBusy = false
+      await this.scanDuplicates()
+    },
+    async deleteDuplicateFile(group, file) {
+      const confirmed = await showDialog({
+        title: '删除文件',
+        message: `确定删除「${file.name}」吗？`,
+        confirmText: '删除'
+      })
+      if (!confirmed) return
+      this.dupBusy = true
+      await this.api?.deleteFiles?.({ dir: this.dupDir, files: [file.path] })
+      this.dupBusy = false
+      await this.scanDuplicates()
+    },
+    formatFileSize(bytes) {
+      const value = Number(bytes) || 0
+      if (value < 1024) return `${value} B`
+      if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+      if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(2)} MB`
+      return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`
+    },
+    // ---------- 空目录清理 ----------
+    async pickEmptyDir() {
+      const result = await this.api?.pickToolDirectory?.()
+      if (!result?.ok) return
+      this.emptyDir = result.path
+      this.emptyDirs = []
+      this.emptyMessage = ''
+    },
+    async scanEmptyDirs() {
+      if (this.emptyScanning || !this.emptyDir) return
+      this.emptyScanning = true
+      this.emptyMessage = '正在扫描…'
+      const result = await this.api?.findEmptyDirs?.(this.emptyDir)
+      this.emptyScanning = false
+      if (!result?.ok) {
+        this.emptyMessage = result?.error || '扫描失败'
+        return
+      }
+      this.emptyDirs = result.dirs || []
+      this.emptyMessage = this.emptyDirs.length ? `发现 ${this.emptyDirs.length} 个空目录` : '未发现空目录'
+    },
+    async cleanEmptyDirs() {
+      if (this.emptyBusy || !this.emptyDirs.length) return
+      const confirmed = await showDialog({
+        title: '清理空目录',
+        message: `确定删除 ${this.emptyDirs.length} 个空目录吗？`,
+        confirmText: '清理'
+      })
+      if (!confirmed) return
+      this.emptyBusy = true
+      const result = await this.api?.deleteEmptyDirs?.({ dir: this.emptyDir, dirs: [...this.emptyDirs] })
+      this.emptyBusy = false
+      await this.scanEmptyDirs()
+      this.emptyMessage = `已清理 ${result?.deleted || 0} 个空目录${result?.failed?.length ? `，失败 ${result.failed.length} 个` : ''}`
     }
   }
 }
@@ -451,12 +1037,22 @@ export default {
                   <button class="btn primary" type="button" @click="timestampToTime">时间戳 → 时间</button>
                   <button class="btn" type="button" @click="nowTimestamp">当前时间戳</button>
                 </div>
-                <div v-if="timeResult" class="tool-output">{{ timeResult }}</div>
+                <div v-if="timeResult" class="tool-output output-row">
+                  <span>{{ timeResult }}</span>
+                  <button class="btn sm" type="button" @click="copyText(timeResult, 'time')">
+                    {{ copied === 'time' ? '已复制' : '复制' }}
+                  </button>
+                </div>
                 <div class="tool-row">
                   <input v-model="dateInput" class="input mono" placeholder="时间，例如：2026-01-01 12:00:00" />
                   <button class="btn primary" type="button" @click="timeToTimestamp">时间 → 时间戳</button>
                 </div>
-                <div v-if="dateResult" class="tool-output">{{ dateResult }}</div>
+                <div v-if="dateResult" class="tool-output output-row">
+                  <span>{{ dateResult }}</span>
+                  <button class="btn sm" type="button" @click="copyText(dateResult, 'date')">
+                    {{ copied === 'date' ? '已复制' : '复制' }}
+                  </button>
+                </div>
               </template>
 
               <template v-else>
@@ -521,7 +1117,365 @@ export default {
                   <option v-for="unit in unitOptions" :key="unit.value" :value="unit.value">{{ unit.label }}</option>
                 </select>
               </div>
-              <div class="tool-output big">{{ unitResult }}</div>
+              <div class="tool-output big output-row">
+                <span>{{ unitResult }}</span>
+                <button
+                  v-if="unitResult !== '—'"
+                  class="btn sm"
+                  type="button"
+                  @click="copyText(unitResult, 'unit')"
+                >
+                  {{ copied === 'unit' ? '已复制' : '复制' }}
+                </button>
+              </div>
+            </template>
+
+            <!-- 文本 / JSON 对比 -->
+            <template v-else-if="activeTool.id === 'diff'">
+              <div class="row wrap tabs">
+                <button class="btn sm" :class="{ primary: diffTab === 'text' }" type="button" @click="diffTab = 'text'">文本逐行对比</button>
+                <button class="btn sm" :class="{ primary: diffTab === 'json' }" type="button" @click="diffTab = 'json'">JSON 结构对比</button>
+              </div>
+              <div class="diff-inputs">
+                <textarea
+                  v-model="diffLeft"
+                  class="textarea code-area"
+                  rows="7"
+                  :placeholder="diffTab === 'json' ? '左侧 JSON' : '原始文本'"
+                ></textarea>
+                <textarea
+                  v-model="diffRight"
+                  class="textarea code-area"
+                  rows="7"
+                  :placeholder="diffTab === 'json' ? '右侧 JSON' : '对比文本'"
+                ></textarea>
+              </div>
+              <div v-if="diffJsonError" class="notice error">{{ diffJsonError }}</div>
+              <template v-else>
+                <div class="row wrap diff-summary">
+                  <span class="badge success">仅右侧 {{ diffStats.added }}</span>
+                  <span class="badge danger">仅左侧 {{ diffStats.removed }}</span>
+                  <span v-if="diffStats.changed" class="badge primary">不同 {{ diffStats.changed }}</span>
+                  <span class="muted small">{{ diffRows.length }} 条结果</span>
+                </div>
+                <div v-if="diffRows.length" class="diff-view scroll-area">
+                  <template v-if="diffTab === 'text'">
+                    <div v-for="(row, index) in diffRows" :key="index" class="diff-row" :class="row.type">
+                      <span class="diff-line-no">{{ row.leftNo || '' }}</span>
+                      <span class="diff-line-no">{{ row.rightNo || '' }}</span>
+                      <span class="diff-mark">{{ row.type === 'add' ? '+' : row.type === 'del' ? '-' : ' ' }}</span>
+                      <span class="diff-text mono">{{ row.type === 'add' ? row.right : row.left }}</span>
+                    </div>
+                  </template>
+                  <template v-else>
+                    <div v-for="(row, index) in diffRows" :key="index" class="diff-row json" :class="row.type">
+                      <span class="badge" :class="row.type === 'add' ? 'success' : row.type === 'del' ? 'danger' : 'primary'">
+                        {{ row.type === 'add' ? '仅右侧' : row.type === 'del' ? '仅左侧' : '不同' }}
+                      </span>
+                      <span class="diff-path mono">{{ row.path }}</span>
+                      <span class="diff-json mono">左：{{ row.left === undefined ? '（不存在）' : JSON.stringify(row.left) }}</span>
+                      <span class="diff-json mono">右：{{ row.right === undefined ? '（不存在）' : JSON.stringify(row.right) }}</span>
+                    </div>
+                  </template>
+                </div>
+                <div v-else-if="diffLeft || diffRight" class="tool-output output-row">
+                  <span>两侧内容一致，没有差异</span>
+                </div>
+              </template>
+            </template>
+
+            <!-- 正则测试 -->
+            <template v-else-if="activeTool.id === 'regex'">
+              <div class="tool-row">
+                <input v-model="regexPattern" class="input mono" placeholder="正则表达式，例如：(\\w+)@(\\w+)" />
+              </div>
+              <div class="row wrap flag-row">
+                <label class="flag-check"><input v-model="regexFlagList" type="checkbox" value="g" /> 全局 g</label>
+                <label class="flag-check"><input v-model="regexFlagList" type="checkbox" value="i" /> 忽略大小写 i</label>
+                <label class="flag-check"><input v-model="regexFlagList" type="checkbox" value="m" /> 多行 m</label>
+                <label class="flag-check"><input v-model="regexFlagList" type="checkbox" value="s" /> 点匹配换行 s</label>
+              </div>
+              <textarea v-model="regexInput" class="textarea code-area" rows="6" placeholder="粘贴待匹配的文本"></textarea>
+              <div class="tool-row">
+                <input v-model="regexReplace" class="input mono" placeholder="替换为（支持 $1、$&amp; 等）" />
+              </div>
+              <div v-if="regexResult.error" class="notice error">{{ regexResult.error }}</div>
+              <template v-else-if="regexPattern">
+                <div class="muted small">匹配到 {{ regexResult.matches.length }} 处</div>
+                <div v-if="regexResult.matches.length" class="match-list scroll-area">
+                  <div v-for="(match, index) in regexResult.matches" :key="index" class="match-item">
+                    <span class="badge primary">#{{ index + 1 }}</span>
+                    <span class="mono">{{ match.text || '（空匹配）' }}</span>
+                    <span class="muted tiny">位置 {{ match.index }}</span>
+                    <span v-if="match.groups.some((group) => group !== undefined)" class="muted tiny">
+                      分组：{{ match.groups.join(' | ') }}
+                    </span>
+                  </div>
+                </div>
+                <div class="tool-output output-row">
+                  <span class="mono break">{{ regexResult.replaced }}</span>
+                  <button
+                    class="btn sm"
+                    type="button"
+                    :disabled="!regexResult.replaced"
+                    @click="copyText(regexResult.replaced, 'regex')"
+                  >
+                    {{ copied === 'regex' ? '已复制' : '复制替换结果' }}
+                  </button>
+                </div>
+              </template>
+            </template>
+
+            <!-- 哈希计算 -->
+            <template v-else-if="activeTool.id === 'hash'">
+              <textarea v-model="hashInput" class="textarea code-area" rows="5" placeholder="输入文本计算哈希"></textarea>
+              <div class="row wrap tool-actions">
+                <button class="btn primary" type="button" @click="calcTextHash">计算文本哈希</button>
+                <button class="btn" type="button" @click="pickHashFile">选择文件计算哈希</button>
+              </div>
+              <div v-if="hashError" class="notice error">{{ hashError }}</div>
+              <div v-if="hashFileInfo" class="notice">文件：{{ hashFileInfo.name }}</div>
+              <div v-if="hashResult" class="result-grid">
+                <div
+                  v-for="item in [{ key: 'md5', label: 'MD5' }, { key: 'sha1', label: 'SHA1' }, { key: 'sha256', label: 'SHA256' }, { key: 'sha512', label: 'SHA512' }]"
+                  :key="item.key"
+                  class="result-item wide"
+                >
+                  <div class="result-label">
+                    <span>{{ item.label }}</span>
+                    <button
+                      class="btn sm"
+                      type="button"
+                      :disabled="!hashResult[item.key]"
+                      @click="copyText(hashResult[item.key], item.key)"
+                    >
+                      {{ copied === item.key ? '已复制' : '复制' }}
+                    </button>
+                  </div>
+                  <div class="result-value mono break">{{ hashResult[item.key] || '（文件模式不计算 SHA512）' }}</div>
+                </div>
+              </div>
+            </template>
+
+            <!-- 剪贴板历史 -->
+            <template v-else-if="activeTool.id === 'clipboard'">
+              <div class="row wrap tool-actions">
+                <button class="btn" type="button" @click="loadClipboardHistory">刷新</button>
+                <button class="btn danger" type="button" :disabled="!clipboardItems.length" @click="clearClipboardHistory">清空历史</button>
+                <span class="muted small">自动记录最近 30 条复制的文本</span>
+                <span v-if="clipboardMessage" class="badge success">{{ clipboardMessage }}</span>
+              </div>
+              <div v-if="!clipboardItems.length" class="empty">暂无剪贴板记录，复制任意文本后会自动出现在这里</div>
+              <div v-else class="clip-list scroll-area">
+                <div v-for="item in clipboardItems" :key="item.id" class="clip-item">
+                  <div class="clip-text mono">{{ item.text }}</div>
+                  <div class="clip-meta">
+                    <span class="muted tiny">{{ formatTime(item.at) }}</span>
+                    <button class="btn sm primary" type="button" @click="copyClipboardItem(item)">复制</button>
+                    <button class="btn sm" type="button" @click="deleteClipboardItem(item)">删除</button>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <!-- 便签 -->
+            <template v-else-if="activeTool.id === 'notes'">
+              <div class="notes-layout">
+                <aside class="notes-side">
+                  <button class="btn sm primary" type="button" @click="addNote">新建便签</button>
+                  <div class="notes-list scroll-area">
+                    <div
+                      v-for="note in notes"
+                      :key="note.id"
+                      class="note-item"
+                      :class="{ active: note.id === activeNoteId }"
+                      @click="selectNote(note)"
+                    >
+                      <div class="note-item-title truncate">{{ note.title || '未命名便签' }}</div>
+                      <div class="note-item-meta">
+                        <span class="muted tiny">{{ formatTime(note.updatedAt) }}</span>
+                        <button class="btn sm danger" type="button" @click.stop="removeNote(note)">删</button>
+                      </div>
+                    </div>
+                    <div v-if="!notes.length" class="muted small notes-empty">还没有便签</div>
+                  </div>
+                </aside>
+                <section v-if="activeNote" class="notes-main">
+                  <input v-model="activeNote.title" class="input note-title" placeholder="便签标题" @input="scheduleNotesSave" />
+                  <textarea
+                    v-model="activeNote.content"
+                    class="textarea note-content"
+                    placeholder="记录内容，修改后自动保存到 notes.ryiod"
+                    @input="scheduleNotesSave"
+                  ></textarea>
+                  <div class="row"><span class="muted tiny">{{ noteMessage || '自动保存' }}</span></div>
+                </section>
+                <div v-else class="empty notes-empty">点击「新建便签」开始记录</div>
+              </div>
+            </template>
+
+            <!-- 取色器 -->
+            <template v-else-if="activeTool.id === 'color'">
+              <div class="color-layout">
+                <div class="color-preview" :style="{ background: colorHexValid ? colorHex : '#e5e7eb' }"></div>
+                <div class="color-controls">
+                  <div class="tool-row">
+                    <input
+                      type="color"
+                      class="color-input"
+                      :value="colorHexValid ? colorHex : '#000000'"
+                      @input="onColorPick"
+                    />
+                    <input v-model="colorHex" class="input mono" placeholder="#2f6fed" @change="applyHexInput" />
+                  </div>
+                  <div class="result-grid">
+                    <div class="result-item">
+                      <div class="result-label">
+                        <span>HEX</span>
+                        <button class="btn sm" type="button" :disabled="!colorHexValid" @click="copyText(colorHex, 'colorHex')">
+                          {{ copied === 'colorHex' ? '已复制' : '复制' }}
+                        </button>
+                      </div>
+                      <div class="result-value mono">{{ colorHexValid ? colorHex : '无效颜色' }}</div>
+                    </div>
+                    <div class="result-item">
+                      <div class="result-label">
+                        <span>RGB</span>
+                        <button class="btn sm" type="button" :disabled="!colorHexValid" @click="copyText(colorRgbText, 'colorRgb')">
+                          {{ copied === 'colorRgb' ? '已复制' : '复制' }}
+                        </button>
+                      </div>
+                      <div class="result-value mono">{{ colorRgbText }}</div>
+                    </div>
+                    <div class="result-item">
+                      <div class="result-label">
+                        <span>HSL</span>
+                        <button class="btn sm" type="button" :disabled="!colorHexValid" @click="copyText(colorHslText, 'colorHsl')">
+                          {{ copied === 'colorHsl' ? '已复制' : '复制' }}
+                        </button>
+                      </div>
+                      <div class="result-value mono">{{ colorHslText }}</div>
+                    </div>
+                  </div>
+                  <div v-if="colorRecent.length" class="recent-row">
+                    <span class="muted small">最近使用</span>
+                    <button
+                      v-for="color in colorRecent"
+                      :key="color"
+                      class="color-chip"
+                      type="button"
+                      :style="{ background: color }"
+                      :title="color"
+                      @click="setColorHex(color)"
+                    ></button>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <!-- 批量重命名 -->
+            <template v-else-if="activeTool.id === 'rename'">
+              <div class="tool-row">
+                <input class="input mono" :value="renameDir" readonly placeholder="选择要处理的目录" />
+                <button class="btn primary" type="button" @click="pickRenameDir">选择目录</button>
+                <button class="btn" type="button" :disabled="!renameDir" @click="refreshRenameFiles">刷新</button>
+              </div>
+              <div class="tool-row wrap">
+                <select v-model="renameMode" class="select rename-mode">
+                  <option value="replace">查找替换</option>
+                  <option value="affix">添加前后缀</option>
+                  <option value="sequence">按序号重命名</option>
+                </select>
+                <template v-if="renameMode === 'replace'">
+                  <input v-model="renameFind" class="input mono" placeholder="查找内容（不含扩展名）" />
+                  <span class="muted">→</span>
+                  <input v-model="renameReplace" class="input mono" placeholder="替换为" />
+                </template>
+                <template v-else-if="renameMode === 'affix'">
+                  <input v-model="renamePrefix" class="input mono" placeholder="前缀" />
+                  <input v-model="renameSuffix" class="input mono" placeholder="后缀" />
+                </template>
+                <template v-else>
+                  <input v-model.number="renameStart" class="input mono num-input" type="number" min="0" placeholder="起始" />
+                  <input v-model.number="renamePad" class="input mono num-input" type="number" min="1" max="8" placeholder="位数" />
+                  <input v-model="renamePrefix" class="input mono" placeholder="前缀" />
+                  <input v-model="renameSuffix" class="input mono" placeholder="后缀" />
+                </template>
+              </div>
+              <div class="row wrap tool-actions">
+                <button class="btn primary" type="button" :disabled="renameBusy || !renameApplyCount" @click="applyRename">
+                  {{ renameBusy ? '处理中…' : `应用重命名（${renameApplyCount}）` }}
+                </button>
+                <span v-if="renameMessage" class="muted small">{{ renameMessage }}</span>
+              </div>
+              <div v-if="!renameFiles.length" class="empty">{{ renameDir ? '目录中没有文件' : '请选择目录' }}</div>
+              <div v-else class="rename-list scroll-area">
+                <div
+                  v-for="row in renamePreview"
+                  :key="row.from"
+                  class="rename-row"
+                  :class="{ changed: row.changed, invalid: row.invalid || row.duplicate }"
+                >
+                  <span class="mono truncate">{{ row.from }}</span>
+                  <span class="muted">→</span>
+                  <span class="mono truncate" :class="{ 'new-name': row.changed }">{{ row.changed ? row.to : '（不变）' }}</span>
+                  <span v-if="row.invalid" class="badge danger">非法名称</span>
+                  <span v-else-if="row.duplicate" class="badge danger">名称重复</span>
+                  <span v-else-if="row.conflict" class="badge danger">目标已存在</span>
+                </div>
+              </div>
+            </template>
+
+            <!-- 重复文件查找 -->
+            <template v-else-if="activeTool.id === 'duplicates'">
+              <div class="tool-row">
+                <input class="input mono" :value="dupDir" readonly placeholder="选择要扫描的目录" />
+                <button class="btn primary" type="button" @click="pickDupDir">选择目录</button>
+                <button class="btn" type="button" :disabled="dupScanning || !dupDir" @click="scanDuplicates">
+                  {{ dupScanning ? '扫描中…' : '开始扫描' }}
+                </button>
+              </div>
+              <div v-if="dupMessage" class="muted small">{{ dupMessage }}</div>
+              <div v-if="dupGroups.length" class="dup-list scroll-area">
+                <div v-for="(group, groupIndex) in dupGroups" :key="groupIndex" class="dup-group">
+                  <div class="dup-head">
+                    <span class="badge primary">{{ group.files.length }} 个文件</span>
+                    <span class="muted small">
+                      每个 {{ formatFileSize(group.size) }}，可释放 {{ formatFileSize(group.size * (group.files.length - 1)) }}
+                    </span>
+                    <button class="btn sm danger" type="button" :disabled="dupBusy" @click="deleteDuplicateGroup(group)">
+                      保留首项并删除其余
+                    </button>
+                  </div>
+                  <div v-for="(file, fileIndex) in group.files" :key="file.path" class="dup-file">
+                    <span class="mono truncate flex-1" :title="file.path">{{ file.path }}</span>
+                    <span v-if="fileIndex === 0" class="badge success">保留</span>
+                    <button v-else class="btn sm danger" type="button" :disabled="dupBusy" @click="deleteDuplicateFile(group, file)">
+                      删除
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </template>
+
+            <!-- 空目录清理 -->
+            <template v-else-if="activeTool.id === 'emptydirs'">
+              <div class="tool-row">
+                <input class="input mono" :value="emptyDir" readonly placeholder="选择要清理的目录" />
+                <button class="btn primary" type="button" @click="pickEmptyDir">选择目录</button>
+                <button class="btn" type="button" :disabled="emptyScanning || !emptyDir" @click="scanEmptyDirs">
+                  {{ emptyScanning ? '扫描中…' : '扫描空目录' }}
+                </button>
+              </div>
+              <div class="row wrap tool-actions">
+                <button class="btn danger" type="button" :disabled="emptyBusy || !emptyDirs.length" @click="cleanEmptyDirs">
+                  {{ emptyBusy ? '清理中…' : `清理全部空目录（${emptyDirs.length}）` }}
+                </button>
+                <span v-if="emptyMessage" class="muted small">{{ emptyMessage }}</span>
+              </div>
+              <div v-if="emptyDirs.length" class="empty-list scroll-area">
+                <div v-for="dir in emptyDirs" :key="dir" class="empty-dir-item mono truncate" :title="dir">{{ dir }}</div>
+              </div>
             </template>
 
       </div>
@@ -718,6 +1672,27 @@ export default {
   font-family: "Cascadia Mono", Consolas, monospace;
 }
 
+.tool-output.output-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.tool-output.output-row > span {
+  min-width: 0;
+  flex: 1;
+  word-break: break-all;
+  user-select: text;
+}
+
+.tool-output.output-row .btn {
+  flex: none;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+}
+
 .tool-output.preserve {
   white-space: pre-wrap;
 }
@@ -763,6 +1738,397 @@ export default {
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
   align-self: flex-start;
+}
+
+.wide {
+  grid-column: span 2;
+}
+
+.break {
+  word-break: break-all;
+}
+
+/* 对比 */
+.diff-inputs {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.diff-summary {
+  gap: 8px;
+  align-items: center;
+}
+
+.diff-view {
+  max-height: 360px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-soft);
+  padding: 6px 0;
+}
+
+.diff-row {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  padding: 2px 10px;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.diff-row.add {
+  background: rgba(34, 181, 115, 0.12);
+  color: #176f47;
+}
+
+.diff-row.del {
+  background: rgba(209, 73, 91, 0.1);
+  color: #a12b3a;
+}
+
+.diff-line-no {
+  flex: none;
+  width: 34px;
+  text-align: right;
+  font-size: 11px;
+  color: var(--text-3);
+  font-family: "Cascadia Mono", Consolas, monospace;
+}
+
+.diff-mark {
+  flex: none;
+  width: 12px;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-weight: 700;
+}
+
+.diff-text {
+  min-width: 0;
+  flex: 1;
+}
+
+.diff-row.json {
+  flex-wrap: wrap;
+  align-items: center;
+}
+
+.diff-path {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.diff-json {
+  font-size: 11.5px;
+  color: var(--text-2);
+  max-width: 46%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 正则 */
+.flag-row {
+  gap: 14px;
+}
+
+.flag-check {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.match-list {
+  max-height: 180px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.match-item {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 9px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel-soft);
+  font-size: 12px;
+}
+
+/* 剪贴板 */
+.clip-list {
+  max-height: 420px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.clip-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--panel-soft);
+}
+
+.clip-text {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 120px;
+  overflow: auto;
+  user-select: text;
+}
+
+.clip-meta {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 5px;
+}
+
+/* 便签 */
+.notes-layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 12px;
+  min-height: 380px;
+}
+
+.notes-side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+}
+
+.notes-list {
+  flex: 1;
+  max-height: 420px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.note-item {
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+  transition: border-color var(--transition), background var(--transition);
+}
+
+.note-item:hover {
+  background: var(--panel-soft);
+}
+
+.note-item.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.note-item-title {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.note-item-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 5px;
+}
+
+.notes-empty {
+  padding: 16px;
+  text-align: center;
+}
+
+.notes-main {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.note-title {
+  height: 36px;
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.note-content {
+  flex: 1;
+  min-height: 320px;
+  resize: vertical;
+  line-height: 1.7;
+}
+
+/* 取色器 */
+.color-layout {
+  display: grid;
+  grid-template-columns: 160px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
+}
+
+.color-preview {
+  width: 100%;
+  height: 160px;
+  border-radius: 12px;
+  border: 1px solid var(--border);
+}
+
+.color-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.color-input {
+  width: 52px;
+  height: 36px;
+  padding: 2px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.recent-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.color-chip {
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  cursor: pointer;
+  transition: transform var(--transition);
+}
+
+.color-chip:hover {
+  transform: scale(1.12);
+}
+
+/* 文件工具 */
+.rename-mode {
+  flex: none !important;
+  width: 150px;
+}
+
+.num-input {
+  flex: none !important;
+  width: 90px;
+  min-width: 90px !important;
+}
+
+.rename-list,
+.dup-list,
+.empty-list {
+  max-height: 360px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.rename-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel-soft);
+  font-size: 12px;
+}
+
+.rename-row.invalid {
+  border-color: rgba(209, 73, 91, 0.4);
+}
+
+.new-name {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.dup-group {
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 9px 11px;
+  background: var(--panel-soft);
+}
+
+.dup-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.dup-head .btn {
+  margin-left: auto;
+}
+
+.dup-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+  font-size: 12px;
+  border-top: 1px dashed var(--border);
+}
+
+.dup-file:first-of-type {
+  border-top: none;
+}
+
+.flex-1 {
+  flex: 1;
+  min-width: 0;
+}
+
+.empty-dir-item {
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel-soft);
+  font-size: 12px;
+}
+
+@media (max-width: 760px) {
+  .diff-inputs,
+  .notes-layout,
+  .color-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 1100px) {

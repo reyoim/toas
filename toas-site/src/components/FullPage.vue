@@ -86,6 +86,22 @@ defineExpose({ goTo, next, prev, active })
         <span class="fp-dot-label">{{ labels[i - 1] || i }}</span>
       </button>
     </div>
+
+    <div class="fp-controls" aria-label="翻页控制">
+      <span class="fp-counter mono">
+        <b>{{ String(active + 1).padStart(2, '0') }}</b> / {{ String(count).padStart(2, '0') }}
+      </span>
+      <button class="fp-arrow" type="button" aria-label="上一页" :disabled="active === 0" @click="prev">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 5l-7 7 7 7M19 5l-7 7 7 7" />
+        </svg>
+      </button>
+      <button class="fp-arrow" type="button" aria-label="下一页" :disabled="active === count - 1" @click="next">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M5 5l7 7-7 7M12 5l7 7-7 7" />
+        </svg>
+      </button>
+    </div>
   </div>
 </template>
 
@@ -164,9 +180,73 @@ defineExpose({ goTo, next, prev, active })
   transform: translateY(-50%) translateX(0);
 }
 
+.fp-controls {
+  position: fixed;
+  right: 24px;
+  bottom: 20px;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.82);
+  box-shadow: 0 6px 20px rgba(15, 23, 42, 0.08);
+  backdrop-filter: blur(8px);
+}
+
+.fp-counter {
+  color: var(--text-3);
+  font-size: 11px;
+  letter-spacing: 0.4px;
+  margin-right: 2px;
+}
+
+.fp-counter b {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.fp-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  background: #fff;
+  color: var(--text-2);
+  cursor: pointer;
+  transition: border-color var(--transition), color var(--transition), background var(--transition), opacity var(--transition);
+}
+
+.fp-arrow svg {
+  width: 12px;
+  height: 12px;
+}
+
+.fp-arrow:hover:not(:disabled) {
+  border-color: var(--primary);
+  color: var(--primary);
+  background: var(--primary-soft);
+}
+
+.fp-arrow:disabled {
+  opacity: 0.35;
+  cursor: default;
+}
+
 @media (max-width: 720px) {
   .fp-dots {
     display: none;
+  }
+
+  .fp-controls {
+    right: 12px;
+    bottom: 12px;
   }
 }
 </style>

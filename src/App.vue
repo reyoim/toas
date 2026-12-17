@@ -5,8 +5,10 @@ import EventFormModal from './components/EventFormModal.vue'
 import DayEventsModal from './components/DayEventsModal.vue'
 import SmtpModal from './components/SmtpModal.vue'
 import AboutModal from './components/AboutModal.vue'
+import CommandPaletteModal from './components/CommandPaletteModal.vue'
 import { formatBytes, formatDuration, formatFrequencyMhz, formatTemperature, pad } from './utils/format'
 import { eventOccursOnDate, getEventActions } from './utils/events'
+import { normalizeAction } from './utils/action'
 import { dialogState, resolveDialog, showDialog } from './utils/dialog'
 
 const PANEL_MODES = [
@@ -31,12 +33,16 @@ const PANEL_MODES = [
   { value: 'cpuTemperature', label: 'CPU 温度' },
   { value: 'gpuFrequency', label: 'GPU 频率' },
   { value: 'gpuTemperature', label: 'GPU 温度' },
+  { value: 'netSpeed', label: '实时网速' },
+  { value: 'processes', label: '进程占用' },
+  { value: 'battery', label: '电池状态' },
+  { value: 'history', label: '历史趋势' },
   { value: 'commands', label: '快捷命令' },
   { value: 'empty', label: '空白' }
 ]
 
 // 同尺寸卡片共享可切换的内容模式
-const COMPACT_MODES = ['clock', 'usage', 'memory', 'disk', 'network', 'uptime', 'todayEvents', 'host', 'gpu', 'nextEvent', 'version', 'cpuFrequency', 'cpuTemperature', 'gpuFrequency', 'gpuTemperature', 'commands', 'empty']
+const COMPACT_MODES = ['clock', 'usage', 'memory', 'disk', 'network', 'uptime', 'todayEvents', 'host', 'gpu', 'nextEvent', 'version', 'cpuFrequency', 'cpuTemperature', 'gpuFrequency', 'gpuTemperature', 'netSpeed', 'battery', 'commands', 'empty']
 
 const LAYOUT_SLOTS = [
   { key: 'leftTop', area: 'top', column: 0, flex: '3 1 0', size: 'large' },
@@ -100,10 +106,11 @@ function todayKey(date = new Date()) {
 
 export default {
   name: 'App',
-  components: { TitleBar, HardwareInfoModal, EventFormModal, DayEventsModal, SmtpModal, AboutModal },
+  components: { TitleBar, HardwareInfoModal, EventFormModal, DayEventsModal, SmtpModal, AboutModal, CommandPaletteModal },
   data() {
     return {
       count: 0,
+      paletteOpen: false,
       dialog: dialogState,
       info: null,
       activeMenu: '',
@@ -126,12 +133,29 @@ export default {
         hideCursorFullscreen: true,
         confirmLeaveServer: true,
         autoConnectServer: true,
+        sshKeepAlive: true,
+        commandPanelEnabled: true,
+        commandPanelHotkey: 'CommandOrControl+Shift+Space',
+        closeToTray: false,
+        miniWidgetOpen: false,
+        hotkeyRegistered: false,
+        hotkeyError: '',
         isAdmin: false,
         dataDir: '',
         defaultDataDir: '',
         layoutDir: '',
-        defaultLayoutDir: ''
+        defaultLayoutDir: '',
+        monitorAlerts: {
+          enabled: false,
+          cpuUsage: 90,
+          cpuTemperature: 85,
+          memoryUsage: 90,
+          diskFreeGb: 5,
+          duration: 10
+        }
       },
+      monitorAlert: null,
+      monitorAlertTimer: null,
       settingsMessage: '',
       moveStoreFiles: true,
       layoutFiles: [],
@@ -151,7 +175,12 @@ export default {
         soundFile: '',
         email: false,
         triggerMode: 'time',
-        steps: [{ type: 'none', value: '' }]
+        skipHolidays: false,
+        condition: { type: 'processExit', target: '', threshold: 10 },
+        retryCount: 0,
+        retryDelay: 1,
+        notifyOnFail: true,
+        steps: [{ type: 'none', value: '', content: '', keepRunning: false, unit: 's' }]
       },
       smtpOpen: false,
       aboutOpen: false,
@@ -173,7 +202,8 @@ export default {
             { label: '性能测试', action: 'openCpuTest' },
             { label: '电脑组装', action: 'openBuild' },
             { label: '硬件信息', action: 'openHardware' },
-            { label: '实用工具', action: 'openTools' }
+            { label: '实用工具', action: 'openTools' },
+            { label: '启动与服务', action: 'openStartup' }
           ]
         },
         { name: '设置', action: 'openSettings' }
@@ -186,6 +216,9 @@ export default {
     },
     isIOnly() {
       return this.$route.name === 'ionly'
+    },
+    isMini() {
+      return this.$route.name === 'mini'
     },
     view() {
       return this.isIOnly ? 'iOnly' : this.$route.name
@@ -200,7 +233,7 @@ export default {
       if (name === 'ionly' || name === 'home') return '首页'
       if (name === 'events' || name === 'eventDetail') return '事件'
       if (name === 'server') return '服务器'
-      if (['cpu', 'build', 'hardware', 'tools'].includes(name)) return '工具'
+      if (['cpu', 'build', 'hardware', 'tools', 'startup'].includes(name)) return '工具'
       if (name === 'settings') return '设置'
       return ''
     },
@@ -385,7 +418,12 @@ export default {
         }
       }
       if (name === 'eventDetail') {
-        return { back: this.closeEventDetail, trigger: this.triggerSelectedEvent, edit: this.editSelectedEvent }
+        return {
+          back: this.closeEventDetail,
+          trigger: this.triggerSelectedEvent,
+          edit: this.editSelectedEvent,
+          'clear-logs': () => this.clearEventLogs(this.selectedEvent?.id)
+        }
       }
       if (name === 'settings') {
         return {
@@ -396,6 +434,8 @@ export default {
           'relaunch-admin': this.relaunchAsAdmin,
           'pick-layout-dir': this.pickLayoutDir,
           'reset-layout-dir': this.resetLayoutDir,
+          'backup-config': this.backupConfig,
+          'restore-config': this.restoreConfig,
           'show-about': () => { this.aboutOpen = true }
         }
       }
@@ -478,6 +518,7 @@ export default {
     this.cursorTimer = null
   },
   async mounted() {
+    if (this.isMini) return
     window.addEventListener('click', this.closeMenu)
     window.addEventListener('keydown', this.handleKeydown)
     window.addEventListener('mousemove', this.handleCursorActivity)
@@ -519,6 +560,14 @@ export default {
       this.diaries = nextEvents
       this.diaryLogs = Array.isArray(data.logs) ? data.logs : []
     })
+    this.stopMonitorAlertListener = api.onMonitorAlert?.((payload = {}) => {
+      this.monitorAlert = payload
+      if (this.monitorAlertTimer) clearTimeout(this.monitorAlertTimer)
+      this.monitorAlertTimer = setTimeout(() => {
+        this.monitorAlert = null
+        this.monitorAlertTimer = null
+      }, 6000)
+    })
     this.stopEventSoundListener = api.onEventSound?.((payload = {}) => {
       const times = Math.max(1, Math.min(20, Number(payload.count) || 1))
       if (payload.file) {
@@ -526,6 +575,20 @@ export default {
       } else {
         api.playDiarySound?.(times)
       }
+    })
+
+    this.stopCommandPanelListener = api.onCommandPanelOpen?.(() => this.openPalette())
+    this.stopNavigateListener = api.onNavigate?.((route) => {
+      if (route === '/ionly') {
+        this.runAction('openHome')
+      } else if (route === '/ionly-fullscreen') {
+        this.runAction('openHome').then(() => this.api?.enterFullscreen?.())
+      } else if (route) {
+        this.openPaletteRoute(route)
+      }
+    })
+    this.stopRequestFullscreenListener = api.onRequestFullscreen?.(() => {
+      this.api?.enterFullscreen?.()
     })
 
     this.stopMaximizeListener = api.onMaximizeChange((value) => {
@@ -544,6 +607,11 @@ export default {
     this.stopFullscreenListener?.()
     this.stopEventsListener?.()
     this.stopEventSoundListener?.()
+    this.stopMonitorAlertListener?.()
+    this.stopCommandPanelListener?.()
+    this.stopNavigateListener?.()
+    this.stopRequestFullscreenListener?.()
+    if (this.monitorAlertTimer) clearTimeout(this.monitorAlertTimer)
     if (this.clockTimer) clearInterval(this.clockTimer)
     if (this.statusTimer) clearInterval(this.statusTimer)
     if (this.cursorTimer) clearTimeout(this.cursorTimer)
@@ -592,7 +660,7 @@ export default {
     toggleMenu(name) {
       this.activeMenu = this.activeMenu === name ? '' : name
     },
-    async runAction(action) {
+    async runAction(action, query = null) {
       this.activeMenu = ''
       const routes = {
         openHome: '/ionly',
@@ -602,6 +670,7 @@ export default {
         openHardware: '/hardware',
         openServer: '/server',
         openTools: '/tools',
+        openStartup: '/startup',
         openSettings: '/settings'
       }
       if (routes[action]) {
@@ -632,10 +701,97 @@ export default {
           await this.loadLayouts()
           return
         }
-        this.$router.push(target)
+        this.$router.push(query ? { path: target, query } : target)
         return
       }
       this.api?.[action]?.()
+    },
+    openPalette() {
+      this.activeMenu = ''
+      this.paletteOpen = true
+    },
+    async openPaletteRoute(route) {
+      const map = {
+        '/': 'openHome',
+        '/ionly': 'openHome',
+        '/events': 'openEvents',
+        '/server': 'openServer',
+        '/cpu': 'openCpuTest',
+        '/build': 'openBuild',
+        '/hardware': 'openHardware',
+        '/tools': 'openTools',
+        '/startup': 'openStartup',
+        '/settings': 'openSettings'
+      }
+      if (map[route]) await this.runAction(map[route])
+    },
+    async runPaletteAction(action) {
+      if (action === 'paletteToggleMini') {
+        const result = await this.api?.toggleMini?.()
+        this.appSettings.miniWidgetOpen = Boolean(result?.open ?? this.appSettings.miniWidgetOpen)
+        return
+      }
+      if (action === 'paletteFullscreen') {
+        if (!this.isIOnly) await this.runAction('openHome')
+        this.api?.toggleFullscreen?.()
+        return
+      }
+      if (action === 'paletteNewEvent') {
+        this.openDiaryForm()
+        return
+      }
+      if (action === 'paletteHardware') {
+        this.hardwareModalOpen = true
+        return
+      }
+      if (action === 'paletteSmtp') {
+        this.smtpOpen = true
+      }
+    },
+    async handlePaletteRun(item) {
+      this.paletteOpen = false
+      if (!item) return
+      if (item.type === 'event') {
+        await this.runAction('openEvents')
+        if (item.event) this.openEventDetail(item.event)
+        return
+      }
+      if (item.type === 'tool') {
+        await this.runAction('openTools', item.toolQuery)
+        return
+      }
+      if (String(item.action || '').startsWith('palette')) {
+        await this.runPaletteAction(item.action)
+        return
+      }
+      if (item.action) await this.runAction(item.action)
+    },
+    async backupConfig() {
+      this.settingsMessage = ''
+      const result = await this.api?.backupConfig?.()
+      if (result?.canceled) return
+      this.settingsMessage = result?.ok
+        ? `配置已备份到 ${result.path}（数据文件 ${result.dataCount} 个，布局 ${result.layoutCount} 个）`
+        : result?.error || '备份失败'
+    },
+    async restoreConfig() {
+      this.settingsMessage = ''
+      const confirmed = await showDialog({
+        title: '恢复配置',
+        message: '恢复后将使用备份中的设置、事件、服务器配置与布局覆盖当前数据，是否继续？',
+        confirmText: '恢复'
+      })
+      if (!confirmed) return
+      const result = await this.api?.restoreConfig?.()
+      if (result?.canceled) return
+      if (!result?.ok) {
+        this.settingsMessage = result?.error || '恢复失败'
+        return
+      }
+      await this.loadSettingsData()
+      await this.loadEventsData()
+      await this.loadLayouts()
+      this.settingsMessage = `已恢复配置（数据文件 ${result.dataCount} 个，布局 ${result.layoutCount} 个）`
     },
     // 全屏且开启自动隐藏时，8 秒无鼠标操作隐藏光标
     resetCursorIdle() {
@@ -782,6 +938,19 @@ export default {
       this.isFullscreen = false
     },
     handleKeydown(event) {
+      if ((event.ctrlKey || event.metaKey) && String(event.key || '').toLowerCase() === 'k') {
+        event.preventDefault()
+        if (this.isMini) return
+        this.paletteOpen = !this.paletteOpen
+        return
+      }
+      if (this.paletteOpen) {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          this.paletteOpen = false
+        }
+        return
+      }
       if (event.key === 'F11') {
         if (!this.isIOnly) return
         event.preventDefault()
@@ -817,15 +986,18 @@ export default {
       this.diaries = mainEvents
       this.diaryLogs = mainLogs
     },
-    persistEvents() {
+    persistEvents(logs = null) {
       const payload = clone(this.diaries)
-      if (!this.api?.saveEvents) return
-      Promise.resolve(this.api.saveEvents(payload))
+      if (!this.api?.saveEvents) return Promise.resolve()
+      const logsPayload = Array.isArray(logs) ? clone(logs) : undefined
+      return Promise.resolve(this.api.saveEvents(payload, logsPayload))
         .then((result) => {
           if (!result?.ok) console.warn('[renderer] 保存事件返回失败')
+          return result
         })
         .catch((error) => {
           console.warn(`[renderer] 保存事件异常：${error?.message || error}`)
+          return null
         })
     },
     async loadSettingsData() {
@@ -843,11 +1015,27 @@ export default {
         hideCursorFullscreen: data.hideCursorFullscreen !== false,
         confirmLeaveServer: data.confirmLeaveServer !== false,
         autoConnectServer: data.autoConnectServer !== false,
+        sshKeepAlive: data.sshKeepAlive !== false,
+        commandPanelEnabled: data.commandPanelEnabled !== false,
+        commandPanelHotkey: data.commandPanelHotkey || 'CommandOrControl+Shift+Space',
+        closeToTray: Boolean(data.closeToTray),
+        miniWidgetOpen: Boolean(data.miniWidgetOpen),
+        hotkeyRegistered: Boolean(data.hotkeyRegistered),
+        hotkeyError: data.hotkeyError || '',
         isAdmin: Boolean(data.isAdmin),
         dataDir: data.dataDir || '',
         defaultDataDir: data.defaultDataDir || '',
         layoutDir: data.layoutDir || '',
-        defaultLayoutDir: data.defaultLayoutDir || ''
+        defaultLayoutDir: data.defaultLayoutDir || '',
+        monitorAlerts: {
+          enabled: false,
+          cpuUsage: 90,
+          cpuTemperature: 85,
+          memoryUsage: 90,
+          diskFreeGb: 5,
+          duration: 10,
+          ...(data.monitorAlerts && typeof data.monitorAlerts === 'object' ? data.monitorAlerts : {})
+        }
       }
     },
     handleDialogConfirm() {
@@ -856,13 +1044,19 @@ export default {
     handleDialogCancel() {
       resolveDialog(false)
     },
-    async updateSetting(key, value, extra = {}) {      if (!this.api?.updateSettings) return
+    async updateSetting(key, value, extra = {}) {
+      if (!this.api?.updateSettings) return
       const data = await this.api.updateSettings({ [key]: value, ...extra })
       if (!data) return
       this.applySettings(data)
       this.resetCursorIdle()
       if (key === 'dataDir') {
         this.settingsMessage = extra.moveFiles ? '数据目录已更新，旧 ryiod 文件已移动' : '数据目录已更新'
+      }
+      if (key === 'requireAdmin') {
+        this.settingsMessage = value
+          ? '已开启：双击程序将自动请求管理员权限，点击「以管理员重启」可立即生效'
+          : '已关闭：下次启动将按普通权限运行'
       }
     },
     async pickDataDir() {
@@ -912,11 +1106,17 @@ export default {
     },
     openDiaryForm(diary = null, preset = null) {
       this.editingDiaryId = diary ? diary.id : null
-      const actions = getEventActions(diary).map((action) => ({
-        type: action.type || 'none',
-        value: action.value || '',
-        keepRunning: Boolean(action.keepRunning)
-      }))
+      const actions = getEventActions(diary).map((action) => {
+        const normalized = normalizeAction(action)
+        return {
+          type: normalized.type,
+          value: normalized.value,
+          content: normalized.content,
+          keepRunning: normalized.keepRunning,
+          unit: normalized.unit
+        }
+      })
+      const condition = diary?.condition && typeof diary.condition === 'object' ? diary.condition : {}
       Object.assign(this.diaryForm, {
         title: diary ? diary.title : '',
         frequency: diary ? diary.frequency : preset?.date ? 'date' : 'daily',
@@ -927,15 +1127,25 @@ export default {
         soundFile: diary?.soundFile || '',
         email: diary ? Boolean(diary.email) : false,
         triggerMode: diary?.triggerMode || 'time',
-        steps: actions.length ? actions : [{ type: 'none', value: '' }]
+        skipHolidays: Boolean(diary?.skipHolidays),
+        condition: {
+          type: condition.type || 'processExit',
+          target: condition.target || '',
+          threshold: Number(condition.threshold) || 10
+        },
+        retryCount: Number(diary?.retryCount) || 0,
+        retryDelay: Number.isFinite(Number(diary?.retryDelay)) ? Number(diary.retryDelay) : 1,
+        notifyOnFail: diary ? diary.notifyOnFail !== false : true,
+        steps: actions.length ? actions : [{ type: 'none', value: '', content: '', keepRunning: false, unit: 's' }]
       })
       this.diaryFormOpen = true
     },
     saveDiary() {
       const form = this.diaryForm
       if (!form.title.trim()) return
-      if (form.triggerMode !== 'click' && !form.time) return
-      if (form.triggerMode !== 'click' && form.frequency === 'date' && !form.date) return
+      if (form.triggerMode !== 'click' && form.triggerMode !== 'condition' && !form.time) return
+      if (form.triggerMode !== 'click' && form.triggerMode !== 'condition' && form.frequency === 'date' && !form.date) return
+      if (form.triggerMode === 'condition' && !String(form.condition?.target || '').trim()) return
       // 等待步骤使用 number 输入框，v-model 会把值转成数字，这里统一转字符串再校验
       if (form.steps.some((step) => step.type !== 'none' && !String(step.value ?? '').trim())) return
 
@@ -949,11 +1159,24 @@ export default {
         soundFile: form.soundFile.trim(),
         email: form.email,
         triggerMode: form.triggerMode,
+        skipHolidays: ['daily', 'weekly', 'workday'].includes(form.frequency) ? Boolean(form.skipHolidays) : false,
+        condition: form.triggerMode === 'condition'
+          ? {
+              type: form.condition?.type || 'processExit',
+              target: String(form.condition?.target || '').trim(),
+              threshold: Math.max(0, Number(form.condition?.threshold) || 0)
+            }
+          : null,
+        retryCount: Math.max(0, Math.min(5, Number(form.retryCount) || 0)),
+        retryDelay: Math.max(0, Math.min(60, Number(form.retryDelay) || 0)),
+        notifyOnFail: form.notifyOnFail !== false,
         actions: form.steps
           .filter((step) => step.type !== 'none')
           .map((step) => {
             const action = { type: step.type, value: String(step.value ?? '').trim() }
+            if (step.type === 'writeFile') action.content = String(step.content ?? '')
             if (step.type === 'command' && step.keepRunning) action.keepRunning = true
+            if (step.type === 'wait') action.unit = step.unit === 'ms' ? 'ms' : 's'
             return action
           })
       }
@@ -990,7 +1213,22 @@ export default {
       })
       if (!confirmed) return
       this.diaries = this.diaries.filter((item) => item.id !== id)
-      this.persistEvents()
+      // 删除事件时一并清理该事件的触发记录，避免日志残留占用空间
+      const nextLogs = this.diaryLogs.filter((log) => log.eventId !== id)
+      this.diaryLogs = nextLogs
+      this.persistEvents(nextLogs)
+    },
+    async clearEventLogs(eventId) {
+      if (!eventId) return
+      const confirmed = await showDialog({
+        title: '清空触发记录',
+        message: '确定清空该事件的全部触发记录吗？清空后无法恢复。',
+        confirmText: '清空'
+      })
+      if (!confirmed) return
+      const nextLogs = this.diaryLogs.filter((log) => log.eventId !== eventId)
+      this.diaryLogs = nextLogs
+      await this.persistEvents(nextLogs)
     },
     handleDiaryClick(diary) {
       if (!diary.enabled) return
@@ -1011,6 +1249,11 @@ export default {
     async triggerSelectedEvent() {
       if (!this.selectedEvent) return
       await this.api?.triggerEvent?.(this.selectedEvent.id, true)
+    },
+    async paletteAction(action, value) {
+      this.settingsMessage = ''
+      await this.updateSetting(action, value)
+      this.settingsMessage = '设置已保存'
     },
     saveSmtp() {
       const config = {
@@ -1054,7 +1297,10 @@ export default {
 </script>
 
 <template>
-  <div class="window" :class="{ 'cursor-hidden': cursorIdle }">
+  <div v-if="isMini" class="mini-route-root">
+    <router-view />
+  </div>
+  <div v-else class="window" :class="{ 'cursor-hidden': cursorIdle }">
     <TitleBar
       v-if="!isFullscreen"
       :menus="menus"
@@ -1067,6 +1313,7 @@ export default {
       @toggle-menu="toggleMenu"
       @run-action="runAction"
       @enter-ionly="toggleIOnlyEdit"
+      @open-palette="openPalette"
       @minimize="api?.minimize()"
       @toggle-maximize="api?.toggleMaximize()"
       @close="api?.close()"
@@ -1111,6 +1358,22 @@ export default {
     <SmtpModal v-model:open="smtpOpen" :form="smtpForm" @save="saveSmtp" />
 
     <AboutModal v-model:open="aboutOpen" :info="info" />
+
+    <CommandPaletteModal
+      :open="paletteOpen"
+      :events="diaries"
+      :open-hotkey="appSettings.commandPanelHotkey"
+      @close="paletteOpen = false"
+      @run="handlePaletteRun"
+    />
+
+    <div v-if="monitorAlert" class="monitor-alert-toast" role="alert">
+      <span class="monitor-alert-dot"></span>
+      <div class="monitor-alert-body">
+        <strong>阈值告警 · {{ monitorAlert.label }}</strong>
+        <span>{{ monitorAlert.text }}</span>
+      </div>
+    </div>
 
     <AppDialog
       :model-value="dialog.visible"

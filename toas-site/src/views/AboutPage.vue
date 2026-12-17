@@ -1,213 +1,333 @@
 <script setup>
 import SiteFooter from '../components/SiteFooter.vue'
+import BeianBar from '../components/BeianBar.vue'
+import { VERSION, DOWNLOAD_FILE } from '../data/site'
 
-const requirements = [
-  { k: '操作系统', v: 'Windows 7 及以上' },
-  { k: '处理器', v: 'Intel i3-3240 或同级及以上' },
-  { k: '内存', v: '2 GB 及以上' },
-  { k: '硬盘空间', v: '500 MB 可用空间' },
-  { k: '分辨率', v: '1280 × 720 及以上' }
+const info = [
+  { k: '当前版本', v: `${VERSION} Beta测试版`, mono: true },
+  { k: '运行平台', v: 'Windows 7 / 10 / 11' },
+  { k: '桌面框架', v: 'Electron · Vue 3 · Vite' },
+  { k: '数据存储', v: '本地 .ryiod / .iolyt 文件' },
+  { k: '开源协议', v: 'GPL-3.0' }
 ]
 
-const techs = [
-  { name: 'Electron 22', desc: '桌面应用框架' },
-  { name: 'Vue 3', desc: '前端界面' },
-  { name: 'Vite', desc: '构建工具' },
-  { name: 'vue-router', desc: '页面路由' },
-  { name: 'Node.js', desc: '运行时与系统能力' },
-  { name: 'ssh2', desc: 'SSH 终端会话' },
-  { name: 'nodemailer', desc: '邮件通知' },
-  { name: 'Worker Threads', desc: 'CPU 压测独立线程' }
+const notes = [
+  {
+    t: '数据存放在哪',
+    d: '默认在安装目录的 data 文件夹，IOnly 布局在 layouts 文件夹，都可以在设置中查看或修改路径。'
+  },
+  {
+    t: '为什么需要管理员权限',
+    d: '结束高权限进程、启动或停止系统服务时需要用到管理员权限，不需要这些功能的话可以不用管理员权限启动。'
+  },
+  {
+    t: '如何升级',
+    d: '下载新的安装包覆盖安装即可，安装程序会保留原有的配置、事件与布局数据。'
+  }
+]
+
+const modules = [
+  {
+    title: '硬件监测',
+    desc: 'IOnly 提供 CPU、GPU、内存、磁盘、网速、进程、电池与温度等卡片，布局可以自由调整，支持全屏显示和最近 7 天的历史曲线。',
+    link: { path: '/', query: { page: '1' }, label: '查看 IOnly 监测' }
+  },
+  {
+    title: '服务器与 SSH',
+    desc: '支持多标签 SSH 终端、SFTP 文件管理、密钥登录、端口转发、命令片段、多服务器批量执行与连接保活。',
+    link: { path: '/', query: { page: '2' }, label: '查看服务器功能' }
+  },
+  {
+    title: '事件与工具',
+    desc: '事件可按时间或条件触发，执行通知、命令、HTTP 请求、写文件等动作；另有 13 项常用小工具和命令面板、悬浮窗等桌面功能。',
+    link: { path: '/', query: { page: '4' }, label: '查看实用工具' }
+  }
 ]
 </script>
 
 <template>
   <div class="about-page">
     <header class="about-head">
-      <span class="eyebrow">关于</span>
-      <h1 class="about-title">ToAS工具箱</h1>
-      <p class="about-lead">一款面向 Windows 的本地效率工具集，专注硬件监测、服务器管理与事件提醒。</p>
+      <img class="about-logo" src="/icon.svg" alt="ToAS工具箱" />
+      <div class="about-head-text">
+        <span class="about-eyebrow">关于</span>
+        <h1 class="about-title">ToAS工具箱</h1>
+        <p class="about-desc">
+          一个面向 Windows 的桌面工具合集，把硬件监测、SSH 终端、事件提醒和常用小工具放在同一个窗口里。程序在本地运行，配置与数据保存在本机。
+        </p>
+        <p class="about-version mono">当前版本 {{ VERSION }} · 安装包 {{ DOWNLOAD_FILE }}</p>
+      </div>
     </header>
 
-    <section class="about-section">
-      <h2 class="section-heading">所需配置</h2>
-      <div class="req-grid card">
-        <div v-for="r in requirements" :key="r.k" class="req-item">
-          <span class="req-k">{{ r.k }}</span>
-          <span class="req-v">{{ r.v }}</span>
-        </div>
-      </div>
-    </section>
-
-    <section class="about-section">
-      <h2 class="section-heading">项目开源</h2>
-      <div class="open-source card">
-        <div class="os-left">
-          <svg class="os-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M12 2a10 10 0 0 1 3.1 19.5c-.5.1-.7-.2-.7-.5v-1.7c2.8.6 3.4-1.2 3.4-1.2.5-1.2 1.1-1.5 1.1-1.5.9-.6-.1-.6-.1-.6-1 0-1.5 1-1.5 1-.9 1.5-2.3 1.1-2.9.8-.1-.6-.3-1.1-.6-1.3 2.1-.2 4.3-1 4.3-4.6 0-1-.4-1.9-1-2.5.1-.2.4-1.2-.1-2.5 0 0-.8-.3-2.6 1a9 9 0 0 0-4.7 0C8.4 4.6 7.6 4.9 7.6 4.9c-.5 1.3-.2 2.3-.1 2.5-.6.6-1 1.5-1 2.5 0 3.6 2.2 4.4 4.3 4.6-.3.3-.5.7-.6 1.3-.5.2-1.3 0-1.7-.8 0 0-.4-.7-1.2-.7 0 0-.8 0-.1.5 0 0 .5.2.9 1 0 0 .5 1.5 2.7 1v1.7c0 .3-.2.6-.7.5A10 10 0 0 1 12 2z" />
-          </svg>
-          <div>
-            <h3>开放源代码</h3>
-            <p>项目采用 MIT 许可，源码将托管于 GitHub 开源仓库。</p>
+    <div class="about-grid">
+      <section class="about-card card">
+        <h2 class="about-card-title">基本信息</h2>
+        <dl class="about-info">
+          <div v-for="item in info" :key="item.k" class="info-row">
+            <dt>{{ item.k }}</dt>
+            <dd :class="{ mono: item.mono }">{{ item.v }}</dd>
           </div>
-        </div>
-        <span class="badge blue">MIT License</span>
+        </dl>
+        <p class="about-note">
+          本项目基于 GPL-3.0 协议发布。使用 SSH、端口转发或脚本动作时产生的连接和系统变更，请自行确认目标环境与数据安全。
+        </p>
+      </section>
+
+      <section class="about-card card">
+        <h2 class="about-card-title">使用说明</h2>
+        <ul class="about-notes">
+          <li v-for="item in notes" :key="item.t">
+            <span class="note-dot"></span>
+            <div>
+              <h3>{{ item.t }}</h3>
+              <p>{{ item.d }}</p>
+            </div>
+          </li>
+        </ul>
+      </section>
+    </div>
+
+    <section class="about-modules">
+      <h2 class="about-section-title">主要功能</h2>
+      <div class="module-grid">
+        <article v-for="item in modules" :key="item.title" class="module-card card">
+          <h3>{{ item.title }}</h3>
+          <p>{{ item.desc }}</p>
+          <router-link class="module-link" :to="item.link">{{ item.link.label }}</router-link>
+        </article>
       </div>
     </section>
 
-    <section class="about-section">
-      <h2 class="section-heading">所用技术</h2>
-      <div class="tech-grid">
-        <div v-for="t in techs" :key="t.name" class="tech-item card">
-          <h3 class="tech-name mono">{{ t.name }}</h3>
-          <p class="tech-desc">{{ t.desc }}</p>
-        </div>
-      </div>
-    </section>
+    <div class="about-links">
+      <router-link to="/download" class="btn primary">下载 Windows 版</router-link>
+      <router-link to="/changelog" class="btn">查看更新日志</router-link>
+    </div>
 
     <SiteFooter />
+
+    <BeianBar class="about-beian" />
   </div>
 </template>
 
 <style scoped>
 .about-page {
-  padding-top: calc(var(--nav-height) + 40px);
-  width: min(860px, calc(100% - 48px));
+  padding-top: calc(var(--nav-height) + 48px);
+  width: min(920px, calc(100% - 48px));
   margin: 0 auto;
 }
 
+.about-beian {
+  padding: 0 0 28px;
+}
+
 .about-head {
-  text-align: center;
-  margin-bottom: 40px;
-}
-
-.about-title {
-  margin-top: 12px;
-  font-size: clamp(30px, 3.6vw, 40px);
-  font-weight: 700;
-  letter-spacing: -0.6px;
-}
-
-.about-lead {
-  margin-top: 10px;
-  color: var(--text-2);
-  font-size: 15px;
-}
-
-.about-section {
-  margin-bottom: 32px;
-}
-
-.section-heading {
-  font-size: 16px;
-  font-weight: 600;
-  margin-bottom: 14px;
-}
-
-/* 所需配置 */
-.req-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 0;
-  overflow: hidden;
-}
-
-.req-item {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 14px 18px;
-}
-
-.req-item:nth-child(odd) {
-  border-right: 1px solid var(--border);
-}
-
-.req-item:nth-child(-n + 4) {
+  align-items: flex-start;
+  gap: 18px;
+  padding-bottom: 28px;
   border-bottom: 1px solid var(--border);
 }
 
-.req-k {
-  color: var(--text-3);
-  font-size: 13px;
-}
-
-.req-v {
-  font-size: 14px;
-  font-weight: 500;
-}
-
-/* 开源 */
-.open-source {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 20px 22px;
-}
-
-.os-left {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-}
-
-.os-icon {
+.about-logo {
   flex: none;
-  width: 34px;
-  height: 34px;
-  color: var(--text-2);
+  width: 58px;
+  height: 58px;
+  border-radius: 14px;
+  border: 1px solid var(--border);
 }
 
-.os-left h3 {
+.about-head-text {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.about-eyebrow {
+  color: var(--primary);
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.about-title {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  line-height: 1.25;
+}
+
+.about-desc {
+  max-width: 620px;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 1.8;
+}
+
+.about-version {
+  color: var(--text-3);
+  font-size: 12px;
+}
+
+.about-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+  gap: 24px;
+  margin-top: 28px;
+}
+
+.about-card {
+  padding: 22px;
+}
+
+.about-card-title {
+  margin-bottom: 14px;
   font-size: 15px;
   font-weight: 600;
 }
 
-.os-left p {
-  color: var(--text-3);
+.about-info {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+
+.info-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px 0;
+  border-bottom: 1px solid var(--border);
   font-size: 13px;
 }
 
-/* 技术 */
-.tech-grid {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 12px;
+.info-row dt {
+  flex: none;
+  color: var(--text-3);
 }
 
-.tech-item {
-  padding: 16px;
+.info-row dd {
+  margin: 0;
+  text-align: right;
+  color: var(--text);
 }
 
-.tech-name {
-  font-size: 14px;
-  font-weight: 600;
-  color: var(--primary);
-}
-
-.tech-desc {
-  margin-top: 4px;
+.about-note {
+  margin-top: 14px;
   color: var(--text-3);
   font-size: 12.5px;
+  line-height: 1.8;
 }
 
-@media (max-width: 720px) {
+.about-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.about-notes li {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+}
+
+.note-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-top: 7px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+
+.about-notes h3 {
+  font-size: 13.5px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.about-notes p {
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 1.75;
+}
+
+.about-modules {
+  margin-top: 36px;
+}
+
+.about-section-title {
+  margin-bottom: 14px;
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.module-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.module-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 18px;
+  transition: transform var(--transition), box-shadow var(--transition), border-color var(--transition);
+}
+
+.module-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(47, 111, 237, 0.35);
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.07);
+}
+
+.module-card h3 {
+  font-size: 14.5px;
+  font-weight: 600;
+}
+
+.module-card p {
+  flex: 1;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 1.75;
+}
+
+.module-link {
+  color: var(--primary);
+  /* margin: 0 auto; */
+  text-align: center;
+  font-size: 12.5px;
+  font-weight: 500;
+}
+
+.module-link:hover {
+  /* text-decoration: underline; */
+}
+
+.about-links {
+  justify-content: center;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 28px;
+}
+
+@media (max-width: 760px) {
   .about-page {
     width: calc(100% - 32px);
+    padding-top: calc(var(--nav-height) + 32px);
   }
 
-  .req-grid {
+  .about-grid {
     grid-template-columns: 1fr;
   }
 
-  .req-item:nth-child(odd) {
-    border-right: none;
-  }
-
-  .tech-grid {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+  .module-grid {
+    grid-template-columns: 1fr;
   }
 }
 </style>

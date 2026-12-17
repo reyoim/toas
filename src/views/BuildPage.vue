@@ -52,6 +52,139 @@ export default {
     },
     allRows() {
       return [...this.fixedRows, ...this.extraRows]
+    },
+    compatibility() {
+      const rows = this.allRows.filter((row) => row.partId)
+      const checks = []
+      const addCheck = (level, text) => checks.push({ level, text })
+      const partsByCategory = (category) => rows
+        .filter((row) => row.category === category)
+        .map((row) => ({ row, part: this.partOf(row) }))
+        .filter((item) => item.part)
+
+      const cpuItems = partsByCategory('cpu')
+      const gpuItems = partsByCategory('gpu')
+      const mbItems = partsByCategory('motherboard')
+      const ramItems = partsByCategory('ram')
+      const romItems = partsByCategory('rom')
+      const coolerItems = partsByCategory('cooling')
+      const powerItems = partsByCategory('power')
+      const cpu = cpuItems[0]?.part || null
+      const mb = mbItems[0]?.part || null
+
+      if (cpuItems.length && mbItems.length) {
+        if (cpu.socket === mb.socket) {
+          addCheck('ok', `CPU 插槽兼容：${cpu.socket}`)
+        } else {
+          addCheck('error', `CPU 插槽不兼容：CPU 为 ${cpu.socket}，主板为 ${mb.socket}`)
+        }
+        if (cpu.vendor && mb.platform && !String(mb.platform).toLowerCase().includes(String(cpu.vendor).toLowerCase())) {
+          addCheck('error', `主板平台不匹配：${cpu.vendor} CPU 搭配 ${mb.platform} 平台主板`)
+        }
+      }
+
+      if (mb && ramItems.length) {
+        ramItems.forEach(({ part }) => {
+          if (part.type === mb.memoryType) {
+            addCheck('ok', `内存类型兼容：${part.type}`)
+          } else {
+            addCheck('error', `内存类型不兼容：${part.name} 为 ${part.type}，主板支持 ${mb.memoryType}`)
+          }
+        })
+        const modules = ramItems.reduce((sum, { row, part }) => {
+          const match = String(part.kit || '').match(/[×x]\s*(\d+)/)
+          const count = match ? Number(match[1]) : 1
+          return sum + count * Math.max(1, Number(row.quantity) || 1)
+        }, 0)
+        if (mb.memorySlots && modules > mb.memorySlots) {
+          addCheck('error', `内存插槽不足：需要 ${modules} 条，主板仅有 ${mb.memorySlots} 个插槽`)
+        } else if (mb.memorySlots) {
+          addCheck('ok', `内存插槽足够：占用 ${modules} / ${mb.memorySlots}`)
+        }
+        const totalMemory = ramItems.reduce((sum, { row, part }) => sum + (Number(part.capacity) || 0) * Math.max(1, Number(row.quantity) || 1), 0)
+        if (mb.maxMemory && totalMemory > mb.maxMemory) {
+          addCheck('error', `内存容量超出主板上限：${totalMemory} GB > ${mb.maxMemory} GB`)
+        } else if (totalMemory) {
+          addCheck('ok', `内存容量 ${totalMemory} GB，主板最大支持 ${mb.maxMemory || '—'} GB`)
+        }
+      }
+
+      if (cpu && coolerItems.length) {
+        coolerItems.forEach(({ part }) => {
+          const supported = Array.isArray(part.socketSupport)
+            ? part.socketSupport.map((item) => String(item).toUpperCase())
+            : []
+          if (supported.length && !supported.includes(String(cpu.socket).toUpperCase())) {
+            addCheck('error', `散热器接口不兼容：${part.name} 不支持 ${cpu.socket}`)
+          } else if (supported.length) {
+            addCheck('ok', `散热器接口兼容：${part.name} 支持 ${cpu.socket}`)
+          }
+          if (part.tdpRating && cpu.tdp && Number(part.tdpRating) < Number(cpu.tdp)) {
+            addCheck('warn', `散热器解热能力偏低：${part.tdpRating}W < CPU 功耗 ${cpu.tdp}W`)
+          }
+        })
+      }
+
+      if (mb && romItems.length) {
+        const m2Count = romItems.reduce((sum, { row, part }) => {
+          const isM2 = /M\.2/i.test(`${part.formFactor || ''} ${part.type || ''}`)
+          return sum + (isM2 ? Math.max(1, Number(row.quantity) || 1) : 0)
+        }, 0)
+        const sataCount = romItems.reduce((sum, { row, part }) => {
+          const isM2 = /M\.2/i.test(`${part.formFactor || ''} ${part.type || ''}`)
+          return sum + (!isM2 ? Math.max(1, Number(row.quantity) || 1) : 0)
+        }, 0)
+        if (mb.m2Slots && m2Count > mb.m2Slots) {
+          addCheck('error', `M.2 插槽不足：需要 ${m2Count} 个，主板提供 ${mb.m2Slots} 个`)
+        } else if (m2Count) {
+          addCheck('ok', `M.2 插槽足够：占用 ${m2Count} / ${mb.m2Slots || '—'}`)
+        }
+        if (mb.sataPorts && sataCount > mb.sataPorts) {
+          addCheck('error', `SATA 接口不足：需要 ${sataCount} 个，主板提供 ${mb.sataPorts} 个`)
+        } else if (sataCount) {
+          addCheck('ok', `SATA 接口足够：占用 ${sataCount} / ${mb.sataPorts || '—'}`)
+        }
+      }
+
+      let estimatedPower = 0
+      if (cpu || gpuItems.length || mb || ramItems.length || romItems.length) {
+        estimatedPower += 70 // 主板、风扇、内存与硬盘的基础功耗
+        cpuItems.forEach(({ row, part }) => {
+          estimatedPower += (Number(part.tdp) || 0) * Math.max(1, Number(row.quantity) || 1)
+        })
+        gpuItems.forEach(({ row, part }) => {
+          estimatedPower += (Number(part.tdp) || 0) * Math.max(1, Number(row.quantity) || 1)
+        })
+        ramItems.forEach(({ row }) => {
+          estimatedPower += 4 * Math.max(1, Number(row.quantity) || 1)
+        })
+        romItems.forEach(({ row }) => {
+          estimatedPower += 8 * Math.max(1, Number(row.quantity) || 1)
+        })
+        estimatedPower = Math.round(estimatedPower)
+      }
+      const recommendedPsu = estimatedPower ? Math.ceil((estimatedPower * 1.3) / 50) * 50 : 0
+      let selectedPsu = 0
+      if (powerItems.length) {
+        selectedPsu = powerItems.reduce((sum, { row, part }) => sum + (Number(part.wattage) || 0) * Math.max(1, Number(row.quantity) || 1), 0)
+        if (selectedPsu < estimatedPower) {
+          addCheck('error', `电源功率不足：已选 ${selectedPsu}W，低于预估功耗 ${estimatedPower}W`)
+        } else if (selectedPsu < recommendedPsu) {
+          addCheck('warn', `电源余量偏小：已选 ${selectedPsu}W，建议至少 ${recommendedPsu}W`)
+        } else {
+          addCheck('ok', `电源功率充足：已选 ${selectedPsu}W，建议 ≥ ${recommendedPsu}W`)
+        }
+      } else if (estimatedPower) {
+        addCheck('warn', `尚未选择电源，预估功耗 ${estimatedPower}W，建议选择 ${recommendedPsu}W 以上电源`)
+      }
+
+      return {
+        checks,
+        estimatedPower,
+        recommendedPsu,
+        selectedPsu,
+        hasSelection: rows.length > 0
+      }
     }
   },
   watch: {
@@ -118,7 +251,7 @@ export default {
       return Number(this.partOf(row)?.price) || 0
     },
     rowSubtotal(row) {
-      return this.rowPrice(row) * (Number(row.quantity) || 0)
+      return this.rowPrice(row) * Math.max(1, Number(row.quantity) || 1)
     },
     addRow() {
       this.extraRows.push(makeRow('rom', '', 1, true))
@@ -249,6 +382,37 @@ export default {
         </div>
       </div>
     </div>
+
+    <section class="card compat-card">
+      <div class="compat-head">
+        <div>
+          <div class="compat-title">兼容性与功耗</div>
+          <div class="muted small">根据已选配件自动检查插槽、内存、散热与电源功率</div>
+        </div>
+        <div class="compat-power">
+          <div class="compat-power-item">
+            <span>预估功耗</span>
+            <strong class="mono">{{ compatibility.estimatedPower ? `${compatibility.estimatedPower} W` : '—' }}</strong>
+          </div>
+          <div class="compat-power-item">
+            <span>建议电源</span>
+            <strong class="mono">{{ compatibility.recommendedPsu ? `≥ ${compatibility.recommendedPsu} W` : '—' }}</strong>
+          </div>
+          <div v-if="compatibility.selectedPsu" class="compat-power-item">
+            <span>已选电源</span>
+            <strong class="mono">{{ compatibility.selectedPsu }} W</strong>
+          </div>
+        </div>
+      </div>
+
+      <div v-if="!compatibility.hasSelection" class="compat-empty muted">选择配件后显示兼容性检查结果</div>
+      <div v-else class="compat-list">
+        <div v-for="(check, index) in compatibility.checks" :key="index" class="compat-item" :class="check.level">
+          <span class="compat-dot"></span>
+          <span>{{ check.text }}</span>
+        </div>
+      </div>
+    </section>
   </div>
 </template>
 
@@ -322,6 +486,99 @@ export default {
 .col-action {
   display: flex;
   justify-content: flex-end;
+}
+
+.compat-card {
+  margin-top: 16px;
+  padding: 16px;
+}
+
+.compat-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--border);
+}
+
+.compat-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+.compat-power {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.compat-power-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.compat-power-item span {
+  font-size: 11.5px;
+  color: var(--text-3);
+}
+
+.compat-power-item strong {
+  font-size: 15px;
+  color: var(--text);
+}
+
+.compat-empty {
+  padding: 18px 0 4px;
+  font-size: 12.5px;
+}
+
+.compat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 12px;
+}
+
+.compat-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  line-height: 1.55;
+}
+
+.compat-dot {
+  width: 7px;
+  height: 7px;
+  margin-top: 5px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-3);
+}
+
+.compat-item.ok .compat-dot {
+  background: #16a34a;
+}
+
+.compat-item.warn {
+  color: #b45309;
+}
+
+.compat-item.warn .compat-dot {
+  background: #d97706;
+}
+
+.compat-item.error {
+  color: #dc2626;
+}
+
+.compat-item.error .compat-dot {
+  background: #dc2626;
 }
 
 .build-total {

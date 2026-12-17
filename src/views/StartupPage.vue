@@ -1,0 +1,426 @@
+<script>
+import { showDialog } from '../utils/dialog'
+
+const SERVICE_STATES = {
+  Running: '运行中',
+  Stopped: '已停止',
+  Paused: '已暂停',
+  'Start Pending': '启动中',
+  'Stop Pending': '停止中',
+  'Pause Pending': '暂停中',
+  'Continue Pending': '恢复中'
+}
+
+const SERVICE_MODES = {
+  Auto: '自动',
+  Manual: '手动',
+  Disabled: '已禁用',
+  Boot: '引导启动',
+  System: '系统启动'
+}
+
+export default {
+  name: 'StartupPage',
+  data() {
+    return {
+      activeTab: 'startup',
+      startupItems: [],
+      services: [],
+      startupLoaded: false,
+      servicesLoaded: false,
+      loading: false,
+      error: '',
+      search: '',
+      busyKey: ''
+    }
+  },
+  computed: {
+    filteredStartup() {
+      const keyword = this.search.trim().toLowerCase()
+      if (!keyword) return this.startupItems
+      return this.startupItems.filter((item) =>
+        [item.name, item.command, item.location, item.user].some((value) => String(value || '').toLowerCase().includes(keyword))
+      )
+    },
+    filteredServices() {
+      const keyword = this.search.trim().toLowerCase()
+      if (!keyword) return this.services
+      return this.services.filter((item) =>
+        [item.name, item.displayName, item.state, item.startMode].some((value) => String(value || '').toLowerCase().includes(keyword))
+      )
+    }
+  },
+  watch: {
+    activeTab(value) {
+      this.search = ''
+      if (value === 'startup' && !this.startupLoaded) this.loadStartup()
+      if (value === 'services' && !this.servicesLoaded) this.loadServices()
+    }
+  },
+  mounted() {
+    this.loadStartup()
+  },
+  methods: {
+    async loadStartup() {
+      this.loading = true
+      this.error = ''
+      try {
+        const list = await window.electronAPI?.getStartupItems?.()
+        if (Array.isArray(list)) {
+          this.startupItems = list
+          this.startupLoaded = true
+        } else {
+          this.startupItems = []
+          this.error = list?.error || '读取启动项失败'
+        }
+      } catch {
+        this.error = '读取启动项失败'
+      } finally {
+        this.loading = false
+      }
+    },
+    async loadServices() {
+      this.loading = true
+      this.error = ''
+      try {
+        const list = await window.electronAPI?.getServices?.()
+        if (Array.isArray(list)) {
+          this.services = list
+          this.servicesLoaded = true
+        } else {
+          this.services = []
+          this.error = list?.error || '读取服务列表失败'
+        }
+      } catch {
+        this.error = '读取服务列表失败'
+      } finally {
+        this.loading = false
+      }
+    },
+    refresh() {
+      if (this.activeTab === 'startup') this.loadStartup()
+      else this.loadServices()
+    },
+    serviceStateLabel(state) {
+      return SERVICE_STATES[state] || state || '未知'
+    },
+    serviceModeLabel(mode) {
+      return SERVICE_MODES[mode] || mode || '未知'
+    },
+    async removeStartup(item) {
+      if (!item?.canRemove || this.busyKey) return
+      const confirmed = await showDialog({
+        title: '移除启动项',
+        message: `确定从系统中移除启动项「${item.name}」吗？该操作不可撤销。`,
+        confirmText: '移除',
+        cancelText: '取消'
+      })
+      if (!confirmed) return
+      this.busyKey = `startup-${item.name}`
+      try {
+        const result = await window.electronAPI?.removeStartupItem?.(item)
+        if (!result?.ok) {
+          await showDialog({
+            title: '移除失败',
+            message: result?.error || '无法移除该启动项',
+            confirmText: '知道了',
+            cancelText: '取消'
+          })
+          return
+        }
+        await this.loadStartup()
+      } finally {
+        this.busyKey = ''
+      }
+    },
+    async serviceAction(service, action) {
+      if (!service?.name || this.busyKey) return
+      const labels = {
+        start: '启动',
+        stop: '停止',
+        restart: '重启',
+        auto: '设为自动启动',
+        disabled: '设为禁用'
+      }
+      if (['stop', 'restart', 'disabled'].includes(action)) {
+        const confirmed = await showDialog({
+          title: `${labels[action]}服务`,
+          message: `确定要${labels[action]}服务「${service.displayName || service.name}」吗？部分系统服务停止后可能影响系统功能。`,
+          confirmText: labels[action],
+          cancelText: '取消'
+        })
+        if (!confirmed) return
+      }
+      this.busyKey = `service-${service.name}`
+      try {
+        const result = await window.electronAPI?.serviceAction?.(service.name, action)
+        if (!result?.ok) {
+          await showDialog({
+            title: `${labels[action]}失败`,
+            message: result?.error || '操作失败，部分服务需要管理员权限',
+            confirmText: '知道了',
+            cancelText: '取消'
+          })
+          return
+        }
+        await this.loadServices()
+      } finally {
+        this.busyKey = ''
+      }
+    }
+  }
+}
+</script>
+
+<template>
+  <div class="page">
+    <div class="page-title">
+      <div>
+        <h2>启动与服务</h2>
+        <div class="desc">查看并管理 Windows 开机启动项与系统服务</div>
+      </div>
+      <button class="btn" type="button" :disabled="loading" @click="refresh">{{ loading ? '读取中…' : '刷新' }}</button>
+    </div>
+
+    <div class="startup-toolbar">
+      <div class="startup-tabs">
+        <button
+          class="btn sm"
+          :class="{ primary: activeTab === 'startup' }"
+          type="button"
+          @click="activeTab = 'startup'"
+        >开机启动项</button>
+        <button
+          class="btn sm"
+          :class="{ primary: activeTab === 'services' }"
+          type="button"
+          @click="activeTab = 'services'"
+        >系统服务</button>
+      </div>
+      <input v-model="search" class="input startup-search" :placeholder="activeTab === 'startup' ? '搜索启动项名称或命令' : '搜索服务名称或显示名称'" />
+    </div>
+
+    <div v-if="error" class="notice danger">{{ error }}</div>
+
+    <section v-if="activeTab === 'startup'" class="card startup-card">
+      <div class="startup-head">
+        <span class="startup-name">名称</span>
+        <span class="startup-command">启动命令</span>
+        <span class="startup-location">来源</span>
+        <span class="startup-action"></span>
+      </div>
+      <div v-if="loading && !startupLoaded" class="startup-empty muted">正在读取启动项…</div>
+      <div v-else-if="!filteredStartup.length" class="startup-empty muted">没有找到启动项</div>
+      <div v-for="item in filteredStartup" :key="`${item.name}-${item.location}`" class="startup-row">
+        <div class="startup-name">
+          <strong class="truncate" :title="item.name">{{ item.name }}</strong>
+          <span class="muted small truncate" :title="item.user">{{ item.user || '当前用户' }}</span>
+        </div>
+        <span class="startup-command mono truncate" :title="item.command">{{ item.command || '—' }}</span>
+        <span class="startup-location mono truncate" :title="item.location">{{ item.location || '—' }}</span>
+        <span class="startup-action">
+          <button
+            class="btn sm danger"
+            type="button"
+            :disabled="!item.canRemove || busyKey === `startup-${item.name}`"
+            :title="item.canRemove ? '从系统中移除该启动项' : '该位置暂不支持移除'"
+            @click="removeStartup(item)"
+          >移除</button>
+        </span>
+      </div>
+    </section>
+
+    <section v-else class="card startup-card">
+      <div class="service-head">
+        <span class="service-name">服务</span>
+        <span class="service-state">状态</span>
+        <span class="service-mode">启动方式</span>
+        <span class="service-actions">操作</span>
+      </div>
+      <div v-if="loading && !servicesLoaded" class="startup-empty muted">正在读取系统服务…</div>
+      <div v-else-if="!filteredServices.length" class="startup-empty muted">没有找到服务</div>
+      <div v-for="service in filteredServices" :key="service.name" class="service-row">
+        <div class="service-name">
+          <strong class="truncate" :title="service.displayName">{{ service.displayName || service.name }}</strong>
+          <span class="muted small mono truncate" :title="service.name">{{ service.name }}<template v-if="service.pid"> · PID {{ service.pid }}</template></span>
+        </div>
+        <span class="service-state">
+          <span class="badge" :class="service.state === 'Running' ? 'success' : service.state === 'Stopped' ? '' : 'warning'">
+            {{ serviceStateLabel(service.state) }}
+          </span>
+        </span>
+        <span class="service-mode">{{ serviceModeLabel(service.startMode) }}</span>
+        <span class="service-actions">
+          <button
+            class="btn sm"
+            type="button"
+            :disabled="busyKey === `service-${service.name}` || service.state === 'Running'"
+            @click="serviceAction(service, 'start')"
+          >启动</button>
+          <button
+            class="btn sm"
+            type="button"
+            :disabled="busyKey === `service-${service.name}` || service.state === 'Stopped'"
+            @click="serviceAction(service, 'stop')"
+          >停止</button>
+          <button
+            class="btn sm"
+            type="button"
+            :disabled="busyKey === `service-${service.name}`"
+            @click="serviceAction(service, 'restart')"
+          >重启</button>
+          <button
+            class="btn sm"
+            type="button"
+            :disabled="busyKey === `service-${service.name}` || service.startMode === 'Auto'"
+            @click="serviceAction(service, 'auto')"
+          >自动</button>
+          <button
+            class="btn sm danger"
+            type="button"
+            :disabled="busyKey === `service-${service.name}` || service.startMode === 'Disabled'"
+            @click="serviceAction(service, 'disabled')"
+          >禁用</button>
+        </span>
+      </div>
+    </section>
+  </div>
+</template>
+
+<style scoped>
+.startup-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  flex-wrap: wrap;
+}
+
+.startup-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.startup-search {
+  width: min(320px, 100%);
+}
+
+.startup-card {
+  overflow: hidden;
+}
+
+.startup-head,
+.startup-row {
+  display: grid;
+  grid-template-columns: 190px minmax(220px, 1.4fr) minmax(160px, 1fr) 80px;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 16px;
+}
+
+.startup-head,
+.service-head {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.95), rgba(248, 250, 252, 0.4));
+  border-bottom: 1px solid var(--border);
+}
+
+.startup-row,
+.service-row {
+  border-bottom: 1px dashed var(--border);
+  transition: background 220ms ease;
+}
+
+.startup-row:hover,
+.service-row:hover {
+  background: rgba(47, 111, 237, 0.035);
+}
+
+.startup-row:last-child,
+.service-row:last-child {
+  border-bottom: none;
+}
+
+.startup-name,
+.service-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.startup-name strong,
+.service-name strong {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.startup-command,
+.startup-location {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.startup-action {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.startup-empty {
+  padding: 28px 16px;
+  text-align: center;
+  font-size: 12.5px;
+}
+
+.service-head,
+.service-row {
+  display: grid;
+  grid-template-columns: minmax(200px, 1.6fr) 96px 92px minmax(260px, auto);
+  align-items: center;
+  gap: 12px;
+  padding: 11px 16px;
+}
+
+.service-state {
+  font-size: 12px;
+}
+
+.service-mode {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.service-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+@media (max-width: 900px) {
+  .startup-head {
+    display: none;
+  }
+
+  .startup-row {
+    grid-template-columns: 1fr;
+    gap: 6px;
+  }
+
+  .service-head {
+    display: none;
+  }
+
+  .service-row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .service-actions {
+    justify-content: flex-start;
+  }
+}
+</style>

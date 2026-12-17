@@ -39,6 +39,13 @@
   cursor: none !important;
 }
 
+.mini-route-root {
+  width: 100vw;
+  height: 100vh;
+  overflow: hidden;
+  background: #111a24;
+}
+
 html,
 body,
 #app {
@@ -884,6 +891,59 @@ textarea {
 :focus-visible {
   outline: 2px solid rgba(47, 111, 237, 0.5);
   outline-offset: 2px;
+}
+
+/* ---------------- 阈值告警提示 ---------------- */
+.monitor-alert-toast {
+  position: fixed;
+  right: 20px;
+  bottom: 20px;
+  z-index: 4000;
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  max-width: 340px;
+  padding: 12px 14px;
+  border: 1px solid rgba(217, 119, 6, 0.3);
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.16);
+  animation: monitor-alert-in 220ms ease;
+}
+
+.monitor-alert-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 5px;
+  border-radius: 50%;
+  background: #d97706;
+  flex: none;
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.15);
+}
+
+.monitor-alert-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: 12.5px;
+  color: var(--text-2);
+}
+
+.monitor-alert-body strong {
+  font-size: 13px;
+  color: var(--text);
+}
+
+@keyframes monitor-alert-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
 /* ---------------- 减少动画偏好 ---------------- */

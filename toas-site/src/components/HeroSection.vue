@@ -1,5 +1,6 @@
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { VERSION } from '../data/site'
 
 defineProps({
   active: { type: Boolean, default: false }
@@ -9,7 +10,25 @@ const slides = [
   { key: 'monitor', label: 'IOnly 监测' },
   { key: 'server', label: '服务器' },
   { key: 'event', label: '事件' },
+  { key: 'tools', label: '实用工具' },
+  { key: 'efficiency', label: '桌面效率' },
   { key: 'local', label: '纯本地' }
+]
+
+const miniTools = [
+  { b: '{}', n: 'JSON' },
+  { b: 'AB', n: '编码' },
+  { b: '10', n: '进制' },
+  { b: 'm', n: '单位' },
+  { b: '≠', n: '对比' },
+  { b: '.*', n: '正则' },
+  { b: '#', n: '哈希' },
+  { b: 'CP', n: '剪贴板' },
+  { b: '签', n: '便签' },
+  { b: 'RGB', n: '取色' },
+  { b: 'RN', n: '重命名' },
+  { b: 'DUP', n: '查重' },
+  { b: 'DIR', n: '空目录' }
 ]
 
 const current = ref(0)
@@ -17,13 +36,17 @@ let timer = null
 
 function goTo(i) {
   current.value = i
+  restart()
 }
 
-onMounted(() => {
+function restart() {
+  if (timer) clearInterval(timer)
   timer = setInterval(() => {
     current.value = (current.value + 1) % slides.length
-  }, 3600)
-})
+  }, 3800)
+}
+
+onMounted(restart)
 
 onBeforeUnmount(() => {
   if (timer) clearInterval(timer)
@@ -34,26 +57,30 @@ onBeforeUnmount(() => {
   <section class="fp-section hero" :class="{ active }">
     <div class="hero-inner">
       <div class="hero-copy">
-        <span class="hero-eyebrow reveal">ToAS工具箱 · Toolkit of All-in-one Service</span>
+        <span class="hero-eyebrow reveal">ToAS工具箱 · Windows 桌面工具</span>
 
         <h1 class="hero-title reveal">
-          硬件监测、服务器管理、定时事件，<br />
-          <span class="accent">一个工具全搞定</span>
+          硬件监测、服务器终端<br />
+          与常用工具，放在<span class="accent">一个窗口</span>里
         </h1>
 
         <p class="hero-lead reveal">
-          面向 Windows 与低配设备优化，数据全部保存在本机。打开即用，不打扰工作节奏。
+          面向 Windows 7 / 10 / 11，包含 IOnly 硬件监测、多标签 SSH 与 SFTP、事件提醒和常用小工具。数据保存在本机，打开即可使用。
         </p>
 
         <div class="btn-group reveal">
           <router-link to="/download" class="btn primary">下载 Windows 版</router-link>
-          <router-link to="/changelog" class="btn">查看更新日志</router-link>
+          <router-link :to="{ path: '/changelog', query: { version: VERSION } }" class="btn">
+            更新日志
+          </router-link>
         </div>
 
         <div class="hero-meta reveal muted">
-          <span>当前版本 v1.0.3</span>
+          <span class="hero-version mono">{{ VERSION }}</span>
           <span class="sep">·</span>
           <span>支持 Windows 7 / 10 / 11</span>
+          <span class="sep">·</span>
+          <span>免登录 · 纯本地存储</span>
         </div>
       </div>
 
@@ -75,7 +102,7 @@ onBeforeUnmount(() => {
                 </div>
                 <span class="mt-time mono">09:41:26</span>
               </div>
-              <div class="panel-grid">
+              <div class="panel-grid triple">
                 <div class="panel-cell">
                   <span class="cell-label">CPU 使用率</span>
                   <span class="cell-value">34%</span>
@@ -87,27 +114,40 @@ onBeforeUnmount(() => {
                   <div class="cell-meter"><i style="width: 62%"></i></div>
                 </div>
                 <div class="panel-cell">
-                  <span class="cell-label">磁盘</span>
-                  <span class="cell-value">41%</span>
-                  <div class="cell-meter"><i style="width: 41%"></i></div>
-                </div>
-                <div class="panel-cell">
                   <span class="cell-label">CPU 温度</span>
                   <span class="cell-value">52°C</span>
                   <div class="cell-meter warm"><i style="width: 52%"></i></div>
+                </div>
+                <div class="panel-cell compact">
+                  <span class="cell-label">实时网速</span>
+                  <span class="cell-value small mono">↓ 12.4 MB/s</span>
+                </div>
+                <div class="panel-cell compact">
+                  <span class="cell-label">电池电量</span>
+                  <span class="cell-value small mono">86%</span>
+                </div>
+                <div class="panel-cell compact">
+                  <span class="cell-label">风扇转速</span>
+                  <span class="cell-value small mono">1420 RPM</span>
                 </div>
               </div>
             </div>
 
             <!-- 服务器 -->
             <div v-else-if="current === 1" key="server" class="carousel-panel terminal">
+              <div class="term-subtabs">
+                <span class="on">prod-01</span>
+                <span>backup</span>
+                <span>test-env</span>
+                <span class="term-badge">SFTP</span>
+              </div>
               <div class="term-body mono">
                 <p class="term-line muted">$ ssh root@127.0.0.1</p>
                 <p class="term-line">Last login: Tue Dec 16 09:12:04</p>
-                <p class="term-line">root@toas:~# <span class="cmd">status</span></p>
-                <p class="term-line">● 服务运行中 <span class="green">active</span></p>
-                <p class="term-line">root@toas:~# <span class="cmd">uptime</span></p>
-                <p class="term-line">up 12 days, 4:26 · load 0.12 0.08 0.05</p>
+                <p class="term-line">root@toas:~# <span class="cmd">systemctl status app</span></p>
+                <p class="term-line">● app.service <span class="green">active (running)</span></p>
+                <p class="term-line">root@toas:~# <span class="cmd">sftp> put deploy.tar.gz</span></p>
+                <p class="term-line"><span class="green">Upload 100% · 24.6 MB</span></p>
                 <p class="term-line">root@toas:~# <span class="cursor"></span></p>
               </div>
             </div>
@@ -120,9 +160,53 @@ onBeforeUnmount(() => {
               </div>
               <div class="event-list">
                 <div class="event-row running"><span class="step-num">1</span><span class="step-tag">打开网址</span><span class="step-val mono">http://…</span></div>
-                <div class="event-row"><span class="step-num">2</span><span class="step-tag">等待</span><span class="step-val mono">2000 毫秒</span></div>
-                <div class="event-row"><span class="step-num">3</span><span class="step-tag">执行命令</span><span class="step-val mono">taskkill /F /IM…</span></div>
-                <div class="event-row done"><span class="step-num">✓</span><span class="step-tag">执行完成</span><span class="step-val">09:00 已触发</span></div>
+                <div class="event-row"><span class="step-num">2</span><span class="step-tag">PowerShell</span><span class="step-val mono">Write-Output "ok"</span></div>
+                <div class="event-row"><span class="step-num">3</span><span class="step-tag">HTTP 请求</span><span class="step-val mono">POST /webhook</span></div>
+                <div class="event-row done"><span class="step-num">✓</span><span class="step-tag">执行完成</span><span class="step-val">09:00 已触发 · 工作日规则</span></div>
+              </div>
+            </div>
+
+            <!-- 实用工具 -->
+            <div v-else-if="current === 3" key="tools" class="carousel-panel">
+              <div class="mini-tool-head">
+                <span class="mini-tool-title">内置工具箱</span>
+                <span class="mini-tool-count">13 项工具</span>
+              </div>
+              <div class="mini-tool-grid">
+                <div v-for="tool in miniTools" :key="tool.n" class="mini-tool">
+                  <span class="mini-tool-badge mono">{{ tool.b }}</span>
+                  <span class="mini-tool-name">{{ tool.n }}</span>
+                </div>
+              </div>
+            </div>
+
+            <!-- 桌面效率 -->
+            <div v-else-if="current === 4" key="efficiency" class="carousel-panel">
+              <div class="eff-layout">
+                <div class="eff-palette">
+                  <div class="eff-search mono">
+                    <span>⌕</span>
+                    <span class="eff-placeholder">搜索页面、工具、事件…</span>
+                    <kbd>Ctrl K</kbd>
+                  </div>
+                  <div class="eff-result active"><span>工具</span>哈希计算</div>
+                  <div class="eff-result"><span>页面</span>服务器</div>
+                  <div class="eff-result"><span>事件</span>每日签到提醒</div>
+                </div>
+                <div class="eff-widget">
+                  <div class="eff-widget-top">
+                    <span>ToAS</span>
+                    <span class="mono">09:41</span>
+                  </div>
+                  <div class="eff-widget-grid">
+                    <div><em>CPU</em><b>34%</b></div>
+                    <div><em>内存</em><b>62%</b></div>
+                    <div><em>温度</em><b>52°C</b></div>
+                  </div>
+                </div>
+              </div>
+              <div class="eff-tags">
+                全局快捷键 · 桌面悬浮窗 · 托盘常驻 · 配置备份恢复
               </div>
             </div>
 
@@ -139,7 +223,7 @@ onBeforeUnmount(() => {
                   <span class="mini-file mono">settings.ryiod</span>
                   <span class="mini-file mono">serverconfig.ryiod</span>
                 </div>
-                <div class="local-mini-badge">☁ 不连接云端</div>
+                <div class="local-mini-badge">不连接云端 · 支持一键备份与恢复</div>
               </div>
             </div>
           </transition>
@@ -172,7 +256,7 @@ onBeforeUnmount(() => {
   position: relative;
   overflow: hidden;
   background: var(--bg);
-  padding: calc(var(--nav-height) + 24px) 0 40px;
+  padding: calc(var(--nav-height) + 20px) 0 36px;
 }
 
 .hero::before,
@@ -205,7 +289,7 @@ onBeforeUnmount(() => {
   z-index: 1;
   display: grid;
   grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
-  gap: 56px;
+  gap: 48px;
   align-items: center;
   width: min(var(--max-width), calc(100% - 48px));
 }
@@ -214,7 +298,7 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 20px;
+  gap: 16px;
 }
 
 .hero-eyebrow {
@@ -225,10 +309,10 @@ onBeforeUnmount(() => {
 }
 
 .hero-title {
-  font-size: clamp(30px, 4vw, 46px);
+  font-size: clamp(28px, 3.6vw, 42px);
   font-weight: 700;
   letter-spacing: -0.8px;
-  line-height: 1.3;
+  line-height: 1.28;
 }
 
 .hero-title .accent {
@@ -236,17 +320,75 @@ onBeforeUnmount(() => {
 }
 
 .hero-lead {
-  max-width: 470px;
+  max-width: 490px;
   color: var(--text-2);
-  font-size: 15.5px;
-  line-height: 1.8;
+  font-size: 15px;
+  line-height: 1.75;
+}
+
+.release-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.14);
+}
+
+.hero-stats {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+  width: 100%;
+  max-width: 490px;
+}
+
+.stat-item {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-soft);
+}
+
+.stat-value {
+  color: var(--text);
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.stat-value i {
+  margin-left: 2px;
+  color: var(--text-3);
+  font-size: 11px;
+  font-style: normal;
+  font-weight: 500;
+}
+
+.stat-label {
+  color: var(--text-3);
+  font-size: 11.5px;
+  white-space: nowrap;
 }
 
 .hero-meta {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
-  font-size: 13px;
+  font-size: 12.5px;
+}
+
+.hero-version {
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 600;
 }
 
 .sep {
@@ -330,7 +472,7 @@ onBeforeUnmount(() => {
 }
 
 .carousel-panel {
-  height: 288px;
+  height: 292px;
   padding: 18px;
   overflow: hidden;
 }
@@ -340,7 +482,7 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
-  margin-bottom: 14px;
+  margin-bottom: 12px;
 }
 
 .monitor-host {
@@ -373,15 +515,25 @@ onBeforeUnmount(() => {
   gap: 10px;
 }
 
+.panel-grid.triple {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
 .panel-cell {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  padding: 13px;
+  padding: 12px;
   border: 1px solid var(--border);
   border-radius: 10px;
   background: var(--panel-soft);
   transition: border-color 260ms ease, box-shadow 260ms ease;
+}
+
+.panel-cell.compact {
+  gap: 5px;
+  padding: 10px;
 }
 
 .panel-cell:hover {
@@ -395,9 +547,15 @@ onBeforeUnmount(() => {
 }
 
 .cell-value {
-  font-size: 20px;
+  font-size: 19px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+
+.cell-value.small {
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
 .cell-meter {
@@ -413,7 +571,7 @@ onBeforeUnmount(() => {
   border-radius: 999px;
   background: linear-gradient(90deg, var(--primary), #5b8def);
   transform-origin: left;
-  animation: grow 1.1s var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
+  animation: grow 1.1s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .cell-meter.warm i {
@@ -428,16 +586,49 @@ onBeforeUnmount(() => {
 /* 服务器终端 */
 .terminal {
   display: flex;
+  flex-direction: column;
+  padding: 0;
   background: #0f172a;
+}
+
+.term-subtabs {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 9px 14px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: #141e33;
+}
+
+.term-subtabs span {
+  padding: 5px 10px;
+  border-radius: 6px 6px 0 0;
+  color: #8b95a5;
+  font-size: 11px;
+  font-family: "Cascadia Mono", Consolas, monospace;
+}
+
+.term-subtabs .on {
+  background: #0f172a;
+  color: #93c5fd;
+}
+
+.term-badge {
+  margin-left: auto;
+  border-radius: 5px !important;
+  background: rgba(134, 239, 172, 0.12);
+  color: #86efac !important;
+  font-size: 10px !important;
 }
 
 .term-body {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  font-size: 12.5px;
-  line-height: 1.6;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.55;
   width: 100%;
+  padding: 14px 16px;
 }
 
 .term-line {
@@ -563,19 +754,215 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
+/* 实用工具预览 */
+.mini-tool-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 10px;
+}
+
+.mini-tool-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.mini-tool-count {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.mini-tool-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.mini-tool {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-soft);
+  transition: border-color 200ms ease, transform 200ms ease;
+}
+
+.mini-tool:hover {
+  border-color: rgba(47, 111, 237, 0.35);
+  transform: translateY(-1px);
+}
+
+.mini-tool-badge {
+  flex: none;
+  min-width: 26px;
+  height: 22px;
+  padding: 0 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 6px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 9.5px;
+  font-weight: 600;
+}
+
+.mini-tool-name {
+  font-size: 11px;
+  color: var(--text-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 桌面效率 */
+.eff-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1.25fr) minmax(0, 0.85fr);
+  gap: 10px;
+}
+
+.eff-palette {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-soft);
+}
+
+.eff-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.eff-placeholder {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eff-search kbd {
+  padding: 1px 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-family: inherit;
+  font-size: 9px;
+  color: var(--text-3);
+}
+
+.eff-result {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: #fff;
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.eff-result.active {
+  border-color: rgba(47, 111, 237, 0.35);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.eff-result span {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--bg-soft);
+  color: var(--text-3);
+  font-size: 9.5px;
+}
+
+.eff-widget {
+  padding: 10px;
+  border-radius: 10px;
+  background: #111a24;
+  color: #e6edf5;
+}
+
+.eff-widget-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+  color: #6ba1ff;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.eff-widget-top .mono {
+  color: #9fb2c6;
+  font-weight: 400;
+}
+
+.eff-widget-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.eff-widget-grid div {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 6px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.eff-widget-grid em {
+  color: #8ba0b6;
+  font-size: 9.5px;
+  font-style: normal;
+}
+
+.eff-widget-grid b {
+  font-size: 12px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.eff-tags {
+  margin-top: 12px;
+  color: var(--text-3);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
 /* 纯本地 */
 .local-mini {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 14px;
+  gap: 12px;
   height: 100%;
 }
 
 .local-mini .lock {
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   color: var(--accent);
 }
 
@@ -593,11 +980,11 @@ onBeforeUnmount(() => {
 }
 
 .mini-file {
-  padding: 10px 14px;
+  padding: 9px 14px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--panel-soft);
-  font-size: 13px;
+  font-size: 12.5px;
   color: var(--text-2);
 }
 
@@ -617,11 +1004,13 @@ onBeforeUnmount(() => {
   position: relative;
   flex: 1;
   height: 42px;
+  padding: 0 2px;
   border: none;
   background: transparent;
   color: var(--text-2);
-  font-size: 13px;
+  font-size: 12px;
   cursor: pointer;
+  white-space: nowrap;
   transition: color 260ms ease, background 260ms ease;
 }
 
@@ -648,7 +1037,7 @@ onBeforeUnmount(() => {
   height: 2px;
   background: var(--primary);
   transform-origin: left;
-  animation: tab-progress 3.6s linear;
+  animation: tab-progress 3.8s linear;
 }
 
 @keyframes tab-progress {
@@ -722,6 +1111,12 @@ onBeforeUnmount(() => {
 .active .reveal:nth-child(4) { transition-delay: 220ms; }
 .active .reveal:nth-child(5) { transition-delay: 280ms; }
 .active .reveal:nth-child(6) { transition-delay: 340ms; }
+
+@media (max-width: 960px) {
+  .hero-stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
 
 @media (max-width: 860px) {
   .hero-inner {

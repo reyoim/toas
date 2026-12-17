@@ -9,6 +9,8 @@ const tools = [
   { key: 'radix', t: '进制转换', d: '二 / 八 / 十 / 十六进制互转，支持大整数与负数。' },
   { key: 'unit', t: '单位转换', d: '长度、重量、体积、温度常用单位一键换算。' }
 ]
+
+const extraToolsText = '文本 / JSON 对比、正则测试、哈希计算、剪贴板历史、便签、取色器、批量重命名、重复文件查找、空目录清理'
 </script>
 
 <template>
@@ -17,8 +19,9 @@ const tools = [
       <div class="tools-layout">
         <div class="tools-copy">
           <span class="eyebrow reveal">实用工具</span>
-          <h2 class="section-title reveal">随手可用，<br /><span class="hl-bg">开发小工具</span></h2>
-          <p class="section-lead reveal">格式化、编码、进制与单位转换，常用工具内置即开即用。</p>
+          <h2 class="section-title reveal">开发与文件<br /><span class="hl-bg">常用小工具</span></h2>
+          <p class="section-lead reveal">包含格式化、编码转换、对比、正则、哈希等 13 项工具，打开就能用。</p>
+          <p class="extra-tools reveal" style="--d: 120ms">另外还有{{ extraToolsText }}，全部在本机运行。</p>
         </div>
 
         <div class="tools-grid">
@@ -37,7 +40,7 @@ const tools = [
             <div class="json-code mono">
               <span class="ln"><b>1</b><em>{</em></span>
               <span class="ln"><b>2</b>  <i class="k">"name"</i><em>:</em> <i class="s">"ToAS"</i><em>,</em></span>
-              <span class="ln"><b>3</b>  <i class="k">"version"</i><em>:</em> <i class="n">1</i><em>,</em></span>
+              <span class="ln"><b>3</b>  <i class="k">"version"</i><em>:</em> <i class="s">"1.0.7b"</i><em>,</em></span>
               <span class="ln"><b>4</b>  <i class="k">"local"</i><em>:</em> <i class="b">true</i></span>
               <span class="ln"><b>5</b><em>}</em></span>
             </div>
@@ -152,7 +155,14 @@ const tools = [
 }
 
 .tools-copy .section-lead {
-  max-width: 320px;
+  max-width: 340px;
+}
+
+.extra-tools {
+  max-width: 360px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 1.8;
 }
 
 .hl-bg {

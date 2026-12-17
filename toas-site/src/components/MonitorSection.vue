@@ -6,12 +6,17 @@ const props = defineProps({
 })
 
 const customs = [
-  { t: '编辑卡片内容', d: '每张卡片可在多种内容模式间自由切换' },
-  { t: '全屏监控', d: '一键进入全屏 IOnly 模式，专注查看状态' },
-  { t: '布局导入 / 导出', d: '布局保存为 .iolyt 文件，支持导入导出' }
+  { t: '自由卡片布局', d: '多区域自定义布局，卡片内容与尺寸自由切换' },
+  { t: '扩展监测卡片', d: '网速、进程占用、电池状态、风扇与显卡温度' },
+  { t: '历史趋势回看', d: '按分钟记录最近 7 天数据，支持按小时 / 天查看曲线' },
+  { t: '阈值告警与全屏', d: '持续超阈值自动提醒，一键进入全屏 IOnly 模式' }
 ]
 
+// 卡片内容自动切换周期，用于同步进度条动画
+const CYCLE_MS = 3200
 const activeSet = ref(0)
+// 每次重新计时更换 key，让进度条动画从头播放
+const cycleKey = ref(0)
 let cycleTimer = null
 
 function stopCycle() {
@@ -23,9 +28,15 @@ function stopCycle() {
 
 function startCycle() {
   stopCycle()
+  cycleKey.value += 1
   cycleTimer = setInterval(() => {
     activeSet.value = (activeSet.value + 1) % cardSets.length
-  }, 3200)
+    cycleKey.value += 1
+  }, CYCLE_MS)
+}
+
+function onSelectChange() {
+  if (props.active) startCycle()
 }
 
 watch(
@@ -43,6 +54,25 @@ watch(
 
 onUnmounted(stopCycle)
 
+// 将数值序列映射为 0-100 x 0-32 的折线坐标
+function buildLine(values) {
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const span = max - min || 1
+  return values
+    .map((value, index) => {
+      const x = (index / (values.length - 1)) * 100
+      const y = 29 - ((value - min) / span) * 24
+      return `${x.toFixed(2)},${y.toFixed(2)}`
+    })
+    .join(' ')
+}
+
+function chartCard(label, value, color, values) {
+  const line = buildLine(values)
+  return { label, value, color, line, area: `0,32 ${line} 100,32` }
+}
+
 const cardSets = [
   {
     name: '基础指标',
@@ -56,19 +86,30 @@ const cardSets = [
   {
     name: '温度频率',
     cards: [
-      { label: 'CPU 频率', value: '3.2 GHz', width: 72, color: 'warm' },
-      { label: 'CPU 温度', value: '52°C', width: 52, color: 'warm' },
-      { label: 'GPU 频率', value: '1845 MHz', width: 68, color: 'purple' },
-      { label: 'GPU 温度', value: '61°C', width: 61, color: 'warm' }
+      chartCard('CPU 频率', '3.2 GHz', 'warm', [52, 58, 55, 63, 60, 68, 65, 72, 69, 76, 73, 78]),
+      chartCard('CPU 温度', '52°C', 'warm', [44, 47, 45, 50, 48, 53, 50, 55, 52, 56, 53, 52]),
+      chartCard('GPU 频率', '1845 MHz', 'purple', [38, 46, 44, 56, 53, 62, 58, 68, 64, 72, 66, 70]),
+      chartCard('GPU 温度', '61°C', 'warm', [48, 52, 50, 56, 53, 60, 57, 63, 59, 65, 62, 61])
+    ]
+  },
+  {
+    name: '扩展监测',
+    cards: [
+      chartCard('实时网速', '12.4 MB/s', 'green', [22, 30, 26, 38, 34, 46, 40, 52, 45, 56, 48, 60]),
+      { label: '电池电量', value: '86%', width: 86, color: 'green' },
+      { label: 'CPU 进程', value: '128 个', plain: true },
+      { label: '风扇转速', value: '1420 RPM', plain: true }
     ]
   },
   {
     name: '系统信息',
-    cards: [
-      { label: '系统运行', value: '3 天 14 小时', plain: true },
-      { label: '应用运行', value: '12 小时', plain: true },
-      { label: '系统版本', value: 'Windows 11', plain: true },
-      { label: '局域网 IP', value: '192.168.1.10', plain: true }
+    bars: [
+      { k: '主机名', v: 'TOAS-PC' },
+      { k: '操作系统', v: 'Windows 11 专业版' },
+      { k: '局域网 IP', v: '192.168.1.10' },
+      { k: '系统运行', v: '3 天 14 小时' },
+      { k: '应用运行', v: '12 小时' },
+      { k: 'CPU 型号', v: 'Intel Core Ultra 270K' }
     ]
   }
 ]
@@ -79,8 +120,8 @@ const cardSets = [
     <div class="fp-inner monitor-grid">
       <div class="monitor-copy">
         <span class="eyebrow reveal">IOnly 监测</span>
-        <h2 class="section-title title-underline reveal">全屏监控，硬件状态尽收眼底</h2>
-        <p class="section-lead reveal">CPU、GPU、内存、磁盘、网络等指标实时刷新，卡片样式自由切换。</p>
+        <h2 class="section-title title-underline reveal">把硬件状态放在一屏里</h2>
+        <p class="section-lead reveal">CPU、GPU、内存、磁盘、网速、进程与温度实时刷新，可查看最近 7 天的历史曲线，也能设置超阈值提醒。</p>
 
         <ul class="custom-list">
           <li v-for="(c, i) in customs" :key="c.t" class="reveal" :style="{ '--d': i * 60 + 'ms' }">
@@ -99,26 +140,53 @@ const cardSets = [
           <span class="live"><i></i>实时</span>
           <label class="mode-switch">
             <span class="mode-label">卡片内容</span>
-            <select v-model="activeSet" class="mode-select">
+            <select v-model="activeSet" class="mode-select" @change="onSelectChange">
               <option v-for="(s, i) in cardSets" :key="s.name" :value="i">{{ s.name }}</option>
             </select>
           </label>
         </div>
 
+        <div class="cycle-bar" aria-hidden="true">
+          <i v-if="active" :key="cycleKey" :style="{ animationDuration: CYCLE_MS + 'ms' }"></i>
+        </div>
+
         <div class="dash-body">
           <transition name="dash-switch" mode="out-in">
-            <div :key="activeSet" class="dash-grid">
-              <div v-for="c in cardSets[activeSet].cards" :key="c.label" class="dash-cell" :class="{ plain: c.plain }">
-                <span class="cell-label">{{ c.label }}</span>
-                <span class="cell-value">{{ c.value }}</span>
-                <div v-if="!c.plain" class="cell-meter" :class="c.color"><i :style="{ width: c.width + '%' }"></i></div>
-              </div>
+            <div :key="activeSet" class="dash-grid" :class="{ bars: cardSets[activeSet].bars }">
+              <template v-if="cardSets[activeSet].bars">
+                <div v-for="b in cardSets[activeSet].bars" :key="b.k" class="dash-bar-item">
+                  <span class="bar-k">{{ b.k }}</span>
+                  <span class="bar-v truncate" :title="b.v">{{ b.v }}</span>
+                </div>
+              </template>
+              <template v-else>
+                <div v-for="c in cardSets[activeSet].cards" :key="c.label" class="dash-cell" :class="{ plain: c.plain, chart: c.line }">
+                  <span class="cell-label">{{ c.label }}</span>
+                  <span class="cell-value">{{ c.value }}</span>
+                  <div v-if="c.line" class="cell-spark" :class="c.color">
+                    <svg viewBox="0 0 100 32" preserveAspectRatio="none">
+                      <polygon :points="c.area" fill="currentColor" opacity="0.12" />
+                      <polyline
+                        :points="c.line"
+                        fill="none"
+                        stroke="currentColor"
+                        stroke-width="1.5"
+                        stroke-linejoin="round"
+                        stroke-linecap="round"
+                        vector-effect="non-scaling-stroke"
+                        pathLength="100"
+                      />
+                    </svg>
+                  </div>
+                  <div v-else-if="!c.plain" class="cell-meter" :class="c.color"><i :style="{ width: c.width + '%' }"></i></div>
+                </div>
+              </template>
             </div>
           </transition>
         </div>
 
         <div class="dash-cta">
-          <router-link to="/download" class="btn primary">全部样式请下载工具箱</router-link>
+          <router-link to="/download" class="btn primary">下载后自定义卡片样式</router-link>
         </div>
       </div>
     </div>
@@ -282,6 +350,27 @@ const cardSets = [
   border-color: var(--primary);
 }
 
+.cycle-bar {
+  height: 2px;
+  background: var(--bg-soft);
+  overflow: hidden;
+}
+
+.cycle-bar i {
+  display: block;
+  height: 100%;
+  background: var(--primary);
+  transform-origin: left;
+  animation-name: cycle-progress;
+  animation-timing-function: linear;
+  animation-fill-mode: both;
+}
+
+@keyframes cycle-progress {
+  from { transform: scaleX(0); }
+  to { transform: scaleX(1); }
+}
+
 .dash-body {
   height: 244px;
 }
@@ -291,6 +380,52 @@ const cardSets = [
   grid-template-columns: repeat(2, 1fr);
   gap: 12px;
   padding: 16px;
+}
+
+.dash-grid.bars {
+  grid-template-columns: 1fr;
+  grid-template-rows: repeat(6, minmax(0, 1fr));
+  gap: 6px;
+  padding: 14px 16px;
+}
+
+.dash-bar-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 0;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-soft);
+  font-size: 12.5px;
+}
+
+.monitor.active .dash-bar-item {
+  animation: cell-in 440ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.monitor.active .dash-bar-item:nth-child(1) { animation-delay: 30ms; }
+.monitor.active .dash-bar-item:nth-child(2) { animation-delay: 70ms; }
+.monitor.active .dash-bar-item:nth-child(3) { animation-delay: 110ms; }
+.monitor.active .dash-bar-item:nth-child(4) { animation-delay: 150ms; }
+.monitor.active .dash-bar-item:nth-child(5) { animation-delay: 190ms; }
+.monitor.active .dash-bar-item:nth-child(6) { animation-delay: 230ms; }
+
+.bar-k {
+  flex: none;
+  color: var(--text-3);
+}
+
+.bar-v {
+  min-width: 0;
+  color: var(--text);
+  font-weight: 500;
+  text-align: right;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .dash-cell {
@@ -323,6 +458,46 @@ const cardSets = [
 .dash-cell.plain {
   justify-content: center;
   gap: 6px;
+}
+
+.dash-cell.chart {
+  gap: 4px;
+  padding: 12px 14px;
+}
+
+.dash-cell.chart .cell-label {
+  line-height: 1.3;
+}
+
+.dash-cell.chart .cell-value {
+  line-height: 1.2;
+}
+
+.cell-spark {
+  flex: 1;
+  min-height: 0;
+  color: var(--primary);
+}
+
+.cell-spark.warm { color: #f59e0b; }
+.cell-spark.purple { color: #7c5cf0; }
+.cell-spark.green { color: var(--accent); }
+
+.cell-spark svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.monitor.active .cell-spark polyline {
+  stroke-dasharray: 100;
+  stroke-dashoffset: 100;
+  animation: draw-line 900ms cubic-bezier(0.22, 1, 0.36, 1) 120ms both;
+}
+
+@keyframes draw-line {
+  to { stroke-dashoffset: 0; }
 }
 
 .cell-label {

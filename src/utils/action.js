@@ -4,8 +4,14 @@ export const ACTION_TYPES = [
   { value: 'none', label: '无动作' },
   { value: 'url', label: '打开网址' },
   { value: 'command', label: '执行命令' },
+  { value: 'powershell', label: 'PowerShell' },
+  { value: 'python', label: 'Python' },
   { value: 'app', label: '打开程序' },
   { value: 'killApp', label: '关闭程序' },
+  { value: 'notify', label: '系统通知' },
+  { value: 'sound', label: '播放提示音' },
+  { value: 'http', label: '发送请求' },
+  { value: 'writeFile', label: '写文件' },
   { value: 'wait', label: '等待' },
   { value: 'stopKeep', label: '结束保持运行' }
 ]
@@ -26,11 +32,21 @@ export function normalizeAction(action) {
   // 兼容旧快捷命令数据（只有 command 字段）
   if (!type && source.command) type = 'command'
   const value = source.value !== undefined ? source.value : source.command
+  const normalizedType = ACTION_TYPES.some((item) => item.value === type) ? type : 'none'
+  const rawUnit = String(source.unit || '').trim()
+  // 等待步骤支持秒/毫秒；旧数据没有 unit 字段时按毫秒处理，新建步骤默认秒
+  const unit = rawUnit === 's' || rawUnit === 'ms' ? rawUnit : normalizedType === 'wait' ? 'ms' : 's'
   return {
-    type: ACTION_TYPES.some((item) => item.value === type) ? type : 'none',
+    type: normalizedType,
     value: cleanActionValue(value),
-    keepRunning: Boolean(source.keepRunning)
+    content: String(source.content ?? '').replace(/[\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ''),
+    keepRunning: Boolean(source.keepRunning),
+    unit
   }
+}
+
+export function actionUnitLabel(unit) {
+  return unit === 'ms' ? '毫秒' : '秒'
 }
 
 export async function runAction(action) {

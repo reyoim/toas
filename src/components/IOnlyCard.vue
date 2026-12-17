@@ -2,11 +2,13 @@
 import { formatBytes, formatDuration, formatFrequencyMhz, formatTemperature, pad } from '../utils/format'
 import { eventOccursOnDate, formatEventFrequency, formatTriggerMode } from '../utils/events'
 import { serverSession, setServerConnected } from '../utils/serverSession'
-import { actionTypeLabel, normalizeAction } from '../utils/action'
+import { actionTypeLabel, actionUnitLabel, normalizeAction } from '../utils/action'
 import { showDialog } from '../utils/dialog'
 import CommandField from './CommandField.vue'
 import ActionInput from './ActionInput.vue'
 import ActionRunner from './ActionRunner.vue'
+import LogDetailModal from './LogDetailModal.vue'
+import HistoryTrendModal from './HistoryTrendModal.vue'
 
 const METRIC_META = {
   cpuFrequency: { label: 'CPU 频率', unit: '频率', format: (v) => formatFrequencyMhz(v), color: '#2f6fed' },
@@ -19,7 +21,7 @@ const CALENDAR_WEEKDAYS = ['一', '二', '三', '四', '五', '六', '日']
 
 export default {
   name: 'IOnlyCard',
-  components: { CommandField, ActionInput, ActionRunner },
+  components: { CommandField, ActionInput, ActionRunner, LogDetailModal, HistoryTrendModal },
   props: {
     slotKey: { type: String, required: true },
     mode: { type: String, default: 'empty' },
@@ -63,6 +65,7 @@ export default {
       serverConfigOpen: false,
       serverForm: { id: '', name: '', host: '', port: 22, username: 'root', password: '' },
       terminalText: '',
+      sshSessionId: '',
       command: '',
       commandHistory: [],
       historyIndex: -1,
@@ -74,6 +77,15 @@ export default {
       editingCommandIndex: null,
       editingCommand: { label: '', steps: [] },
       editorSnapshot: '',
+      commandStepKeys: [],
+      commandStepKeySeed: 0,
+      draggingCommandStep: null,
+      dragOverCommandStep: null,
+      logDetailOpen: false,
+      selectedLog: null,
+      historySamples: [],
+      historyOpen: false,
+      killingPid: null,
       commandResult: null,
       commandResultTimer: null
     }
@@ -94,7 +106,7 @@ export default {
     todayEvents() {
       const todayKey = this.dateKey(new Date())
       return this.diaries
-        .filter((event) => eventOccursOnDate(event, todayKey))
+        .filter((event) => event.triggerMode !== 'condition' && eventOccursOnDate(event, todayKey))
         .slice()
         .sort((a, b) => String(a.time).localeCompare(String(b.time)))
     },
@@ -227,7 +239,7 @@ export default {
       for (let day = 1; day <= daysInMonth; day += 1) {
         const date = new Date(year, month, day)
         const key = this.dateKey(date)
-        const count = this.diaries.filter((event) => eventOccursOnDate(event, key)).length
+        const count = this.diaries.filter((event) => event.triggerMode !== 'condition' && eventOccursOnDate(event, key)).length
         cells.push({ day, other: false, key, today: key === today, count })
       }
       let nextDay = 1
@@ -268,6 +280,61 @@ export default {
         temp: status ? formatTemperature(status.gpuTemperature) : '—'
       }
     },
+    networkSpeed() {
+      const speed = this.status?.networkSpeed || {}
+      return {
+        down: Math.max(0, Number(speed.down) || 0),
+        up: Math.max(0, Number(speed.up) || 0)
+      }
+    },
+    processList() {
+      const list = Array.isArray(this.status?.processes) ? this.status.processes : []
+      return list.slice(0, 5)
+    },
+    batteryInfo() {
+      const battery = this.status?.battery
+      if (!battery) return null
+      const codes = {
+        1: '电池供电中',
+        2: '已连接电源',
+        3: '已充满',
+        4: '电量偏低',
+        5: '电量严重不足',
+        6: '正在充电',
+        7: '正在充电',
+        8: '正在充电',
+        9: '未知状态',
+        10: '未知状态',
+        11: '部分充电'
+      }
+      return {
+        percent: Math.max(0, Math.min(100, Number(battery.percent) || 0)),
+        charging: Boolean(battery.charging),
+        statusText: codes[Number(battery.status)] || '电池状态未知',
+        fan: this.status?.fanSpeed ? `${this.status.fanSpeed} RPM` : '—'
+      }
+    },
+    historyPreview() {
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000
+      const list = this.historySamples
+        .filter((item) => Number(item?.t) >= cutoff && Number.isFinite(Number(item?.cpuUsage)))
+        .sort((a, b) => Number(a.t) - Number(b.t))
+      if (!list.length) return null
+      const values = list.map((item) => Math.max(0, Math.min(100, Number(item.cpuUsage))))
+      const coords = values.map((value, index) => {
+        const x = values.length > 1 ? (index / (values.length - 1)) * 100 : 50
+        const y = 35 - (value / 100) * 30
+        return `${x.toFixed(1)},${y.toFixed(1)}`
+      })
+      const average = values.reduce((sum, value) => sum + value, 0) / values.length
+      return {
+        points: coords.join(' '),
+        area: `0,36 ${coords.join(' ')} 100,36`,
+        avg: Math.round(average),
+        max: Math.round(Math.max(...values)),
+        count: values.length
+      }
+    },
     // 下一事件：在最近 8 天内查找尚未到达的定时触发事件
     nextEventInfo() {
       // 引用时钟文本，使倒计时随每秒刷新重新计算
@@ -275,7 +342,7 @@ export default {
       const now = new Date()
       let next = null
       this.diaries.forEach((event) => {
-        if (!event.enabled || event.triggerMode === 'click') return
+        if (!event.enabled || event.triggerMode === 'click' || event.triggerMode === 'condition') return
         const time = String(event.time || '')
         if (!/^\d{1,2}:\d{2}/.test(time)) return
         const [hour, minute, second = 0] = time.split(':').map(Number)
@@ -309,6 +376,7 @@ export default {
     mode: {
       handler(value) {
         if (value === 'server') this.loadServerConfig()
+        if (value === 'history') this.loadHistory()
       },
       immediate: true
     },
@@ -318,8 +386,18 @@ export default {
   },
   mounted() {
     this.api = window.electronAPI
-    this.stopSshOutput = this.api?.onSshOutput?.((text) => this.appendTerminal(text))
-    this.stopSshClosed = this.api?.onSshClosed?.(() => {
+    this.stopSshOutput = this.api?.onSshOutput?.((payload) => {
+      if (payload && typeof payload === 'object') {
+        if (this.sshSessionId && payload.sessionId !== this.sshSessionId) return
+        this.appendTerminal(payload.data)
+      } else {
+        this.appendTerminal(payload)
+      }
+    })
+    this.stopSshClosed = this.api?.onSshClosed?.((payload) => {
+      const sessionId = payload && typeof payload === 'object' ? payload.sessionId : ''
+      if (sessionId && this.sshSessionId && sessionId !== this.sshSessionId) return
+      this.sshSessionId = ''
       setServerConnected(false)
       this.appendTerminal('\n[连接已关闭]\n')
     })
@@ -330,12 +408,17 @@ export default {
     this.resizeObserver.observe(this.$refs.root)
     this.loadCommandHistory()
     if (this.mode === 'server') this.loadServerConfig()
+    if (this.mode === 'history') this.loadHistory()
+    this.historyTimer = setInterval(() => {
+      if (this.mode === 'history') this.loadHistory()
+    }, 60000)
   },
   beforeUnmount() {
     this.stopSshOutput?.()
     this.stopSshClosed?.()
     this.resizeObserver?.disconnect()
     if (this.commandResultTimer) clearTimeout(this.commandResultTimer)
+    if (this.historyTimer) clearInterval(this.historyTimer)
   },
   methods: {
     pad,
@@ -349,6 +432,48 @@ export default {
     },
     isToday(event) {
       return eventOccursOnDate(event, this.dateKey(new Date()))
+    },
+    formatSpeed(bytes) {
+      const value = Math.max(0, Number(bytes) || 0)
+      if (value < 1024) return `${Math.round(value)} B/s`
+      if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB/s`
+      return `${(value / 1024 / 1024).toFixed(2)} MB/s`
+    },
+    async loadHistory() {
+      try {
+        const list = await this.api?.getHistory?.()
+        this.historySamples = Array.isArray(list) ? list : []
+      } catch {
+        this.historySamples = []
+      }
+    },
+    openHistory() {
+      this.loadHistory()
+      this.historyOpen = true
+    },
+    async killProcess(proc) {
+      if (!proc || this.killingPid) return
+      const confirmed = await showDialog({
+        title: '结束进程',
+        message: `确定结束进程 ${proc.name}（PID ${proc.pid}）吗？未保存的数据可能会丢失。`,
+        confirmText: '结束进程',
+        cancelText: '取消'
+      })
+      if (!confirmed) return
+      this.killingPid = proc.pid
+      try {
+        const result = await this.api?.killProcess?.(proc.pid)
+        if (!result?.ok) {
+          await showDialog({
+            title: '结束进程失败',
+            message: result?.error || '无法结束该进程，可能需要管理员权限',
+            confirmText: '知道了',
+            cancelText: '取消'
+          })
+        }
+      } finally {
+        this.killingPid = null
+      }
     },
     eventDateLabel(event) {
       if (!event) return ''
@@ -421,11 +546,16 @@ export default {
     onEventClick(event) {
       this.$emit('click-event', event)
     },
+    openLogDetail(log) {
+      if (!log) return
+      this.selectedLog = log
+      this.logDetailOpen = true
+    },
     // ---------- 快捷命令 ----------
     openCommandsConfig() {
       this.commandDraft = this.commandButtons.map((item) => ({
         label: item.label,
-        steps: item.steps.length ? item.steps.map((step) => ({ ...step })) : [{ type: 'command', value: '', keepRunning: false }]
+        steps: item.steps.length ? item.steps.map((step) => ({ ...step })) : [{ type: 'command', value: '', content: '', keepRunning: false, unit: 's' }]
       }))
       this.commandsSnapshot = JSON.stringify(this.commandDraft)
       this.editingCommandIndex = null
@@ -452,8 +582,16 @@ export default {
       const steps = Array.isArray(item.steps) ? item.steps : []
       const active = steps.filter((step) => step.type !== 'none' && (String(step.value || '').trim() || step.type === 'wait'))
       if (!active.length) return '未设置动作'
-      if (active.length === 1) return `${actionTypeLabel(active[0].type)}：${active[0].value || '—'}`
+      if (active.length === 1) {
+        const step = active[0]
+        const value = step.type === 'wait' ? `${step.value || '—'} ${actionUnitLabel(step.unit)}` : step.value || '—'
+        return `${actionTypeLabel(step.type)}：${value}`
+      }
       return `分步执行 · ${active.length} 步`
+    },
+    nextCommandStepKey() {
+      this.commandStepKeySeed += 1
+      return `command-step-${this.commandStepKeySeed}`
     },
     openCommandEditor(index) {
       const item = this.commandDraft[index]
@@ -461,8 +599,12 @@ export default {
       this.editingCommandIndex = index
       this.editingCommand = {
         label: item.label,
-        steps: item.steps.length ? item.steps.map((step) => ({ ...step })) : [{ type: 'command', value: '', keepRunning: false }]
+        steps: item.steps.length ? item.steps.map((step) => ({ ...step })) : [{ type: 'command', value: '', content: '', keepRunning: false, unit: 's' }]
       }
+      // 为步骤生成稳定 key，拖拽排序后复用组件时保持输入值正确
+      this.commandStepKeys = this.editingCommand.steps.map(() => this.nextCommandStepKey())
+      this.draggingCommandStep = null
+      this.dragOverCommandStep = null
       this.editorSnapshot = JSON.stringify(this.editingCommand)
     },
     async closeCommandEditor() {
@@ -479,7 +621,8 @@ export default {
     },
     addCommandStep() {
       if (!Array.isArray(this.editingCommand.steps)) this.editingCommand.steps = []
-      this.editingCommand.steps.push({ type: 'command', value: '', keepRunning: false })
+      this.editingCommand.steps.push({ type: 'command', value: '', keepRunning: false, unit: 's' })
+      this.commandStepKeys.push(this.nextCommandStepKey())
     },
     async removeCommandStep(index) {
       if (!Array.isArray(this.editingCommand.steps) || this.editingCommand.steps.length <= 1) return
@@ -493,6 +636,49 @@ export default {
       })
       if (!confirmed) return
       this.editingCommand.steps.splice(index, 1)
+      if (Array.isArray(this.commandStepKeys)) this.commandStepKeys.splice(index, 1)
+    },
+    onCommandStepDragStart(index, event) {
+      if (!Array.isArray(this.editingCommand.steps) || this.editingCommand.steps.length <= 1) return
+      this.draggingCommandStep = index
+      this.dragOverCommandStep = index
+      if (event?.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move'
+        try {
+          event.dataTransfer.setData('text/plain', String(index))
+        } catch {
+          // 某些环境禁止写入拖拽数据时忽略，仍使用内部索引排序
+        }
+      }
+    },
+    onCommandStepDragOver(index, event) {
+      if (this.draggingCommandStep === null) return
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+      this.dragOverCommandStep = index
+    },
+    onCommandStepDrop(index, event) {
+      event.preventDefault()
+      this.moveCommandStep(index)
+    },
+    onCommandStepDragEnd() {
+      this.draggingCommandStep = null
+      this.dragOverCommandStep = null
+    },
+    moveCommandStep(targetIndex) {
+      const fromIndex = this.draggingCommandStep
+      this.draggingCommandStep = null
+      this.dragOverCommandStep = null
+      const steps = this.editingCommand.steps
+      if (!Array.isArray(steps) || fromIndex === null || fromIndex === targetIndex) return
+      if (fromIndex < 0 || fromIndex >= steps.length) return
+      const [moved] = steps.splice(fromIndex, 1)
+      const insertAt = Math.max(0, Math.min(steps.length, targetIndex))
+      steps.splice(insertAt, 0, moved)
+      if (Array.isArray(this.commandStepKeys) && this.commandStepKeys.length === steps.length) {
+        const [movedKey] = this.commandStepKeys.splice(fromIndex, 1)
+        this.commandStepKeys.splice(insertAt, 0, movedKey)
+      }
     },
     saveCommandEditor() {
       const index = this.editingCommandIndex
@@ -502,7 +688,7 @@ export default {
       item.label = String(this.editingCommand.label || '').trim().slice(0, 20)
       item.steps = (Array.isArray(this.editingCommand.steps) ? this.editingCommand.steps : []).map((step) => {
         const action = normalizeAction(step)
-        return { type: action.type, value: action.value.slice(0, 500), keepRunning: action.keepRunning }
+        return { type: action.type, value: action.value.slice(0, 500), content: (action.content || '').slice(0, 4000), keepRunning: action.keepRunning, unit: action.unit }
       })
       this.editingCommandIndex = null
     },
@@ -514,7 +700,9 @@ export default {
           return {
             type: action.type,
             value: action.value.slice(0, 500),
-            keepRunning: action.keepRunning
+            content: (action.content || '').slice(0, 4000),
+            keepRunning: action.keepRunning,
+            unit: action.unit
           }
         })
       }))
@@ -564,9 +752,10 @@ export default {
         this.appendTerminal('[请填写服务器地址]\n')
         return
       }
+      const plain = JSON.parse(JSON.stringify(this.serverForm))
       const result = await this.api?.saveServerConfig?.({
-        ...this.serverForm,
-        port: Number(this.serverForm.port) || 22
+        ...plain,
+        port: Number(plain.port) || 22
       })
       if (!result?.ok) {
         this.appendTerminal(`[保存失败] ${result?.error || '未知错误'}\n`)
@@ -587,15 +776,20 @@ export default {
       this.connecting = true
       this.appendTerminal(`[正在连接 ${current.host}:${current.port || 22}…]\n`)
       const result = await this.api?.sshConnect?.({
+        sessionId: this.sshSessionId || `ionly-${Date.now()}`,
         id: current.id,
         name: current.name,
         host: current.host,
         port: Number(current.port) || 22,
         username: current.username || 'root',
-        password: current.password || ''
+        password: current.password || '',
+        authType: current.authType || 'password',
+        privateKey: current.privateKey || '',
+        passphrase: current.passphrase || ''
       })
       this.connecting = false
       if (result?.ok) {
+        this.sshSessionId = result.sessionId || this.sshSessionId
         setServerConnected(true)
         this.appendTerminal('[连接成功]\n')
       } else {
@@ -604,7 +798,8 @@ export default {
       }
     },
     async disconnectServer() {
-      await this.api?.sshDisconnect?.()
+      await this.api?.sshDisconnect?.(this.sshSessionId)
+      this.sshSessionId = ''
       setServerConnected(false)
       this.appendTerminal('\n[已断开连接]\n')
     },
@@ -629,7 +824,7 @@ export default {
         this.appendTerminal('[尚未连接服务器]\n')
         return
       }
-      const result = await this.api?.sshExec?.(command)
+      const result = await this.api?.sshExec?.(this.sshSessionId, command)
       if (!result?.ok) {
         this.appendTerminal(`[发送失败] ${result?.error || '未知错误'}\n`)
         return
@@ -667,7 +862,7 @@ export default {
       }
       if (event.key === 'Tab') {
         event.preventDefault()
-        this.api?.sshInput?.('\t')
+        this.api?.sshInput?.(this.sshSessionId, '\t')
         return
       }
       // Ctrl 组合键直接转发控制字符；有选中文本时保留复制行为
@@ -686,7 +881,7 @@ export default {
         }
         if (controlMap[key]) {
           event.preventDefault()
-          this.api?.sshInput?.(controlMap[key])
+          this.api?.sshInput?.(this.sshSessionId, controlMap[key])
         }
       }
     }
@@ -788,11 +983,31 @@ export default {
             </div>
             <input v-model="editingCommand.label" class="input command-label-input" :placeholder="`按钮 ${editingCommandIndex + 1} 名称`" maxlength="20" />
             <div class="command-steps">
-              <div v-for="(step, stepIndex) in editingCommand.steps" :key="stepIndex" class="command-step-row">
+              <div
+                v-for="(step, stepIndex) in editingCommand.steps"
+                :key="commandStepKeys[stepIndex] || stepIndex"
+                class="command-step-row"
+                :class="{
+                  dragging: draggingCommandStep === stepIndex,
+                  'drag-over': dragOverCommandStep === stepIndex && draggingCommandStep !== stepIndex
+                }"
+                @dragover="onCommandStepDragOver(stepIndex, $event)"
+                @drop="onCommandStepDrop(stepIndex, $event)"
+              >
+                <span
+                  class="command-step-drag"
+                  :class="{ disabled: editingCommand.steps.length <= 1 }"
+                  :draggable="editingCommand.steps.length > 1"
+                  title="拖拽调整步骤顺序"
+                  @dragstart="onCommandStepDragStart(stepIndex, $event)"
+                  @dragend="onCommandStepDragEnd"
+                >⋮⋮</span>
                 <span class="command-step-index">{{ stepIndex + 1 }}</span>
                 <ActionInput
                   v-model:type="step.type"
                   v-model:value="step.value"
+                  v-model:content="step.content"
+                  v-model:unit="step.unit"
                   v-model:keep-running="step.keepRunning"
                   :allow-stop-keep="false"
                   stacked
@@ -978,12 +1193,18 @@ export default {
       <template v-else-if="mode === 'logs'">
         <div class="log-panel scroll-area">
           <div v-if="!sortedLogs.length" class="empty">暂无触发记录</div>
-          <div v-for="log in sortedLogs" :key="log.id" class="log-line">
-            <span class="log-dot" :class="log.source === 'click' ? 'manual' : ''"></span>
+          <div
+            v-for="log in sortedLogs"
+            :key="log.id"
+            class="log-line clickable"
+            title="查看运行状态记录"
+            @click="openLogDetail(log)"
+          >
+            <span class="log-dot" :class="log.source === 'click' ? 'manual' : log.source === 'condition' ? 'condition' : ''"></span>
             <span class="log-time mono">{{ formatLogTime(log.at) }}</span>
             <span class="log-title truncate" :title="log.title">{{ log.title || '未命名事件' }}</span>
-            <span class="log-badge" :class="log.source === 'click' ? 'manual' : 'auto'">
-              {{ log.source === 'click' ? '手动' : '定时' }}
+            <span class="log-badge" :class="log.source === 'click' ? 'manual' : log.source === 'condition' ? 'condition' : 'auto'">
+              {{ log.source === 'click' ? '手动' : log.source === 'condition' ? '条件' : '定时' }}
             </span>
           </div>
         </div>
@@ -1161,6 +1382,98 @@ export default {
         </div>
       </template>
 
+      <!-- 实时网速 -->
+      <template v-else-if="mode === 'netSpeed'">
+        <div class="netspeed-panel">
+          <div class="netspeed-row down">
+            <span class="netspeed-arrow">↓</span>
+            <div class="netspeed-info">
+              <span class="stat-label">下载</span>
+              <span class="netspeed-value mono">{{ formatSpeed(networkSpeed.down) }}</span>
+            </div>
+          </div>
+          <div class="netspeed-row up">
+            <span class="netspeed-arrow">↑</span>
+            <div class="netspeed-info">
+              <span class="stat-label">上传</span>
+              <span class="netspeed-value mono">{{ formatSpeed(networkSpeed.up) }}</span>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- 进程占用 -->
+      <template v-else-if="mode === 'processes'">
+        <div class="process-panel scroll-area">
+          <div v-if="!processList.length" class="empty">正在读取进程信息…</div>
+          <div v-for="proc in processList" :key="proc.pid" class="process-row">
+            <span class="process-name truncate" :title="proc.name">{{ proc.name }}</span>
+            <span class="process-pid mono">{{ proc.pid }}</span>
+            <span class="process-cpu mono">{{ proc.cpuPercent }}%</span>
+            <span class="process-mem mono">{{ proc.memMB >= 1024 ? `${(proc.memMB / 1024).toFixed(2)} GB` : `${Math.round(proc.memMB)} MB` }}</span>
+            <button
+              class="mini-btn danger process-kill"
+              type="button"
+              :disabled="killingPid === proc.pid"
+              @click="killProcess(proc)"
+            >结束</button>
+          </div>
+        </div>
+      </template>
+
+      <!-- 电池状态 -->
+      <template v-else-if="mode === 'battery'">
+        <div v-if="batteryInfo" class="battery-panel">
+          <div class="battery-head">
+            <span class="battery-percent mono">{{ batteryInfo.percent }}%</span>
+            <span class="battery-status" :class="{ charging: batteryInfo.charging }">{{ batteryInfo.statusText }}</span>
+          </div>
+          <div class="progress">
+            <div class="progress-fill battery-fill" :class="{ charging: batteryInfo.charging }" :style="{ width: `${batteryInfo.percent}%` }"></div>
+          </div>
+          <div class="battery-fan">
+            <span class="stat-label">风扇转速</span>
+            <span class="mono">{{ batteryInfo.fan }}</span>
+          </div>
+        </div>
+        <div v-else class="empty">未检测到电池</div>
+      </template>
+
+      <!-- 历史趋势 -->
+      <template v-else-if="mode === 'history'">
+        <div class="history-panel">
+          <template v-if="historyPreview">
+            <div class="history-card">
+              <div class="history-card-head">
+                <span class="stat-label">CPU 使用率 · 24 小时</span>
+                <span class="history-avg mono">均 {{ historyPreview.avg }}%</span>
+              </div>
+              <svg class="spark history-spark" viewBox="0 0 100 36" preserveAspectRatio="none">
+                <polygon :points="historyPreview.area" fill="#2f6fed" opacity="0.12" />
+                <polyline
+                  :points="historyPreview.points"
+                  fill="none"
+                  stroke="#2f6fed"
+                  stroke-width="1.5"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                  vector-effect="non-scaling-stroke"
+                />
+              </svg>
+              <div class="history-foot">
+                <span class="muted">峰值 {{ historyPreview.max }}%</span>
+                <span class="muted">{{ historyPreview.count }} 个采样</span>
+              </div>
+            </div>
+            <button class="btn sm primary history-open" type="button" @click="openHistory">查看详细趋势</button>
+          </template>
+          <template v-else>
+            <div class="empty">暂无历史记录</div>
+            <button class="btn sm" type="button" @click="loadHistory">刷新</button>
+          </template>
+        </div>
+      </template>
+
       <!-- CPU / GPU 频率温度 -->
       <template v-else-if="isMetricMode">
         <div class="metric-panel">
@@ -1188,6 +1501,8 @@ export default {
         </div>
       </template>
     </div>
+    <LogDetailModal v-model:open="logDetailOpen" :log="selectedLog" />
+    <HistoryTrendModal v-model:open="historyOpen" :samples="historySamples" />
   </section>
 </template>
 
@@ -2290,6 +2605,14 @@ export default {
   background: #f7faff;
 }
 
+.log-line.clickable {
+  cursor: pointer;
+}
+
+.log-line.clickable:active {
+  background: #eef4ff;
+}
+
 .log-dot {
   width: 6px;
   height: 6px;
@@ -2302,6 +2625,11 @@ export default {
 .log-dot.manual {
   background: #2f6fed;
   box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.12);
+}
+
+.log-dot.condition {
+  background: #d97706;
+  box-shadow: 0 0 0 3px rgba(217, 119, 6, 0.12);
 }
 
 .log-time {
@@ -2336,6 +2664,211 @@ export default {
   color: #2f6fed;
   border-color: rgba(47, 111, 237, 0.2);
   background: rgba(47, 111, 237, 0.08);
+}
+
+.log-badge.condition {
+  color: #b45309;
+  border-color: rgba(217, 119, 6, 0.22);
+  background: rgba(217, 119, 6, 0.1);
+}
+
+/* ---------------- 网速 / 进程 / 电池 / 历史趋势 ---------------- */
+.netspeed-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  height: 100%;
+}
+
+.netspeed-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-soft);
+}
+
+.netspeed-arrow {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  font-size: 14px;
+  font-weight: 700;
+  flex: none;
+}
+
+.netspeed-row.down .netspeed-arrow {
+  color: #16a34a;
+  background: rgba(22, 163, 74, 0.12);
+}
+
+.netspeed-row.up .netspeed-arrow {
+  color: #2f6fed;
+  background: rgba(47, 111, 237, 0.12);
+}
+
+.netspeed-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.netspeed-value {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.process-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  height: 100%;
+  overflow-y: auto;
+}
+
+.process-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  background: var(--panel-soft);
+}
+
+.process-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.process-pid {
+  width: 46px;
+  text-align: right;
+  color: var(--text-3);
+  font-size: 11px;
+  flex: none;
+}
+
+.process-cpu {
+  width: 46px;
+  text-align: right;
+  color: #d97706;
+  font-weight: 600;
+  flex: none;
+}
+
+.process-mem {
+  width: 64px;
+  text-align: right;
+  color: var(--text-2);
+  font-size: 11px;
+  flex: none;
+}
+
+.process-kill {
+  flex: none;
+}
+
+.battery-panel {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 10px;
+  height: 100%;
+}
+
+.battery-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.battery-percent {
+  font-size: 28px;
+  font-weight: 700;
+  color: var(--text);
+  line-height: 1;
+}
+
+.battery-status {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.battery-status.charging {
+  color: #16a34a;
+}
+
+.battery-fill.charging {
+  background: linear-gradient(90deg, #16a34a, #34d399);
+}
+
+.battery-fan {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.history-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+}
+
+.history-card {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-soft);
+}
+
+.history-card-head,
+.history-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.history-avg {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--primary);
+}
+
+.history-spark {
+  min-height: 42px;
+}
+
+.history-foot {
+  font-size: 11px;
+}
+
+.history-open {
+  flex: none;
+  align-self: flex-start;
 }
 
 /* ---------------- 小卡片数据展示 ---------------- */
@@ -2746,6 +3279,54 @@ export default {
   display: flex;
   align-items: flex-start;
   gap: 6px;
+}
+
+.command-step-drag {
+  flex: none;
+  width: 14px;
+  margin-top: 3px;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 16px;
+  letter-spacing: -2px;
+  text-align: center;
+  cursor: grab;
+  user-select: none;
+  transition: color 0.16s ease;
+}
+
+.command-step-drag:hover {
+  color: var(--primary);
+}
+
+.command-step-drag:active {
+  cursor: grabbing;
+}
+
+.command-step-drag.disabled {
+  opacity: 0.3;
+  cursor: default;
+  pointer-events: none;
+}
+
+.command-step-row.dragging {
+  opacity: 0.45;
+}
+
+.command-step-row.drag-over {
+  background: rgba(47, 111, 237, 0.05);
+  border-radius: 8px;
+}
+
+.command-step-row.drag-over::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -4px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--primary);
 }
 
 .command-step-index {

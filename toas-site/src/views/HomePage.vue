@@ -1,15 +1,18 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, onMounted, nextTick } from 'vue'
+import { useRoute } from 'vue-router'
 import FullPage from '../components/FullPage.vue'
 import HeroSection from '../components/HeroSection.vue'
 import MonitorSection from '../components/MonitorSection.vue'
 import ServerSection from '../components/ServerSection.vue'
 import EventSection from '../components/EventSection.vue'
-import MoreSection from '../components/MoreSection.vue'
 import ToolsSection from '../components/ToolsSection.vue'
+import MoreSection from '../components/MoreSection.vue'
 import LocalSection from '../components/LocalSection.vue'
 import DownloadCtaSection from '../components/DownloadCtaSection.vue'
 
+const route = useRoute()
+const fpRef = ref(null)
 const active = ref(0)
 const count = 8
 const pageLabels = ['首页', 'IOnly', '服务器', '事件', '工具', '装机', '本地', '下载']
@@ -17,10 +20,18 @@ const pageLabels = ['首页', 'IOnly', '服务器', '事件', '工具', '装机'
 function onChange(index) {
   active.value = index
 }
+
+onMounted(async () => {
+  const page = Number(route.query.page)
+  if (Number.isInteger(page) && page > 0 && page < count) {
+    await nextTick()
+    fpRef.value?.goTo(page)
+  }
+})
 </script>
 
 <template>
-  <FullPage :count="count" :labels="pageLabels" @change="onChange">
+  <FullPage ref="fpRef" :count="count" :labels="pageLabels" @change="onChange">
     <HeroSection :active="active === 0" />
     <MonitorSection :active="active === 1" />
     <ServerSection :active="active === 2" />

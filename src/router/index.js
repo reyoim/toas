@@ -8,7 +8,9 @@ import EventDetailPage from '../views/EventDetailPage.vue'
 import HardwarePage from '../views/HardwarePage.vue'
 import ServerPage from '../views/ServerPage.vue'
 import ToolsPage from '../views/ToolsPage.vue'
+import StartupPage from '../views/StartupPage.vue'
 import SettingsPage from '../views/SettingsPage.vue'
+import MiniWidget from '../views/MiniWidget.vue'
 import { serverSession, setServerConnected, shouldConfirmServerLeave } from '../utils/serverSession'
 import { showDialog } from '../utils/dialog'
 
@@ -23,7 +25,9 @@ const routes = [
   { path: '/hardware', name: 'hardware', component: HardwarePage },
   { path: '/server', name: 'server', component: ServerPage },
   { path: '/tools', name: 'tools', component: ToolsPage },
+  { path: '/startup', name: 'startup', component: StartupPage },
   { path: '/settings', name: 'settings', component: SettingsPage },
+  { path: '/mini', name: 'mini', component: MiniWidget },
   { path: '/:pathMatch(.*)*', redirect: '/ionly' }
 ]
 

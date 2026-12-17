@@ -4,7 +4,23 @@ import { showDialog } from '../utils/dialog'
 import CommandField from '../components/CommandField.vue'
 
 function emptyServer() {
-  return { id: '', name: '', host: '', port: 22, username: 'root', password: '' }
+  return {
+    id: '',
+    name: '',
+    host: '',
+    port: 22,
+    username: 'root',
+    password: '',
+    authType: 'password',
+    privateKey: '',
+    passphrase: '',
+    keepAlive: true,
+    forwards: []
+  }
+}
+
+function makeTabId() {
+  return `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
 }
 
 export default {
@@ -14,221 +30,370 @@ export default {
     return {
       servers: [],
       defaultId: '',
-      activeId: '',
-      connecting: false,
-      terminalText: '',
-      command: '',
-      commandHistory: [],
-      historyIndex: -1,
+      activeServerId: '',
+      tabs: [],
+      activeTabId: '',
+      monitorList: [],
+      monitorTimer: null,
+      snippets: [],
+      snippetNameInput: '',
       formOpen: false,
       editing: false,
       form: emptyServer(),
       formError: '',
-      pendingDisconnect: false
+      pendingDisconnect: false,
+      copiedKey: '',
+      copiedTimer: null,
+      batchOpen: false,
+      batchIds: [],
+      batchCommand: '',
+      batchRunning: false,
+      batchResults: [],
+      batchError: '',
+      sftpOpen: false,
+      sftpPath: '',
+      sftpEntries: [],
+      sftpLoading: false,
+      sftpBusy: false,
+      sftpMessage: '',
+      sftpIsError: false,
+      sftpNewDir: ''
     }
   },
   computed: {
-    connected() {
-      return serverSession.connected
+    activeTab() {
+      return this.tabs.find((tab) => tab.id === this.activeTabId) || null
     },
     activeServer() {
-      return this.servers.find((item) => item.id === this.activeId) || null
+      return this.servers.find((item) => item.id === this.activeServerId) || null
     },
     defaultServer() {
       return this.servers.find((item) => item.id === this.defaultId) || null
+    },
+    connected() {
+      return this.tabs.some((tab) => tab.connected)
+    },
+    monitorCards() {
+      const map = {}
+      for (const item of this.monitorList) map[item.id] = item
+      return this.servers.map((server) => ({
+        ...server,
+        monitor: map[server.id] || null
+      }))
+    },
+    activeForwards() {
+      return this.activeTab?.forwards || []
     }
   },
   watch: {
-    terminalText() {
-      this.$nextTick(() => {
-        const el = this.$refs.terminal
-        if (el) el.scrollTop = el.scrollHeight
-      })
+    'activeTab.terminalText'() {
+      this.scrollTerminal()
+    },
+    activeTabId() {
+      this.scrollTerminal()
     }
   },
   async mounted() {
     this.api = window.electronAPI
-    this.stopSshOutput = this.api?.onSshOutput?.((text) => this.appendTerminal(text))
-    this.stopSshClosed = this.api?.onSshClosed?.(() => {
-      setServerConnected(false)
-      this.appendTerminal('\n[连接已关闭]\n')
+    this.stopSshOutput = this.api?.onSshOutput?.((payload) => {
+      if (!payload || typeof payload !== 'object') return
+      const tab = this.tabs.find((item) => item.id === payload.sessionId)
+      if (tab) this.appendTerminal(tab, payload.data)
+    })
+    this.stopSshClosed = this.api?.onSshClosed?.((payload) => {
+      const sessionId = payload && typeof payload === 'object' ? payload.sessionId : ''
+      const tab = this.tabs.find((item) => item.id === sessionId)
+      if (!tab) return
+      const wasActive = tab.connected || tab.connecting
+      tab.connected = false
+      tab.connecting = false
+      if (wasActive) this.appendTerminal(tab, '\n[连接已关闭]\n')
+      this.syncConnected()
     })
 
     await this.loadServers()
-    await this.loadHistory()
+    await this.loadSnippets()
+    await this.loadMonitor()
+    this.monitorTimer = setInterval(() => this.loadMonitor(), 5000)
 
     const settings = await this.api?.getSettings?.()
     const target = this.defaultServer || this.servers.find((item) => item.host)
+    if (target) this.activeServerId = target.id
     if (settings?.autoConnectServer !== false && target?.host) {
-      this.activeId = target.id
-      await this.connect()
+      await this.connectServer(target)
       // 自动连接过程中已离开页面
       if (this.pendingDisconnect) {
-        await this.api?.sshDisconnect?.()
+        for (const tab of this.tabs) {
+          await this.api?.sshDisconnect?.(tab.id)
+        }
         setServerConnected(false)
       }
-    } else if (target) {
-      this.activeId = target.id
     }
   },
   beforeUnmount() {
     this.stopSshOutput?.()
     this.stopSshClosed?.()
-    if (this.connecting) this.pendingDisconnect = true
+    clearInterval(this.monitorTimer)
+    clearTimeout(this.copiedTimer)
+    if (this.tabs.some((tab) => tab.connecting)) this.pendingDisconnect = true
   },
   methods: {
     async loadServers() {
       const state = await this.api?.getServerConfig?.()
       this.servers = Array.isArray(state?.servers) ? state.servers : []
       this.defaultId = state?.defaultId || ''
-      if (!this.servers.some((item) => item.id === this.activeId)) {
-        this.activeId = this.defaultId || this.servers[0]?.id || ''
+      if (!this.servers.some((item) => item.id === this.activeServerId)) {
+        this.activeServerId = this.defaultId || this.servers[0]?.id || ''
       }
     },
-    async loadHistory() {
-      const list = await this.api?.getCommandHistory?.()
-      this.commandHistory = Array.isArray(list) ? list : []
+    async loadSnippets() {
+      const list = await this.api?.getSnippets?.()
+      this.snippets = Array.isArray(list) ? list : []
     },
-    appendTerminal(text) {
+    async loadMonitor() {
+      const list = await this.api?.getServerMonitor?.()
+      if (Array.isArray(list)) this.monitorList = list
+    },
+    async refreshMonitor() {
+      const list = await this.api?.refreshServerMonitor?.()
+      if (Array.isArray(list)) this.monitorList = list
+    },
+    syncConnected() {
+      const hasConnected = this.tabs.some((tab) => tab.connected || tab.connecting)
+      setServerConnected(hasConnected)
+    },
+    scrollTerminal() {
+      this.$nextTick(() => {
+        const el = this.$refs.terminal
+        if (el) el.scrollTop = el.scrollHeight
+      })
+    },
+    appendTerminal(tab, text) {
+      if (!tab) return
       const value = String(text || '')
       if (!value) return
-      this.terminalText += value
-      if (this.terminalText.length > 200000) this.terminalText = this.terminalText.slice(-160000)
+      tab.terminalText += value
+      if (tab.terminalText.length > 200000) tab.terminalText = tab.terminalText.slice(-160000)
     },
-    startCreate() {
-      this.editing = false
-      this.form = emptyServer()
-      this.formError = ''
-      this.formOpen = true
-    },
-    startEdit(server) {
-      this.editing = true
-      this.form = { ...server }
-      this.formError = ''
-      this.formOpen = true
-    },
-    closeForm() {
-      this.formOpen = false
-    },
-    async saveForm() {
-      if (!this.form.name.trim()) {
-        this.formError = '请填写服务器名称'
-        return
+    async copyText(text, key) {
+      if (!text) return
+      try {
+        await navigator.clipboard.writeText(text)
+      } catch {
+        const textarea = document.createElement('textarea')
+        textarea.value = text
+        document.body.appendChild(textarea)
+        textarea.select()
+        document.execCommand('copy')
+        document.body.removeChild(textarea)
       }
-      if (!this.form.host.trim()) {
-        this.formError = '请填写服务器地址'
-        return
-      }
-      const result = await this.api?.saveServerConfig?.({
-        ...this.form,
-        name: this.form.name.trim(),
-        host: this.form.host.trim(),
-        port: Number(this.form.port) || 22
-      })
-      if (!result?.ok) {
-        this.formError = result?.error || '保存失败'
-        return
-      }
-      this.formOpen = false
-      await this.loadServers()
-      if (result.savedId) this.activeId = result.savedId
+      this.copiedKey = key
+      clearTimeout(this.copiedTimer)
+      this.copiedTimer = setTimeout(() => {
+        this.copiedKey = ''
+      }, 1200)
     },
-    async removeServer(server) {
-      const confirmed = await showDialog({
-        title: '删除服务器',
-        message: `确定删除「${server.name}」吗？`,
-        confirmText: '删除'
-      })
-      if (!confirmed) return
-      if (this.activeId === server.id && this.connected) await this.disconnect()
-      await this.api?.deleteServerConfig?.(server.id)
-      await this.loadServers()
-    },
-    async makeDefault(server) {
-      await this.api?.setDefaultServer?.(server.id)
-      await this.loadServers()
+    clearTerminal() {
+      if (this.activeTab) this.activeTab.terminalText = ''
     },
     selectServer(server) {
-      if (this.connected) return
-      this.activeId = server.id
+      this.activeServerId = server.id
+      const existing = this.tabs.find((tab) => tab.serverId === server.id)
+      if (existing) this.activeTabId = existing.id
     },
-    async connect() {
-      if (this.connected || this.connecting) return
-      const server = this.activeServer
+    findTabForServer(serverId) {
+      return this.tabs.find((tab) => tab.serverId === serverId) || null
+    },
+    createTab(server) {
+      const tab = {
+        id: makeTabId(),
+        serverId: server.id || '',
+        name: server.name || server.host,
+        host: server.host,
+        port: Number(server.port) || 22,
+        connected: false,
+        connecting: false,
+        terminalText: '',
+        command: '',
+        historyIndex: -1,
+        forwards: []
+      }
+      this.tabs.push(tab)
+      this.activeTabId = tab.id
+      // 返回数组中的响应式代理，确保后续修改 connection 状态能触发界面更新
+      return this.tabs[this.tabs.length - 1]
+    },
+    async connectServer(server, forceNew = false) {
       if (!server?.host) {
-        this.appendTerminal('[请先新建并选择服务器]\n')
+        const tab = this.activeTab || this.createTab({ name: '未选择服务器', host: '' })
+        this.activeTabId = tab.id
+        this.appendTerminal(tab, '[请先新建并选择服务器]\n')
         return
       }
-      this.connecting = true
-      this.appendTerminal(`[正在连接 ${server.host}:${server.port || 22}…]\n`)
+      let tab = forceNew ? null : this.findTabForServer(server.id)
+      if (!tab) {
+        tab = this.createTab(server)
+      } else {
+        this.activeTabId = tab.id
+      }
+      if (tab.connected || tab.connecting) return
+      tab.connecting = true
+      tab.name = server.name || server.host
+      tab.host = server.host
+      tab.port = Number(server.port) || 22
+      this.appendTerminal(tab, `[正在连接 ${server.host}:${server.port || 22}…]\n`)
+      this.syncConnected()
       const result = await this.api?.sshConnect?.({
+        sessionId: tab.id,
         id: server.id,
         name: server.name,
         host: server.host,
         port: Number(server.port) || 22,
         username: server.username || 'root',
-        password: server.password || ''
+        password: server.password || '',
+        authType: server.authType || 'password',
+        privateKey: server.privateKey || '',
+        passphrase: server.passphrase || '',
+        keepAlive: server.keepAlive !== false,
+        forwards: (server.forwards || []).map((item) => ({
+          localPort: Number(item.localPort) || 0,
+          remoteHost: String(item.remoteHost || '127.0.0.1'),
+          remotePort: Number(item.remotePort) || 0
+        }))
       })
-      this.connecting = false
+      tab.connecting = false
       if (result?.ok) {
-        setServerConnected(true)
-        this.appendTerminal('[连接成功]\n')
+        tab.connected = true
+        tab.forwards = Array.isArray(result.forwards) ? result.forwards : []
+        this.appendTerminal(tab, '[连接成功]\n')
       } else {
-        setServerConnected(false)
-        this.appendTerminal(`[连接失败] ${result?.error || '未知错误'}\n`)
+        tab.connected = false
+        this.appendTerminal(tab, `[连接失败] ${result?.error || '未知错误'}\n`)
       }
+      this.syncConnected()
     },
-    async disconnect() {
-      await this.api?.sshDisconnect?.()
-      setServerConnected(false)
-      this.appendTerminal('\n[已断开连接]\n')
+    async disconnectTab(tab) {
+      if (!tab) return
+      await this.api?.sshDisconnect?.(tab.id)
+      const wasActive = tab.connected
+      tab.connected = false
+      tab.connecting = false
+      tab.forwards = []
+      if (wasActive) this.appendTerminal(tab, '\n[已断开连接]\n')
+      this.syncConnected()
+    },
+    async closeTab(tab) {
+      if (tab.connected || tab.connecting) {
+        await this.api?.sshDisconnect?.(tab.id)
+      }
+      this.tabs = this.tabs.filter((item) => item.id !== tab.id)
+      if (this.activeTabId === tab.id) {
+        this.activeTabId = this.tabs[this.tabs.length - 1]?.id || ''
+      }
+      this.syncConnected()
     },
     async sendCommand() {
-      const command = this.command
+      const tab = this.activeTab
+      if (!tab) return
+      const command = tab.command
       if (!command.trim()) return
-      if (!this.connected) {
-        this.appendTerminal('[尚未连接服务器]\n')
+      if (!tab.connected) {
+        this.appendTerminal(tab, '[尚未连接服务器]\n')
         return
       }
-      const result = await this.api?.sshExec?.(command)
+      const result = await this.api?.sshExec?.(tab.id, command)
       if (!result?.ok) {
-        this.appendTerminal(`[发送失败] ${result?.error || '未知错误'}\n`)
+        this.appendTerminal(tab, `[发送失败] ${result?.error || '未知错误'}\n`)
         return
       }
-      this.command = ''
-      this.historyIndex = -1
-      this.commandHistory.push(command)
-      await this.api?.addCommandHistory?.(command)
+      tab.command = ''
+      tab.historyIndex = -1
     },
-    onCommandKeydown(event) {
+    async sendSnippet(snippet, run = true) {
+      const tab = this.activeTab
+      if (!tab) return
+      if (run) {
+        if (!tab.connected) {
+          tab.command = snippet.command
+          return
+        }
+        const result = await this.api?.sshExec?.(tab.id, snippet.command)
+        if (!result?.ok) this.appendTerminal(tab, `[发送失败] ${result?.error || '未知错误'}\n`)
+      } else {
+        tab.command = snippet.command
+      }
+    },
+    async addSnippet() {
+      const tab = this.activeTab
+      const command = String(tab?.command || '').trim()
+      if (!command) {
+        this.snippetNameInput = ''
+        return
+      }
+      const name = (this.snippetNameInput || '').trim() || command.slice(0, 24)
+      const next = [
+        ...this.snippets.map((item) => ({ id: item.id, name: item.name, command: item.command })),
+        { id: `snip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, name, command }
+      ]
+      const result = await this.api?.saveSnippets?.(next)
+      if (result?.ok) this.snippets = result.snippets || next
+      this.snippetNameInput = ''
+    },
+    async addSnippetFromHistory(text) {
+      if (!text) return
+      const next = [
+        ...this.snippets.map((item) => ({ id: item.id, name: item.name, command: item.command })),
+        { id: `snip-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, name: String(text).slice(0, 24), command: String(text) }
+      ]
+      const result = await this.api?.saveSnippets?.(next)
+      if (result?.ok) this.snippets = result.snippets || next
+    },
+    async removeSnippet(snippet) {
+      const next = this.snippets
+        .filter((item) => item.id !== snippet.id)
+        .map((item) => ({ id: item.id, name: item.name, command: item.command }))
+      const result = await this.api?.saveSnippets?.(next)
+      if (result?.ok) this.snippets = result.snippets || next
+    },
+    async loadCommandHistory() {
+      const list = await this.api?.getCommandHistory?.()
+      return Array.isArray(list) ? list : []
+    },
+    async onCommandKeydown(event) {
+      const tab = this.activeTab
+      if (!tab) return
       if (event.key === 'Enter') {
         event.preventDefault()
-        this.sendCommand()
+        const command = tab.command
+        await this.sendCommand()
+        if (command.trim()) await this.api?.addCommandHistory?.(command)
+        tab.historySource = await this.loadCommandHistory()
         return
       }
-      if (event.key === 'ArrowUp') {
+      if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
         event.preventDefault()
-        if (!this.commandHistory.length) return
-        if (this.historyIndex === -1) this.historyIndex = this.commandHistory.length
-        this.historyIndex = Math.max(0, this.historyIndex - 1)
-        this.command = this.commandHistory[this.historyIndex]
-        return
-      }
-      if (event.key === 'ArrowDown') {
-        event.preventDefault()
-        if (this.historyIndex === -1) return
-        this.historyIndex += 1
-        if (this.historyIndex >= this.commandHistory.length) {
-          this.historyIndex = -1
-          this.command = ''
+        if (!Array.isArray(tab.historySource)) tab.historySource = await this.loadCommandHistory()
+        const list = tab.historySource
+        if (!list.length) return
+        if (event.key === 'ArrowUp') {
+          if (tab.historyIndex === -1) tab.historyIndex = list.length
+          tab.historyIndex = Math.max(0, tab.historyIndex - 1)
+          tab.command = list[tab.historyIndex]
         } else {
-          this.command = this.commandHistory[this.historyIndex]
+          if (tab.historyIndex === -1) return
+          tab.historyIndex += 1
+          if (tab.historyIndex >= list.length) {
+            tab.historyIndex = -1
+            tab.command = ''
+          } else {
+            tab.command = list[tab.historyIndex]
+          }
         }
         return
       }
       if (event.key === 'Tab') {
         event.preventDefault()
-        this.api?.sshInput?.('\t')
+        this.api?.sshInput?.(tab.id, '\t')
         return
       }
       if (event.ctrlKey) {
@@ -246,9 +411,260 @@ export default {
         }
         if (controlMap[key]) {
           event.preventDefault()
-          this.api?.sshInput?.(controlMap[key])
+          this.api?.sshInput?.(tab.id, controlMap[key])
         }
       }
+    },
+    // ---------- 服务器表单 ----------
+    startCreate() {
+      this.editing = false
+      this.form = emptyServer()
+      this.formError = ''
+      this.formOpen = true
+    },
+    startEdit(server) {
+      this.editing = true
+      this.form = { ...emptyServer(), ...server, forwards: (server.forwards || []).map((item) => ({ ...item })) }
+      this.formError = ''
+      this.formOpen = true
+    },
+    closeForm() {
+      this.formOpen = false
+    },
+    addForwardRule() {
+      if (!Array.isArray(this.form.forwards)) this.form.forwards = []
+      this.form.forwards.push({ localPort: 8080, remoteHost: '127.0.0.1', remotePort: 80 })
+    },
+    removeForwardRule(index) {
+      this.form.forwards.splice(index, 1)
+    },
+    async pickKeyFile() {
+      const result = await this.api?.sshPickKeyFile?.()
+      if (result?.ok) {
+        this.form.privateKey = result.content || ''
+        if (!this.form.name && result.path) {
+          // 仅填充私钥内容
+        }
+      } else if (result?.error) {
+        this.formError = result.error
+      }
+    },
+    async saveForm() {
+      if (!this.form.name.trim()) {
+        this.formError = '请填写服务器名称'
+        return
+      }
+      if (!this.form.host.trim()) {
+        this.formError = '请填写服务器地址'
+        return
+      }
+      if (this.form.authType === 'key' && !String(this.form.privateKey || '').trim()) {
+        this.formError = '请填写或选择私钥内容'
+        return
+      }
+      const forwards = (this.form.forwards || [])
+        .map((item) => ({
+          localPort: Number(item.localPort) || 0,
+          remoteHost: String(item.remoteHost || '127.0.0.1').trim() || '127.0.0.1',
+          remotePort: Number(item.remotePort) || 0
+        }))
+        .filter((item) => item.localPort >= 1 && item.localPort <= 65535 && item.remotePort >= 1 && item.remotePort <= 65535)
+      const result = await this.api?.saveServerConfig?.({
+        ...this.form,
+        name: this.form.name.trim(),
+        host: this.form.host.trim(),
+        port: Number(this.form.port) || 22,
+        forwards
+      })
+      if (!result?.ok) {
+        this.formError = result?.error || '保存失败'
+        return
+      }
+      this.formOpen = false
+      await this.loadServers()
+      if (result.savedId) this.activeServerId = result.savedId
+    },
+    async removeServer(server) {
+      const confirmed = await showDialog({
+        title: '删除服务器',
+        message: `确定删除「${server.name}」吗？`,
+        confirmText: '删除'
+      })
+      if (!confirmed) return
+      const tab = this.findTabForServer(server.id)
+      if (tab) await this.closeTab(tab)
+      await this.api?.deleteServerConfig?.(server.id)
+      await this.loadServers()
+    },
+    async makeDefault(server) {
+      await this.api?.setDefaultServer?.(server.id)
+      await this.loadServers()
+    },
+    // ---------- 批量执行 ----------
+    openBatch() {
+      this.batchError = ''
+      this.batchResults = []
+      this.batchCommand = this.activeTab?.command || ''
+      this.batchIds = this.servers.map((server) => server.id)
+      this.batchOpen = true
+    },
+    closeBatch() {
+      this.batchOpen = false
+    },
+    toggleBatchId(id) {
+      if (this.batchIds.includes(id)) this.batchIds = this.batchIds.filter((item) => item !== id)
+      else this.batchIds = [...this.batchIds, id]
+    },
+    async runBatch() {
+      if (this.batchRunning) return
+      if (!this.batchCommand.trim()) {
+        this.batchError = '请输入要执行的命令'
+        return
+      }
+      if (!this.batchIds.length) {
+        this.batchError = '请选择至少一台服务器'
+        return
+      }
+      this.batchError = ''
+      this.batchRunning = true
+      const result = await this.api?.sshBatchExec?.({
+        serverIds: [...this.batchIds],
+        command: this.batchCommand
+      })
+      this.batchRunning = false
+      if (!result?.ok) {
+        this.batchError = result?.error || '批量执行失败'
+        return
+      }
+      this.batchResults = Array.isArray(result.results) ? result.results : []
+    },
+    // ---------- SFTP 文件管理 ----------
+    async openSftp() {
+      const tab = this.activeTab
+      if (!tab?.connected) return
+      this.sftpOpen = true
+      this.sftpPath = ''
+      this.sftpEntries = []
+      this.sftpMessage = ''
+      this.sftpNewDir = ''
+      await this.loadSftp('')
+    },
+    async loadSftp(target = this.sftpPath) {
+      const tab = this.activeTab
+      if (!tab?.connected) {
+        this.sftpMessage = '尚未连接服务器'
+        this.sftpIsError = true
+        return
+      }
+      this.sftpLoading = true
+      this.sftpMessage = ''
+      const result = await this.api?.sftpList?.(tab.id, target)
+      this.sftpLoading = false
+      if (result?.ok) {
+        this.sftpPath = result.path
+        this.sftpEntries = Array.isArray(result.entries) ? result.entries : []
+      } else {
+        this.sftpMessage = result?.error || '读取远端目录失败'
+        this.sftpIsError = true
+      }
+    },
+    sftpParentPath() {
+      const current = this.sftpPath || '/'
+      if (current === '/' || !current) return '/'
+      const index = current.lastIndexOf('/')
+      return index <= 0 ? '/' : current.slice(0, index)
+    },
+    sftpGoParent() {
+      this.loadSftp(this.sftpParentPath())
+    },
+    sftpEnter(entry) {
+      if (entry?.isDir) this.loadSftp(entry.path)
+    },
+    formatSftpSize(bytes) {
+      const value = Number(bytes) || 0
+      if (value < 1024) return `${value} B`
+      if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`
+      if (value < 1024 * 1024 * 1024) return `${(value / 1024 / 1024).toFixed(2)} MB`
+      return `${(value / 1024 / 1024 / 1024).toFixed(2)} GB`
+    },
+    formatSftpTime(stamp) {
+      if (!stamp) return '—'
+      const date = new Date(stamp)
+      if (Number.isNaN(date.getTime())) return '—'
+      const p = (value) => String(value).padStart(2, '0')
+      return `${date.getFullYear()}-${p(date.getMonth() + 1)}-${p(date.getDate())} ${p(date.getHours())}:${p(date.getMinutes())}`
+    },
+    async sftpUpload() {
+      const tab = this.activeTab
+      if (!tab?.connected || this.sftpBusy) return
+      this.sftpBusy = true
+      const result = await this.api?.sftpUpload?.(tab.id, this.sftpPath || '.')
+      this.sftpBusy = false
+      if (!result || result.canceled) return
+      if (result.ok) {
+        this.sftpIsError = false
+        this.sftpMessage = `已上传 ${result.uploaded?.length || 0} 个文件`
+      } else {
+        this.sftpIsError = true
+        this.sftpMessage = `上传完成，失败 ${result.failed?.length || 0} 个：${result.failed?.[0]?.error || result.error || ''}`
+      }
+      await this.loadSftp(this.sftpPath)
+      this.sftpMessage = result.ok ? `已上传 ${result.uploaded?.length || 0} 个文件` : `上传完成，失败 ${result.failed?.length || 0} 个`
+      this.sftpIsError = !result.ok
+    },
+    async sftpDownload(entry) {
+      const tab = this.activeTab
+      if (!tab?.connected || entry?.isDir || this.sftpBusy) return
+      this.sftpBusy = true
+      const result = await this.api?.sftpDownload?.(tab.id, entry.path)
+      this.sftpBusy = false
+      if (!result || result.canceled) return
+      this.sftpIsError = !result.ok
+      this.sftpMessage = result.ok ? `已下载到 ${result.path}` : result.error || '下载失败'
+    },
+    async sftpMkdir() {
+      const tab = this.activeTab
+      const name = String(this.sftpNewDir || '').trim()
+      if (!tab?.connected || !name) return
+      if (/[\\/]/.test(name)) {
+        this.sftpIsError = true
+        this.sftpMessage = '目录名不能包含斜杠'
+        return
+      }
+      const base = this.sftpPath === '/' ? '' : this.sftpPath.replace(/\/+$/, '')
+      this.sftpBusy = true
+      const result = await this.api?.sftpMkdir?.(tab.id, `${base}/${name}`)
+      this.sftpBusy = false
+      if (!result?.ok) {
+        this.sftpIsError = true
+        this.sftpMessage = result?.error || '创建目录失败'
+        return
+      }
+      this.sftpNewDir = ''
+      await this.loadSftp(this.sftpPath)
+      this.sftpIsError = false
+      this.sftpMessage = `已创建目录 ${name}`
+    },
+    async sftpDelete(entry) {
+      const tab = this.activeTab
+      if (!tab?.connected || this.sftpBusy) return
+      const confirmed = await showDialog({
+        title: entry.isDir ? '删除远端目录' : '删除远端文件',
+        message: `确定删除「${entry.name}」吗？此操作无法恢复。`,
+        confirmText: '删除'
+      })
+      if (!confirmed) return
+      this.sftpBusy = true
+      const result = await this.api?.sftpDelete?.(tab.id, entry.path, Boolean(entry.isDir))
+      this.sftpBusy = false
+      if (!result?.ok) {
+        this.sftpIsError = true
+        this.sftpMessage = result?.error || '删除失败'
+        return
+      }
+      await this.loadSftp(this.sftpPath)
+      this.sftpIsError = false
+      this.sftpMessage = `已删除 ${entry.name}`
     }
   }
 }
@@ -257,126 +673,419 @@ export default {
 <template>
   <div class="page server-page">
     <div class="server-layout">
-      <aside class="card server-list">
-        <div class="card-header">
-          <span class="card-title">服务器</span>
-          <button class="btn sm primary" type="button" @click="startCreate">新建</button>
-        </div>
-
-        <div class="server-scroll scroll-area">
-          <div v-if="!servers.length" class="empty">
-            <span>还没有服务器</span>
-            <button class="btn sm" type="button" @click="startCreate">新建服务器</button>
-          </div>
-
-          <div
-            v-for="server in servers"
-            :key="server.id"
-            class="server-item"
-            :class="{ active: activeId === server.id }"
-            @click="selectServer(server)"
-          >
-            <div class="server-item-top">
-              <span class="server-name truncate">{{ server.name }}</span>
-              <span v-if="defaultId === server.id" class="badge primary">默认</span>
-            </div>
-            <div class="server-address mono">{{ server.host }}:{{ server.port || 22 }}</div>
-            <div class="server-user">{{ server.username }}</div>
-            <div class="server-actions" @click.stop>
-              <button class="btn sm" type="button" @click="startEdit(server)">编辑</button>
-              <button class="btn sm" type="button" @click="makeDefault(server)">设为默认</button>
-              <button class="btn sm danger" type="button" @click="removeServer(server)">删除</button>
+      <div class="server-side">
+        <aside class="card server-list">
+          <div class="card-header">
+            <span class="card-title">服务器</span>
+            <div class="row">
+              <button class="btn sm" type="button" :disabled="!servers.length" @click="openBatch">批量执行</button>
+              <button class="btn sm primary" type="button" @click="startCreate">新建</button>
             </div>
           </div>
-        </div>
-      </aside>
 
-      <section class="card terminal-card">
-        <div class="terminal-head">
-          <div class="terminal-title">
-            <span class="card-title">{{ activeServer ? activeServer.name : '未选择服务器' }}</span>
-            <span class="dot" :class="connected ? 'on' : 'off'"></span>
-            <span class="muted small">{{ connected ? '已连接' : connecting ? '连接中…' : '未连接' }}</span>
-          </div>
-          <div class="row">
-            <span v-if="activeServer" class="address mono">{{ activeServer.host }}:{{ activeServer.port || 22 }}</span>
-            <button
-              v-if="!connected"
-              class="btn sm primary"
-              type="button"
-              :disabled="connecting || !activeServer"
-              @click="connect"
+          <div class="server-scroll scroll-area">
+            <div v-if="!servers.length" class="empty">
+              <span>还没有服务器</span>
+              <button class="btn sm" type="button" @click="startCreate">新建服务器</button>
+            </div>
+
+            <div
+              v-for="server in servers"
+              :key="server.id"
+              class="server-item"
+              :class="{ active: activeServerId === server.id }"
+              @click="selectServer(server)"
             >
-              {{ connecting ? '连接中' : '连接' }}
+              <div class="server-item-top">
+                <span class="server-name truncate">{{ server.name }}</span>
+                <span v-if="defaultId === server.id" class="badge primary">默认</span>
+              </div>
+              <div class="server-address mono">{{ server.host }}:{{ server.port || 22 }}</div>
+              <div class="server-user">
+                {{ server.username }} · {{ server.authType === 'key' ? '密钥登录' : '密码登录' }}
+                <span v-if="(server.forwards || []).length"> · 转发 {{ server.forwards.length }}</span>
+              </div>
+              <div class="server-actions" @click.stop>
+                <button class="btn sm primary" type="button" @click="connectServer(server)">连接</button>
+                <button class="btn sm" type="button" @click="startEdit(server)">编辑</button>
+                <button class="btn sm" type="button" @click="makeDefault(server)">设为默认</button>
+                <button class="btn sm danger" type="button" @click="removeServer(server)">删除</button>
+              </div>
+            </div>
+          </div>
+        </aside>
+
+        <section class="card snippet-card">
+          <div class="card-header">
+            <span class="card-title">命令片段</span>
+            <span class="muted tiny">{{ snippets.length }} 条</span>
+          </div>
+          <div class="snippet-add">
+            <input v-model="snippetNameInput" class="input snippet-name" placeholder="片段名称（可选）" />
+            <button class="btn sm" type="button" :disabled="!activeTab?.command?.trim()" @click="addSnippet">收藏当前命令</button>
+          </div>
+          <div class="snippet-list scroll-area">
+            <div v-if="!snippets.length" class="snippet-empty muted tiny">执行命令后可收藏为片段，点击即可发送。</div>
+            <div v-for="snippet in snippets" :key="snippet.id" class="snippet-item">
+              <div class="snippet-info" :title="snippet.command" @click="sendSnippet(snippet, false)">
+                <div class="snippet-name truncate">{{ snippet.name }}</div>
+                <div class="snippet-command mono truncate">{{ snippet.command }}</div>
+              </div>
+              <button class="btn sm primary" type="button" @click="sendSnippet(snippet, true)">执行</button>
+              <button class="btn sm danger" type="button" @click="removeSnippet(snippet)">删</button>
+            </div>
+          </div>
+        </section>
+      </div>
+
+      <section class="server-main">
+        <div class="monitor-strip">
+          <div class="monitor-head">
+            <span class="monitor-title">服务器监控</span>
+            <button class="btn sm" type="button" @click="refreshMonitor">立即刷新</button>
+          </div>
+          <div v-if="!monitorCards.length" class="monitor-empty muted small">新建服务器后将自动检测在线状态、延迟与负载</div>
+          <div v-else class="monitor-grid">
+            <div v-for="item in monitorCards" :key="item.id" class="monitor-card" :class="{ offline: item.monitor && !item.monitor.online }">
+              <div class="monitor-card-top">
+                <span class="monitor-dot" :class="{ on: item.monitor?.online }"></span>
+                <span class="monitor-name truncate">{{ item.name }}</span>
+                <span class="monitor-latency mono">
+                  {{ item.monitor?.online ? `${item.monitor.latency} ms` : item.monitor ? '离线' : '检测中' }}
+                </span>
+              </div>
+              <div class="monitor-metrics">
+                <span>负载 {{ item.monitor?.load1 != null ? `${item.monitor.load1} / ${item.monitor.load5 ?? '-'} / ${item.monitor.load15 ?? '-'}` : '—' }}</span>
+                <span>内存 {{ item.monitor?.memUsage != null ? `${item.monitor.memUsage}%` : '—' }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <div class="card terminal-card">
+          <div class="tab-bar">
+            <div
+              v-for="tab in tabs"
+              :key="tab.id"
+              class="term-tab"
+              :class="{ active: activeTabId === tab.id }"
+              @click="activeTabId = tab.id"
+            >
+              <span class="dot" :class="tab.connected ? 'on' : tab.connecting ? 'wait' : 'off'"></span>
+              <span class="term-tab-name truncate">{{ tab.name }}</span>
+              <button class="tab-close" type="button" title="关闭标签" @click.stop="closeTab(tab)">×</button>
+            </div>
+            <button
+              class="btn sm tab-new"
+              type="button"
+              :disabled="!activeServer"
+              title="为当前选中的服务器打开新标签"
+              @click="connectServer(activeServer, true)"
+            >
+              ＋ 新标签
             </button>
-            <button v-else class="btn sm danger" type="button" @click="disconnect">断开</button>
-            <button class="btn sm" type="button" :disabled="!activeServer" @click="startEdit(activeServer)">配置</button>
           </div>
-        </div>
 
-        <div ref="terminal" class="terminal scroll-area" @click="$refs.commandInput?.focus()">
-          <pre v-if="terminalText" class="terminal-text">{{ terminalText }}</pre>
-          <div v-else class="terminal-placeholder">
-            连接服务器后，终端输出将显示在这里。支持 ↑↓ 切换历史命令，Ctrl+C 中断远端命令。
+          <template v-if="activeTab">
+            <div class="terminal-head">
+              <div class="terminal-title">
+                <span class="card-title">{{ activeTab.name }}</span>
+                <span class="dot" :class="activeTab.connected ? 'on' : activeTab.connecting ? 'wait' : 'off'"></span>
+                <span class="muted small">{{ activeTab.connected ? '已连接' : activeTab.connecting ? '连接中…' : '未连接' }}</span>
+              </div>
+              <div class="row terminal-actions">
+                <button
+                  class="btn sm"
+                  type="button"
+                  :disabled="!activeTab.terminalText"
+                  @click="copyText(activeTab.terminalText, 'term')"
+                >
+                  {{ copiedKey === 'term' ? '已复制' : '复制输出' }}
+                </button>
+                <button
+                  class="btn sm"
+                  type="button"
+                  :disabled="!activeTab.terminalText"
+                  @click="clearTerminal"
+                >
+                  清屏
+                </button>
+                <button
+                  class="btn sm"
+                  type="button"
+                  :disabled="!activeTab.connected"
+                  @click="openSftp"
+                >
+                  文件
+                </button>
+                <span class="address mono">{{ activeTab.host }}:{{ activeTab.port }}</span>
+                <button
+                  v-if="!activeTab.connected"
+                  class="btn sm primary"
+                  type="button"
+                  :disabled="activeTab.connecting"
+                  @click="connectServer(servers.find((s) => s.id === activeTab.serverId) || { id: activeTab.serverId, host: activeTab.host, name: activeTab.name, port: activeTab.port }, false)"
+                >
+                  {{ activeTab.connecting ? '连接中' : '重连' }}
+                </button>
+                <button v-else class="btn sm danger" type="button" @click="disconnectTab(activeTab)">断开</button>
+                <button
+                  class="btn sm"
+                  type="button"
+                  :disabled="!activeTab.serverId"
+                  @click="startEdit(servers.find((s) => s.id === activeTab.serverId) || activeServer)"
+                >
+                  配置
+                </button>
+              </div>
+            </div>
+
+            <div v-if="activeForwards.length" class="forward-bar">
+              <span class="muted small">端口转发</span>
+              <span
+                v-for="(rule, index) in activeForwards"
+                :key="index"
+                class="forward-chip mono"
+                :class="{ error: rule.status === 'error' }"
+                :title="rule.error || `本地 ${rule.localPort} → ${rule.remoteHost}:${rule.remotePort}`"
+              >
+                {{ rule.localPort }} → {{ rule.remoteHost }}:{{ rule.remotePort }}
+                <template v-if="rule.status === 'error'"> · {{ rule.error }}</template>
+              </span>
+            </div>
+
+            <div ref="terminal" class="terminal scroll-area" @click="$refs.commandInput?.focus()">
+              <pre v-if="activeTab.terminalText" class="terminal-text">{{ activeTab.terminalText }}</pre>
+              <div v-else class="terminal-placeholder">
+                连接服务器后，终端输出将显示在这里。支持多标签、↑↓ 切换历史命令，Ctrl+C 中断远端命令。
+              </div>
+            </div>
+
+            <div class="command-row">
+              <span class="prompt">$</span>
+              <CommandField
+                ref="commandInput"
+                v-model="activeTab.command"
+                class="command-input"
+                plain
+                :disabled="!activeTab.connected"
+                placeholder="输入命令后回车执行"
+                @keydown="onCommandKeydown"
+              />
+              <button class="btn sm" type="button" :disabled="!activeTab.command?.trim()" @click="addSnippet">收藏</button>
+              <button class="btn sm primary" type="button" :disabled="!activeTab.connected" @click="sendCommand">执行</button>
+            </div>
+          </template>
+
+          <div v-else class="no-tab-placeholder">
+            <div class="terminal-placeholder">
+              选择左侧服务器并点击「连接」，或点击「新标签」打开终端会话。
+            </div>
           </div>
-        </div>
-
-        <div class="command-row">
-          <span class="prompt">$</span>
-          <CommandField
-            ref="commandInput"
-            v-model="command"
-            class="command-input"
-            plain
-            :disabled="!connected"
-            placeholder="输入命令后回车执行"
-            @keydown="onCommandKeydown"
-          />
-          <button class="btn sm primary" type="button" :disabled="!connected" @click="sendCommand">执行</button>
         </div>
       </section>
     </div>
 
     <Teleport to="body">
-    <transition name="fade">
-      <div v-if="formOpen" class="modal-mask">
-        <div class="modal">
-          <div class="modal-header">
-            <span>{{ editing ? '编辑服务器' : '新建服务器' }}</span>
-            <button class="icon-btn" type="button" title="关闭" @click="closeForm">✕</button>
-          </div>
-          <div class="modal-body">
-            <div class="server-form">
-              <label class="field span-2">
-                <span class="label">名称</span>
-                <input v-model="form.name" class="input" placeholder="例如：生产服务器" />
-              </label>
-              <label class="field span-2">
-                <span class="label">地址</span>
-                <input v-model="form.host" class="input" placeholder="127.0.0.1" />
-              </label>
-              <label class="field">
-                <span class="label">端口</span>
-                <input v-model.number="form.port" class="input" type="number" />
-              </label>
-              <label class="field">
-                <span class="label">用户名</span>
-                <input v-model="form.username" class="input" placeholder="root" />
-              </label>
-              <label class="field span-2">
-                <span class="label">密码</span>
-                <input v-model="form.password" class="input" type="password" placeholder="登录密码" />
-              </label>
+      <transition name="fade">
+        <div v-if="formOpen" class="modal-mask">
+          <div class="modal server-form-modal">
+            <div class="modal-header">
+              <span>{{ editing ? '编辑服务器' : '新建服务器' }}</span>
+              <button class="icon-btn" type="button" title="关闭" @click="closeForm">✕</button>
             </div>
-            <div v-if="formError" class="notice error form-error">{{ formError }}</div>
-          </div>
-          <div class="modal-footer">
-            <button class="btn" type="button" @click="closeForm">取消</button>
-            <button class="btn primary" type="button" @click="saveForm">保存</button>
+            <div class="modal-body">
+              <div class="server-form">
+                <label class="field span-2">
+                  <span class="label">名称</span>
+                  <input v-model="form.name" class="input" placeholder="例如：生产服务器" />
+                </label>
+                <label class="field span-2">
+                  <span class="label">地址</span>
+                  <input v-model="form.host" class="input" placeholder="127.0.0.1" />
+                </label>
+                <label class="field">
+                  <span class="label">端口</span>
+                  <input v-model.number="form.port" class="input" type="number" />
+                </label>
+                <label class="field">
+                  <span class="label">用户名</span>
+                  <input v-model="form.username" class="input" placeholder="root" />
+                </label>
+                <label class="field">
+                  <span class="label">认证方式</span>
+                  <select v-model="form.authType" class="select">
+                    <option value="password">密码登录</option>
+                    <option value="key">密钥登录</option>
+                  </select>
+                </label>
+                <label class="field checkbox-field">
+                  <span class="label">连接保活</span>
+                  <label class="check-label">
+                    <input v-model="form.keepAlive" type="checkbox" />
+                    <span>每 15 秒发送保活检测</span>
+                  </label>
+                </label>
+
+                <label v-if="form.authType !== 'key'" class="field span-2">
+                  <span class="label">密码</span>
+                  <input v-model="form.password" class="input" type="password" placeholder="登录密码" />
+                </label>
+
+                <template v-else>
+                  <div class="field span-2">
+                    <span class="label">私钥内容</span>
+                    <div class="row key-actions">
+                      <button class="btn sm" type="button" @click="pickKeyFile">选择私钥文件</button>
+                      <span class="muted small">支持 PEM / OpenSSH 私钥</span>
+                    </div>
+                    <textarea v-model="form.privateKey" class="textarea code-area key-area" rows="5" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+                  </div>
+                  <label class="field span-2">
+                    <span class="label">私钥口令（可选）</span>
+                    <input v-model="form.passphrase" class="input" type="password" placeholder="没有口令可留空" />
+                  </label>
+                </template>
+
+                <div class="field span-2">
+                  <div class="row forward-head">
+                    <span class="label">端口转发（本地监听 → 远端目标）</span>
+                    <button class="btn sm" type="button" @click="addForwardRule">添加规则</button>
+                  </div>
+                  <div v-if="!(form.forwards || []).length" class="muted small">暂无转发规则</div>
+                  <div v-for="(rule, index) in form.forwards" :key="index" class="forward-row">
+                    <input v-model.number="rule.localPort" class="input mono" type="number" placeholder="本地端口" />
+                    <span class="muted">→</span>
+                    <input v-model="rule.remoteHost" class="input mono" placeholder="远端地址" />
+                    <input v-model.number="rule.remotePort" class="input mono" type="number" placeholder="远端端口" />
+                    <button class="btn sm danger" type="button" @click="removeForwardRule(index)">删除</button>
+                  </div>
+                </div>
+              </div>
+              <div v-if="formError" class="notice error form-error">{{ formError }}</div>
+            </div>
+            <div class="modal-footer">
+              <button class="btn" type="button" @click="closeForm">取消</button>
+              <button class="btn primary" type="button" @click="saveForm">保存</button>
+            </div>
           </div>
         </div>
-      </div>
-    </transition>
+      </transition>
+    </Teleport>
+
+    <Teleport to="body">
+      <transition name="fade">
+        <div v-if="sftpOpen" class="modal-mask">
+          <div class="modal sftp-modal">
+            <div class="modal-header">
+              <span>SFTP 文件管理{{ activeTab ? ` · ${activeTab.name}` : '' }}</span>
+              <button class="icon-btn" type="button" title="关闭" @click="sftpOpen = false">✕</button>
+            </div>
+            <div class="modal-body">
+              <div class="sftp-toolbar">
+                <button class="btn sm" type="button" :disabled="sftpLoading" @click="sftpGoParent">上级</button>
+                <input
+                  v-model="sftpPath"
+                  class="input mono sftp-path"
+                  placeholder="/"
+                  @keydown.enter="loadSftp(sftpPath)"
+                />
+                <button class="btn sm" type="button" :disabled="sftpLoading" @click="loadSftp(sftpPath)">前往</button>
+                <button class="btn sm" type="button" :disabled="sftpLoading" @click="loadSftp(sftpPath)">刷新</button>
+                <button class="btn sm primary" type="button" :disabled="sftpBusy" @click="sftpUpload">上传文件</button>
+              </div>
+              <div class="sftp-toolbar">
+                <input v-model="sftpNewDir" class="input sftp-newdir" placeholder="新目录名称" @keydown.enter="sftpMkdir" />
+                <button class="btn sm" type="button" :disabled="sftpBusy || !sftpNewDir.trim()" @click="sftpMkdir">新建目录</button>
+                <span v-if="sftpMessage" class="small sftp-message" :class="{ error: sftpIsError }">{{ sftpMessage }}</span>
+              </div>
+              <div class="sftp-list scroll-area">
+                <div v-if="sftpLoading" class="sftp-placeholder muted">正在读取目录…</div>
+                <div v-else-if="!sftpEntries.length" class="sftp-placeholder muted">目录为空</div>
+                <div
+                  v-for="entry in sftpEntries"
+                  :key="entry.path"
+                  class="sftp-row"
+                  :class="{ dir: entry.isDir }"
+                >
+                  <span class="sftp-icon">{{ entry.isDir ? 'DIR' : 'FILE' }}</span>
+                  <button
+                    class="sftp-name truncate mono"
+                    type="button"
+                    :title="entry.path"
+                    @click="sftpEnter(entry)"
+                  >
+                    {{ entry.name }}
+                  </button>
+                  <span class="sftp-size mono">{{ entry.isDir ? '—' : formatSftpSize(entry.size) }}</span>
+                  <span class="sftp-time">{{ formatSftpTime(entry.mtime) }}</span>
+                  <button
+                    v-if="!entry.isDir"
+                    class="btn sm"
+                    type="button"
+                    :disabled="sftpBusy"
+                    @click="sftpDownload(entry)"
+                  >
+                    下载
+                  </button>
+                  <button
+                    class="btn sm danger"
+                    type="button"
+                    :disabled="sftpBusy"
+                    @click="sftpDelete(entry)"
+                  >
+                    删除
+                  </button>
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <span class="muted small">{{ sftpPath }}</span>
+              <button class="btn" type="button" @click="sftpOpen = false">关闭</button>
+            </div>
+          </div>
+        </div>
+      </transition>
+    </Teleport>
+
+    <Teleport to="body">
+      <transition name="fade">
+        <div v-if="batchOpen" class="modal-mask">
+          <div class="modal batch-modal">
+            <div class="modal-header">
+              <span>多服务器批量执行</span>
+              <button class="icon-btn" type="button" title="关闭" @click="closeBatch">✕</button>
+            </div>
+            <div class="modal-body">
+              <div class="batch-servers">
+                <label v-for="server in servers" :key="server.id" class="batch-check">
+                  <input type="checkbox" :checked="batchIds.includes(server.id)" @change="toggleBatchId(server.id)" />
+                  <span class="truncate">{{ server.name }}</span>
+                  <span class="muted tiny mono">{{ server.host }}</span>
+                </label>
+              </div>
+              <textarea v-model="batchCommand" class="textarea code-area" rows="3" placeholder="输入要在所选服务器上执行的命令"></textarea>
+              <div v-if="batchError" class="notice error">{{ batchError }}</div>
+              <div v-if="batchResults.length" class="batch-results scroll-area">
+                <div v-for="item in batchResults" :key="item.serverId" class="batch-result">
+                  <div class="batch-result-head">
+                    <span class="mono">{{ item.name }}</span>
+                    <span class="badge" :class="item.ok ? 'success' : 'danger'">{{ item.ok ? '成功' : '失败' }}</span>
+                    <span class="muted tiny">{{ item.elapsed }} ms</span>
+                  </div>
+                  <pre class="batch-output mono">{{ item.ok ? (item.output || '（无输出）') : item.error }}</pre>
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <button class="btn" type="button" @click="closeBatch">关闭</button>
+              <button class="btn primary" type="button" :disabled="batchRunning" @click="runBatch">
+                {{ batchRunning ? '执行中…' : '执行' }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </transition>
     </Teleport>
   </div>
 </template>
@@ -396,10 +1105,19 @@ export default {
   grid-template-columns: 290px minmax(0, 1fr);
   align-items: stretch;
   gap: 14px;
-  min-height: 480px;
+  min-height: 520px;
+}
+
+.server-side {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  min-width: 0;
 }
 
 .server-list {
+  flex: 1 1 auto;
   display: flex;
   flex-direction: column;
   min-height: 0;
@@ -456,26 +1174,250 @@ export default {
 .server-user {
   font-size: 11px;
   color: var(--text-3);
+  margin-top: 2px;
 }
 
 .server-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin-top: 8px;
-  opacity: 0;
-  transition: opacity var(--transition);
 }
 
-.server-item:hover .server-actions {
-  opacity: 1;
+.snippet-card {
+  flex: 0 0 auto;
+  max-height: 230px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.snippet-add {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px 0;
+}
+
+.snippet-name {
+  height: 30px;
+  min-width: 0;
+  flex: 1;
+  font-size: 12px;
+}
+
+.snippet-list {
+  min-height: 0;
+  overflow: auto;
+  padding: 8px 10px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.snippet-empty {
+  line-height: 1.6;
+}
+
+.snippet-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding: 6px 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.snippet-info {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.snippet-name {
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.snippet-command {
+  font-size: 11px;
+  color: var(--text-2);
+  margin-top: 2px;
+}
+
+.server-main {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  min-width: 0;
+  min-height: 0;
+}
+
+.monitor-strip {
+  flex: none;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel, #fff);
+  padding: 9px 12px;
+}
+
+.monitor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.monitor-title {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.monitor-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 8px;
+}
+
+.monitor-card {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 7px 9px;
+  background: var(--panel-soft);
+}
+
+.monitor-card.offline {
+  opacity: 0.72;
+}
+
+.monitor-card-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.monitor-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #b6c0cc;
+  flex: none;
+}
+
+.monitor-dot.on {
+  background: #22b573;
+  box-shadow: 0 0 0 3px rgba(34, 181, 115, 0.15);
+}
+
+.monitor-name {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 600;
+  min-width: 0;
+}
+
+.monitor-latency {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.monitor-metrics {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 5px;
+  font-size: 11px;
+  color: var(--text-3);
 }
 
 .terminal-card {
+  flex: 1;
   display: flex;
   flex-direction: column;
   min-height: 0;
   min-width: 0;
   overflow: hidden;
+}
+
+.tab-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 0;
+  border-bottom: 1px solid var(--border);
+  overflow-x: auto;
+  flex: none;
+}
+
+.term-tab {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 6px 0 10px;
+  border: 1px solid transparent;
+  border-bottom: none;
+  border-radius: 8px 8px 0 0;
+  font-size: 12px;
+  color: var(--text-2);
+  cursor: pointer;
+  max-width: 190px;
+  flex: none;
+  transition: background var(--transition), color var(--transition);
+}
+
+.term-tab:hover {
+  background: var(--bg-soft);
+}
+
+.term-tab.active {
+  background: var(--panel-soft);
+  border-color: var(--border);
+  color: var(--text);
+  font-weight: 600;
+}
+
+.term-tab-name {
+  min-width: 0;
+}
+
+.tab-close {
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+  font-size: 14px;
+  line-height: 1;
+  padding: 2px 4px;
+  border-radius: 5px;
+}
+
+.tab-close:hover {
+  background: rgba(224, 70, 70, 0.12);
+  color: #d1495b;
+}
+
+.tab-new {
+  margin: 0 0 5px 4px;
+  flex: none;
+}
+
+.dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: #b6c0cc;
+}
+
+.dot.on {
+  background: #22b573;
+}
+
+.dot.wait {
+  background: #e8a33d;
 }
 
 .terminal-head {
@@ -495,6 +1437,33 @@ export default {
   min-width: 0;
 }
 
+.terminal-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.forward-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 14px;
+  border-bottom: 1px dashed var(--border);
+}
+
+.forward-chip {
+  font-size: 11px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.forward-chip.error {
+  background: rgba(209, 73, 91, 0.12);
+  color: #c0392b;
+}
+
 .address {
   font-size: 12px;
   color: var(--text-2);
@@ -506,7 +1475,7 @@ export default {
 
 .terminal {
   flex: 1;
-  min-height: 220px;
+  min-height: 200px;
   margin: 10px 12px;
   padding: 10px 12px;
   border-radius: 9px;
@@ -530,6 +1499,15 @@ export default {
   font-size: 12px;
   color: #61758a;
   line-height: 1.7;
+}
+
+.no-tab-placeholder {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 30px;
+  min-height: 220px;
 }
 
 .command-row {
@@ -571,6 +1549,10 @@ export default {
   font-size: 12px;
 }
 
+.tiny {
+  font-size: 11px;
+}
+
 .server-form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -583,6 +1565,217 @@ export default {
 
 .form-error {
   margin-top: 12px;
+}
+
+.server-form-modal {
+  width: min(640px, 92vw);
+}
+
+.server-form-modal .modal-body {
+  max-height: 70vh;
+  overflow: auto;
+}
+
+.code-area {
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 12px;
+}
+
+.key-area {
+  margin-top: 6px;
+}
+
+.key-actions {
+  margin-bottom: 2px;
+}
+
+.checkbox-field .check-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.forward-head {
+  justify-content: space-between;
+  margin-bottom: 6px;
+}
+
+.forward-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1.3fr 1fr auto;
+  gap: 6px;
+  align-items: center;
+  margin-top: 6px;
+}
+
+.batch-modal {
+  width: min(620px, 92vw);
+}
+
+.sftp-modal {
+  width: min(780px, 94vw);
+}
+
+.sftp-modal .modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.sftp-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.sftp-path {
+  flex: 1;
+  min-width: 180px;
+  font-size: 12px;
+}
+
+.sftp-newdir {
+  width: 180px;
+  height: 30px;
+  font-size: 12px;
+}
+
+.sftp-message {
+  color: #176f47;
+}
+
+.sftp-message.error {
+  color: #c0392b;
+}
+
+.sftp-list {
+  height: 48vh;
+  min-height: 180px;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-soft);
+  padding: 4px 6px;
+}
+
+.sftp-placeholder {
+  padding: 26px;
+  text-align: center;
+  font-size: 12px;
+}
+
+.sftp-row {
+  display: grid;
+  grid-template-columns: 44px minmax(0, 1fr) 86px 120px auto auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 6px;
+  border-bottom: 1px dashed var(--border);
+  font-size: 12px;
+}
+
+.sftp-row:last-child {
+  border-bottom: none;
+}
+
+.sftp-icon {
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--text-3);
+  text-align: center;
+  letter-spacing: 0.3px;
+}
+
+.sftp-row.dir .sftp-icon {
+  color: var(--primary);
+}
+
+.sftp-name {
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+  font-size: 12px;
+  color: var(--text);
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sftp-row.dir .sftp-name {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.sftp-size,
+.sftp-time {
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.sftp-time {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.batch-servers {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+  gap: 6px;
+  max-height: 150px;
+  overflow: auto;
+  margin-bottom: 10px;
+}
+
+.batch-check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.batch-results {
+  margin-top: 10px;
+  max-height: 260px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.batch-result {
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.batch-result-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.batch-output {
+  margin: 0;
+  padding: 8px;
+  border-radius: 6px;
+  background: #101820;
+  color: #d5e0ea;
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 160px;
+  overflow: auto;
 }
 
 @media (max-width: 920px) {

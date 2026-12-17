@@ -17,14 +17,14 @@ const features = [
   {
     key: 'build',
     t: '电脑组装',
-    d: '自由添加配件栏位，数量 × 参考价格自动汇总，防抖自动保存装机清单。',
-    points: ['自由增删配件栏位', '数量 × 参考价自动汇总', '防抖自动保存']
+    d: '自由添加配件栏位，数量 × 参考价格自动汇总；自动校验兼容性并估算功耗。',
+    points: ['自由增删配件栏位', '数量 × 参考价自动汇总', '兼容性校验与功耗估算']
   },
   {
     key: 'cpu',
     t: 'CPU 测试',
-    d: '独立工作线程压测，界面全程流畅，完成后给出性能得分。',
-    points: ['独立线程压测', '界面全程流畅', '完成后给出得分']
+    d: '独立工作线程压测，界面全程流畅，完成后给出单核与多核性能得分。',
+    points: ['独立线程压测', '单核 / 多核跑分', '完成后给出得分']
   }
 ]
 
@@ -32,16 +32,16 @@ const hardwareItems = [
   { model: 'i5-12400F', spec: '6 核 12 线程', price: '¥899' },
   { model: 'R5 5600', spec: '6 核 12 线程', price: '¥699' },
   { model: 'i7-13700K', spec: '16 核 24 线程', price: '¥2599' },
-  { model: 'RTX 3060', spec: '12GB GDDR6', price: '¥2299' }
+  { model: 'U7 270K', spec: '24 核 24 线程', price: '¥2299' }
 ]
 
 const buildItems = [
-  { slot: 'CPU', name: 'i5-12400F', price: 899 },
-  { slot: '散热', name: '玄冰400', price: 89 },
-  { slot: '主板', name: 'B660M', price: 549 },
-  { slot: '内存', name: 'DDR4 16G', price: 289 },
-  { slot: '硬盘', name: '1TB NVMe', price: 399 },
-  { slot: '电源', name: '550W', price: 299 }
+  { slot: 'CPU', name: 'U7 270K', price: 2299 },
+  { slot: '散热', name: 'LG600', price: 689 },
+  { slot: '主板', name: 'Z890 PLUS', price: 1999 },
+  { slot: '内存', name: 'DDR5 32G', price: 1899 },
+  { slot: '硬盘', name: '2TB NVMe', price: 1499 },
+  { slot: '电源', name: '1050W', price: 699 }
 ]
 const buildTotal = buildItems.reduce((s, r) => s + r.price, 0)
 </script>
@@ -51,8 +51,8 @@ const buildTotal = buildItems.reduce((s, r) => s + r.price, 0)
     <div class="fp-inner">
       <div class="fp-head">
         <span class="eyebrow reveal">更多功能</span>
-        <h2 class="section-title reveal"><span class="hl-bg">装机与评测</span>，一并打包</h2>
-        <p class="section-lead reveal">硬件资料查询、装机清单、CPU 性能测试，一站式解决。</p>
+        <h2 class="section-title reveal"><span class="hl-bg">装机与评测</span>，都在这里</h2>
+        <p class="section-lead reveal">可查询硬件资料、整理装机清单、测试 CPU 性能等。</p>
       </div>
 
       <div class="more-grid" @mouseleave="activeIndex = -1">
@@ -113,6 +113,10 @@ const buildTotal = buildItems.reduce((s, r) => s + r.price, 0)
                     <span class="mc-price mono">¥{{ it.price }}</span>
                   </div>
                   <div class="mock-total">合计 <b class="mono">¥{{ buildTotal }}</b></div>
+                  <div class="mock-compat">
+                    <span class="compat-ok">✓ 兼容性校验通过</span>
+                    <span class="compat-power">预估功耗 <b class="mono">420W</b> · 建议电源 550W+</span>
+                  </div>
                 </div>
               </div>
 
@@ -123,10 +127,10 @@ const buildTotal = buildItems.reduce((s, r) => s + r.price, 0)
                   <span class="mock-add">开始测试</span>
                 </div>
                 <div class="cpu-cores">
-                  <i v-for="n in 8" :key="n"></i>
+                  <i v-for="n in 14" :key="n"></i>
                 </div>
                 <div class="cpu-bar"><i></i></div>
-                <div class="cpu-score">性能得分 <b class="mono">1284</b></div>
+                <div class="cpu-score">性能得分 <b class="mono">22840</b></div>
               </div>
             </div>
           </div>
@@ -152,6 +156,30 @@ const buildTotal = buildItems.reduce((s, r) => s + r.price, 0)
   display: flex;
   gap: 14px;
   align-items: stretch;
+}
+
+.mock-compat {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+  padding: 7px 10px;
+  border: 1px solid rgba(22, 163, 74, 0.25);
+  border-radius: 7px;
+  background: rgba(22, 163, 74, 0.06);
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.compat-ok {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.compat-power b {
+  color: var(--text);
 }
 
 .more-card {

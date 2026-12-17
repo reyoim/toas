@@ -68,12 +68,12 @@ onUnmounted(stopTyping)
           <i class="type-cursor"></i>
         </span>
       </h2>
-      <p class="cta-lead reveal">免费下载 ToAS工具箱，即刻体验硬件监测、服务器管理与事件提醒。</p>
+      <p class="cta-lead reveal">下载 ToAS工具箱，包含硬件监测、多标签 SSH、事件提醒与常用小工具。</p>
       <div class="btn-group reveal">
         <router-link to="/download" class="btn primary cta-btn">下载 Windows 版</router-link>
         <router-link to="/changelog" class="btn cta-ghost">查看更新内容</router-link>
       </div>
-      <div class="cta-note reveal">支持 Windows 7 / 10 / 11 · 免登录 · 本地数据存储</div>
+      <div class="cta-note reveal">支持 Windows 7 / 10 / 11 · 免登录 · 本地存储</div>
     </div>
 
     <BeianBar class="cta-beian" />

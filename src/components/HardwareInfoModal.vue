@@ -6,9 +6,45 @@ export default {
     groups: { type: Array, default: () => [] }
   },
   emits: ['update:open'],
+  data() {
+    return {
+      copied: false,
+      copiedTimer: null
+    }
+  },
+  beforeUnmount() {
+    clearTimeout(this.copiedTimer)
+  },
   methods: {
     close() {
       this.$emit('update:open', false)
+    },
+    buildText() {
+      return this.groups
+        .map((group) => {
+          const lines = group.items.map((item) => `${item.label}：${item.value}`)
+          return [`【${group.title}】`, ...lines].join('\n')
+        })
+        .join('\n\n')
+    },
+    async copyAll() {
+      const text = this.buildText()
+      if (!text) return
+      try {
+        await navigator.clipboard.writeText(text)
+      } catch {
+        const textarea = document.createElement('textarea')
+        textarea.value = text
+        document.body.appendChild(textarea)
+        textarea.select()
+        document.execCommand('copy')
+        document.body.removeChild(textarea)
+      }
+      this.copied = true
+      clearTimeout(this.copiedTimer)
+      this.copiedTimer = setTimeout(() => {
+        this.copied = false
+      }, 1200)
     }
   }
 }
@@ -21,7 +57,12 @@ export default {
       <div class="modal wide hardware-modal">
         <div class="modal-header">
           <span>硬件与系统信息</span>
-          <button class="icon-btn" type="button" title="关闭" @click="close">✕</button>
+          <div class="modal-header-actions">
+            <button class="btn sm" type="button" :disabled="!groups.length" @click="copyAll">
+              {{ copied ? '已复制' : '复制全部信息' }}
+            </button>
+            <button class="icon-btn" type="button" title="关闭" @click="close">✕</button>
+          </div>
         </div>
         <div class="modal-body">
           <div class="hardware-grid">
@@ -43,6 +84,12 @@ export default {
 </template>
 
 <style scoped>
+.modal-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
 .hardware-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

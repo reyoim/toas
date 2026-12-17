@@ -31,6 +31,11 @@
   box-sizing: border-box;
 }
 
+html {
+  /* 预留滚动条空间，页面高度变化时避免导航与内容左右抖动 */
+  scrollbar-gutter: stable;
+}
+
 html,
 body,
 #app {
@@ -90,6 +95,23 @@ ul {
 
 ::selection {
   background: rgba(47, 111, 237, 0.16);
+}
+
+:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 /* ---------------- 布局 ---------------- */
@@ -256,11 +278,18 @@ input:focus-visible {
 
 /* ---------------- 页面切换过渡 ---------------- */
 .page-enter-active {
-  transition: opacity 280ms var(--ease-out), transform 280ms var(--ease-out);
+  transition: opacity 260ms var(--ease-out), transform 260ms var(--ease-out);
 }
 
+/* 旧页面脱离文档流再淡出，避免切换瞬间页面高度塌陷导致导航与滚动条抖动 */
 .page-leave-active {
-  transition: opacity 180ms ease, transform 180ms ease;
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  width: 100%;
+  pointer-events: none;
+  transition: opacity 140ms ease;
 }
 
 .page-enter-from {
@@ -270,7 +299,6 @@ input:focus-visible {
 
 .page-leave-to {
   opacity: 0;
-  transform: translateY(-4px);
 }
 
 /* ---------------- 整页下滑的每一屏 ---------------- */

@@ -4,16 +4,27 @@ defineProps({
 })
 
 const points = [
-  { t: '数据保存在本机', d: '事件、配置、日志均以本地文件存储，随时可查看。' },
-  { t: '无需账号登录', d: '没有注册与登录，打开即用。' },
-  { t: '无云端同步', d: '不上传数据，不采集遥测，断网也能正常使用。' }
+  {
+    t: '纯本地',
+    d: '设置里可以查看数据目录的位置，事件、配置、日志和便签都保存在本地的 .ryiod 文件中，可以直接备份或查看。'
+  },
+  {
+    t: '可恢复',
+    d: '设置里的备份功能可把配置与布局打包，重装系统或更换电脑后恢复即可。'
+  },
+  {
+    t: '无账户',
+    d: '应用没有账号系统，也不做统计上报；只有主动连接 SSH 或配置的事件请求才需联网。'
+  }
 ]
 
 const files = [
   { name: 'events.ryiod', desc: '事件数据' },
   { name: 'settings.ryiod', desc: '应用配置' },
   { name: 'serverconfig.ryiod', desc: '服务器配置' },
-  { name: 'eventlogs.ryiod', desc: '触发日志' }
+  { name: 'eventlogs.ryiod', desc: '触发日志' },
+  { name: 'notes.ryiod', desc: '便签与片段' },
+  { name: 'layout1.iolyt', desc: 'IOnly 布局' }
 ]
 </script>
 
@@ -21,24 +32,22 @@ const files = [
   <section class="fp-section local" :class="{ active }">
     <div class="fp-inner local-grid">
       <div class="local-copy">
-        <span class="eyebrow reveal">隐私与安全</span>
-        <h2 class="section-title reveal"><span class="hl">纯本地</span>，无云端</h2>
-        <p class="section-lead reveal">所有数据只留在你的电脑上，不依赖任何云端服务。</p>
+        <span class="eyebrow reveal">本地数据</span>
+        <h2 class="section-title reveal">纯本地，<span class="hl">不依赖网络</span></h2>
+        <p class="section-lead reveal">配置、事件、日志和便签都以文件形式存储，可随时打开查看。</p>
 
-        <ul class="local-points">
-          <li v-for="(p, i) in points" :key="p.t" class="reveal" :style="{ '--d': i * 60 + 'ms' }">
-            <svg class="p-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M5 12l4 4 10-10" />
-            </svg>
-            <div>
+        <ol class="local-rows">
+          <li v-for="(p, i) in points" :key="p.t" class="local-row reveal" :style="{ '--d': i * 80 + 'ms' }">
+            <span class="row-index mono">0{{ i + 1 }}</span>
+            <div class="row-text">
               <h3>{{ p.t }}</h3>
               <p>{{ p.d }}</p>
             </div>
           </li>
-        </ul>
+        </ol>
       </div>
 
-      <div class="local-visual reveal">
+      <div class="local-visual reveal" style="--d: 140ms">
         <div class="file-panel card">
           <div class="file-head">
             <span class="lock-badge">
@@ -48,10 +57,20 @@ const files = [
               </svg>
             </span>
             <div class="file-head-text">
-              <span class="file-title">本机存储</span>
-              <span class="file-sub">无云端同步</span>
+              <span class="file-title">数据目录</span>
+              <span class="file-sub">本机文件夹</span>
             </div>
+            <span class="file-status"><i></i>已就绪</span>
           </div>
+
+          <div class="file-path mono">
+            <span>toas</span>
+            <em>/</em>
+            <span>data</span>
+            <em>/</em>
+            <span class="path-focused"></span>
+          </div>
+
           <div class="file-list">
             <div
               v-for="(f, i) in files"
@@ -64,9 +83,10 @@ const files = [
               <span class="file-desc">{{ f.desc }}</span>
             </div>
           </div>
+
           <div class="file-foot">
-            <span class="local-badge">本地保存</span>
-            <span class="no-cloud"><i></i>不连接云端</span>
+            <span>共 {{ files.length }} 个本地文件</span>
+            <span class="foot-note">可在设置中备份或修改目录</span>
           </div>
         </div>
       </div>
@@ -90,55 +110,63 @@ const files = [
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 16px;
+  gap: 14px;
 }
 
 .local-copy .section-lead {
-  max-width: 440px;
+  max-width: 470px;
 }
 
 .hl {
   color: var(--accent);
 }
 
-.local-points {
+/* 左侧说明列表：编号 + 分隔线，不使用对号图标 */
+.local-rows {
+  width: 100%;
+  max-width: 470px;
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--border);
+}
+
+.local-row {
   display: flex;
-  flex-direction: column;
   gap: 16px;
-  margin-top: 6px;
-}
-
-.local-points li {
-  display: flex;
-  gap: 14px;
   align-items: flex-start;
+  padding: 15px 0;
+  border-bottom: 1px solid var(--border);
 }
 
-.p-icon {
+.row-index {
   flex: none;
-  width: 20px;
-  height: 20px;
-  margin-top: 2px;
-  color: var(--accent);
-}
-
-.local-points h3 {
-  font-size: 15px;
-  font-weight: 600;
-}
-
-.local-points p {
+  width: 22px;
+  padding-top: 2px;
   color: var(--text-3);
-  font-size: 13.5px;
+  font-size: 11.5px;
+  letter-spacing: 0.3px;
 }
 
-/* 本地文件面板 */
+.row-text h3 {
+  font-size: 14.5px;
+  font-weight: 600;
+  margin-bottom: 2px;
+}
+
+.row-text p {
+  color: var(--text-3);
+  font-size: 13px;
+  line-height: 1.75;
+}
+
+/* 右侧数据目录模拟面板 */
 .local-visual {
   min-width: 0;
 }
 
 .file-panel {
-  padding: 22px;
+  padding: 20px;
 }
 
 .file-head {
@@ -146,15 +174,14 @@ const files = [
   align-items: center;
   gap: 12px;
   padding-bottom: 14px;
-  border-bottom: 1px solid var(--border);
 }
 
 .lock-badge {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 40px;
-  height: 40px;
+  width: 38px;
+  height: 38px;
   border-radius: 10px;
   background: #eefaf2;
   color: var(--accent);
@@ -172,40 +199,89 @@ const files = [
 }
 
 .lock-icon {
-  width: 20px;
-  height: 20px;
+  width: 18px;
+  height: 18px;
   color: var(--accent);
 }
 
 .file-head-text {
+  flex: 1;
+  min-width: 0;
   display: flex;
   flex-direction: column;
+  gap: 1px;
 }
 
 .file-title {
-  font-size: 15px;
+  font-size: 14.5px;
   font-weight: 600;
 }
 
 .file-sub {
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 11.5px;
+}
+
+.file-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.file-status i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.file-path {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 10px;
+  margin-bottom: 4px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel-soft);
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.file-path em {
+  font-style: normal;
+  color: #cbd5e1;
+}
+
+.file-path .path-focused {
+  width: 1px;
+  height: 12px;
+  margin-left: -3px;
+  background: var(--primary);
+  animation: caret-blink 1.2s steps(1) infinite;
+}
+
+@keyframes caret-blink {
+  50% { opacity: 0; }
 }
 
 .file-list {
   display: flex;
   flex-direction: column;
-  padding: 10px 0;
+  padding: 6px 0;
 }
 
 .file-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 11px 8px;
+  padding: 10px 8px;
   border-radius: 6px;
   border-bottom: 1px solid var(--border);
-  transition: background 320ms ease, padding 320ms ease;
+  transition: background 320ms ease;
 }
 
 .file-row:last-child {
@@ -225,7 +301,7 @@ const files = [
   flex: 1 1 auto;
   min-width: 0;
   color: var(--text);
-  font-size: 13px;
+  font-size: 12.5px;
 }
 
 .file-desc {
@@ -257,43 +333,17 @@ const files = [
 .file-foot {
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 10px;
-  padding-top: 14px;
+  flex-wrap: wrap;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
-}
-
-.local-badge {
-  padding: 3px 10px;
-  border-radius: 6px;
-  background: #eefaf2;
-  color: var(--accent);
-  font-size: 12px;
-  font-weight: 500;
-}
-
-.no-cloud {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
   color: var(--text-3);
-  font-size: 12px;
+  font-size: 11.5px;
 }
 
-.no-cloud i {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--text-3);
-  opacity: 0.5;
-}
-
-.active .no-cloud i {
-  animation: no-cloud-pulse 2.4s ease-in-out infinite;
-}
-
-@keyframes no-cloud-pulse {
-  0%, 100% { opacity: 0.35; }
-  50% { opacity: 0.75; }
+.foot-note {
+  color: var(--text-3);
 }
 
 .reveal {

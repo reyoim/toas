@@ -6,12 +6,14 @@ export default {
   props: {
     type: { type: String, default: 'none' },
     value: { type: [String, Number], default: '' },
+    content: { type: String, default: '' },
+    unit: { type: String, default: 's' },
     keepRunning: { type: Boolean, default: false },
     keepRunningOptions: { type: Array, default: () => [] },
     allowStopKeep: { type: Boolean, default: true },
     stacked: { type: Boolean, default: false }
   },
-  emits: ['update:type', 'update:value', 'update:keepRunning'],
+  emits: ['update:type', 'update:value', 'update:content', 'update:unit', 'update:keepRunning'],
   computed: {
     actionTypes() {
       return this.allowStopKeep
@@ -21,10 +23,19 @@ export default {
     isWait() {
       return this.type === 'wait'
     },
+    waitUnit() {
+      return this.unit === 'ms' ? 'ms' : 's'
+    },
     placeholder() {
       if (this.type === 'url') return 'https://example.com'
       if (this.type === 'command') return '例如：ipconfig，输出可用 {{result}} 传给下一步'
-      if (this.type === 'wait') return '等待毫秒数，例如：500'
+      if (this.type === 'powershell') return 'PowerShell 脚本内容或命令'
+      if (this.type === 'python') return '脚本路径，或 code:print("hello")'
+      if (this.type === 'notify') return '系统通知内容'
+      if (this.type === 'sound') return '音频文件路径，例如：C:\\Windows\\Media\\notify.wav'
+      if (this.type === 'http') return 'https://example.com 或 POST https://example.com|{"a":1}'
+      if (this.type === 'writeFile') return '文件路径，例如：C:\\logs\\out.txt'
+      if (this.type === 'wait') return this.waitUnit === 'ms' ? '等待毫秒数，例如：500' : '等待秒数，例如：2'
       if (this.type === 'killApp') return '选择或填写要关闭的程序，例如：notepad.exe'
       if (this.type === 'app') return '例如：C:\\Windows\\notepad.exe，也可手动填写'
       return '选择动作类型后填写内容'
@@ -37,6 +48,25 @@ export default {
     onValueInput(event) {
       this.$emit('update:value', event.target.value)
     },
+    onContentInput(event) {
+      this.$emit('update:content', event.target.value)
+    },
+    async pickSound() {
+      const filePath = await window.electronAPI?.pickSoundFile?.()
+      if (filePath) this.$emit('update:value', filePath)
+    },
+    onUnitChange(event) {
+      const nextUnit = event.target.value === 'ms' ? 'ms' : 's'
+      if (nextUnit === this.waitUnit) return
+      const raw = String(this.value ?? '').trim()
+      const num = Number.parseFloat(raw)
+      // 切换单位时同步换算数值，避免 2 秒切到毫秒后变成 2 毫秒
+      if (raw !== '' && Number.isFinite(num)) {
+        const converted = nextUnit === 'ms' ? num * 1000 : num / 1000
+        this.$emit('update:value', String(Number(converted.toFixed(6))))
+      }
+      this.$emit('update:unit', nextUnit)
+    },
     async pickExe() {
       const kind = this.type === 'app' ? 'app' : 'kill'
       const filePath = await window.electronAPI?.pickExeFile?.(kind)
@@ -47,7 +77,7 @@ export default {
 </script>
 
 <template>
-  <div class="action-input" :class="{ stacked }">
+  <div class="action-input" :class="{ stacked, 'multi-field': type === 'writeFile' }">
     <div class="action-type-wrap">
       <span class="action-dot" :class="type"></span>
       <select class="select action-type" :value="type" @change="onTypeChange">
@@ -74,19 +104,36 @@ export default {
         <input class="input" :value="value" :placeholder="placeholder" @input="onValueInput" />
         <button class="btn sm action-pick" type="button" @click="pickExe">选择</button>
       </template>
+      <template v-else-if="type === 'sound'">
+        <input class="input" :value="value" :placeholder="placeholder" @input="onValueInput" />
+        <button class="btn sm action-pick" type="button" @click="pickSound">选择</button>
+      </template>
       <template v-else>
         <input
           class="input"
           :value="value"
           :type="isWait ? 'number' : 'text'"
-          :min="isWait ? 1 : undefined"
-          :step="isWait ? 1 : undefined"
+          :min="isWait ? 0 : undefined"
+          :step="isWait ? 'any' : undefined"
           :disabled="type === 'none'"
           :placeholder="placeholder"
           @input="onValueInput"
         />
-        <span v-if="isWait" class="action-unit">毫秒</span>
+        <select
+          v-if="isWait"
+          class="select action-unit-select"
+          :value="waitUnit"
+          title="等待时间单位"
+          @change="onUnitChange"
+        >
+          <option value="s">秒</option>
+          <option value="ms">毫秒</option>
+        </select>
       </template>
+    </div>
+
+    <div v-if="type === 'writeFile'" class="action-extra">
+      <input class="input" :value="content" placeholder="写入内容，可用 {{result}} 引用上一步输出" @input="onContentInput" />
     </div>
 
     <label
@@ -158,6 +205,48 @@ export default {
   background: #c2410c;
 }
 
+.action-dot.powershell {
+  background: #0f6cbd;
+}
+
+.action-dot.python {
+  background: #3776ab;
+}
+
+.action-dot.notify {
+  background: #d97706;
+}
+
+.action-dot.sound {
+  background: #db2777;
+}
+
+.action-dot.http {
+  background: #0891b2;
+}
+
+.action-dot.writeFile {
+  background: #059669;
+}
+
+.action-input.multi-field {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+.action-extra {
+  flex: 1 1 100%;
+  display: flex;
+  min-width: 0;
+}
+
+.action-extra .input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  font-size: 12.5px;
+}
+
 .action-type {
   width: 132px;
   height: 32px;
@@ -210,10 +299,13 @@ export default {
   font-size: 12.5px;
 }
 
-.action-unit {
+.action-unit-select {
   flex: none;
+  width: 68px;
+  height: 32px;
+  padding: 0 22px 0 8px;
   font-size: 12px;
-  color: var(--text-3);
+  background-position: calc(100% - 13px) 13px, calc(100% - 8px) 13px;
 }
 
 .action-keep {

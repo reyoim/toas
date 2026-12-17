@@ -1,6 +1,7 @@
 <script>
 import {
   actionTypeLabel,
+  actionUnitLabel,
   normalizeAction,
   normalizeActionSteps,
   runActionSteps,
@@ -47,7 +48,10 @@ export default {
     titleText() {
       if (!this.hasAction) return '点击右上角「设置」配置动作'
       return this.stepList
-        .map((step, index) => `${index + 1}. ${actionTypeLabel(step.type)}：${step.value}`)
+        .map((step, index) => {
+          const value = step.type === 'wait' ? `${step.value || 0} ${actionUnitLabel(step.unit)}` : step.value
+          return `${index + 1}. ${actionTypeLabel(step.type)}：${value}`
+        })
         .join('\n')
     }
   },

@@ -7,22 +7,25 @@ const props = defineProps({
 
 const steps = [
   { t: '打开网址', val: 'http://…' },
-  { t: '执行命令', val: 'taskkill /F /IM msedge.exe' },
-  { t: '打开程序', val: 'notepad.exe' },
-  { t: '等待', val: '2000 毫秒' }
+  { t: 'PowerShell', val: 'Write-Output "签到成功"' },
+  { t: 'HTTP 请求', val: 'POST /webhook' },
+  { t: '等待', val: '1000 毫秒' },
+  { t: '写文件', val: 'log.txt' }
 ]
 
 const points = [
-  { t: '灵活触发', d: '每日 / 每周 / 指定日期，支持定时与点击。' },
-  { t: '结果传递', d: '上一步命令输出可被 {{result}} 引用。' },
-  { t: '邮件提醒', d: '配置 SMTP 后，触发时自动发送邮件。' },
-  { t: '触发日志', d: '每一步执行结果独立记录，异常可追溯。' }
+  { t: '触发方式', d: '可按每日、每周、工作日或指定日期触发，也支持手动点击和条件触发。' },
+  { t: '可执行动作', d: '通知、提示音、HTTP 请求、PowerShell、Python、写文件与等待。' },
+  { t: '结果传递与重试', d: '用 {{result}} 引用上一步输出，失败后可自动重试并提醒。' },
+  { t: '日历规则与日志', d: '支持每月最后一天与跳过节假日，每一步的执行结果都会记录。' }
 ]
 
 // 步骤执行动画：每步约 2 秒，全部完成后停留 5 秒再循环
 const current = ref(0)
 const running = computed(() => current.value < steps.length)
 const progress = computed(() => Math.min(100, (current.value / steps.length) * 100))
+// 每次重新开始执行时更换 key，强制首步行内进度条重新播放动画
+const runKey = ref(0)
 let timer = null
 
 function schedule() {
@@ -43,6 +46,7 @@ function schedule() {
 function start() {
   stop()
   current.value = 0
+  runKey.value += 1
   schedule()
 }
 
@@ -62,8 +66,8 @@ onUnmounted(stop)
     <div class="fp-inner">
       <div class="fp-head">
         <span class="eyebrow reveal">事件提醒</span>
-        <h2 class="section-title reveal">到点自动执行，<span class="hl">多步骤串行编排</span></h2>
-        <p class="section-lead reveal">动作按顺序执行，命令输出可传递到后续步骤。</p>
+        <h2 class="section-title reveal">到点自动执行，<span class="hl">按步骤依次完成</span></h2>
+        <p class="section-lead reveal">支持定时、点击与条件触发，多个动作按顺序执行，前一步的输出可以传给后一步。</p>
       </div>
 
       <div class="event-layout">
@@ -90,12 +94,12 @@ onUnmounted(stop)
                 <template v-else-if="i === current">执行中</template>
                 <template v-else>待执行</template>
               </span>
-              <span v-if="i === current" class="row-progress"></span>
+              <span v-if="active && i === current" :key="runKey" class="row-progress"></span>
             </div>
           </div>
           <div class="card-foot" :class="{ done: !running }">
-            <span class="muted">09:00 · 每日 · 定时触发</span>
-            <span class="foot-bar"><i :style="{ width: progress + '%' }"></i></span>
+            <span class="muted">09:00 · 工作日 · 定时触发 · 失败重试</span>
+            <span class="foot-bar"><i :key="runKey" :style="{ width: progress + '%' }"></i></span>
           </div>
         </div>
 

@@ -1,5 +1,6 @@
 <script>
 import { getEventActions } from '../utils/events'
+import { actionTypeLabel } from '../utils/action'
 import { showDialog } from '../utils/dialog'
 import ActionInput from './ActionInput.vue'
 
@@ -7,8 +8,14 @@ const ACTION_TYPES = [
   { value: 'none', label: '无动作' },
   { value: 'url', label: '打开网址' },
   { value: 'command', label: '执行命令' },
+  { value: 'powershell', label: 'PowerShell' },
+  { value: 'python', label: 'Python' },
   { value: 'app', label: '打开程序' },
   { value: 'killApp', label: '关闭程序' },
+  { value: 'notify', label: '系统通知' },
+  { value: 'sound', label: '播放提示音' },
+  { value: 'http', label: '发送请求' },
+  { value: 'writeFile', label: '写文件' },
   { value: 'wait', label: '等待' },
   { value: 'stopKeep', label: '结束保持运行' }
 ]
@@ -29,7 +36,11 @@ export default {
     return {
       actionTypes: ACTION_TYPES,
       error: '',
-      initialSnapshot: ''
+      initialSnapshot: '',
+      stepKeys: [],
+      stepKeySeed: 0,
+      draggingStepIndex: null,
+      dragOverStepIndex: null
     }
   },
   computed: {
@@ -49,6 +60,28 @@ export default {
     },
     showWeekday() {
       return this.form.frequency === 'weekly'
+    },
+    showSkipHolidays() {
+      return ['daily', 'weekly', 'workday'].includes(this.form.frequency)
+    },
+    isConditionMode() {
+      return this.form.triggerMode === 'condition'
+    },
+    conditionTargetPlaceholder() {
+      const type = this.form.condition?.type
+      if (type === 'processExit') return '进程名，例如：notepad.exe'
+      if (type === 'portDown') return '主机:端口，例如：127.0.0.1:3389'
+      if (type === 'networkDown') return '检测地址，默认 223.5.5.5:53'
+      if (type === 'diskLow') return '盘符，例如：C:'
+      return '填写检测目标'
+    },
+    conditionHint() {
+      const type = this.form.condition?.type
+      if (type === 'processExit') return '程序从运行变为退出时触发'
+      if (type === 'portDown') return '目标端口从可连接变为无法连接时触发'
+      if (type === 'networkDown') return '网络从连通变为断开时触发（TCP 连接探测）'
+      if (type === 'diskLow') return '磁盘剩余空间低于设定值时触发，恢复正常后重新检测'
+      return ''
     },
     // 可供「结束保持运行」选择的步骤：本事件与其他事件中勾选了保持运行的执行命令步骤
     keepRunningSteps() {
@@ -80,12 +113,20 @@ export default {
     open(value) {
       if (value) {
         this.error = ''
+        // 为步骤生成稳定 key，拖拽排序后复用组件时保持输入值与状态正确
+        this.stepKeys = (this.form.steps || []).map(() => this.nextStepKey())
+        this.draggingStepIndex = null
+        this.dragOverStepIndex = null
         // 打开时记录表单快照，用于判断关闭前是否有未保存修改
         this.initialSnapshot = JSON.stringify(this.form)
       }
     }
   },
   methods: {
+    nextStepKey() {
+      this.stepKeySeed += 1
+      return `event-step-${this.stepKeySeed}`
+    },
     isDirty() {
       return this.initialSnapshot !== JSON.stringify(this.form)
     },
@@ -102,13 +143,56 @@ export default {
       this.$emit('update:open', false)
     },
     addStep() {
-      this.form.steps.push({ type: 'url', value: '', keepRunning: false })
+      this.form.steps.push({ type: 'url', value: '', content: '', keepRunning: false, unit: 's' })
+      this.stepKeys.push(this.nextStepKey())
+    },
+    onStepDragStart(index, event) {
+      if (!Array.isArray(this.form.steps) || this.form.steps.length <= 1) return
+      this.draggingStepIndex = index
+      this.dragOverStepIndex = index
+      if (event?.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'move'
+        try {
+          event.dataTransfer.setData('text/plain', String(index))
+        } catch {
+          // 忽略写入失败，仍使用内部索引排序
+        }
+      }
+    },
+    onStepDragOver(index, event) {
+      if (this.draggingStepIndex === null) return
+      event.preventDefault()
+      if (event.dataTransfer) event.dataTransfer.dropEffect = 'move'
+      this.dragOverStepIndex = index
+    },
+    onStepDrop(index, event) {
+      event.preventDefault()
+      this.moveStep(index)
+    },
+    onStepDragEnd() {
+      this.draggingStepIndex = null
+      this.dragOverStepIndex = null
+    },
+    moveStep(targetIndex) {
+      const fromIndex = this.draggingStepIndex
+      this.draggingStepIndex = null
+      this.dragOverStepIndex = null
+      const steps = this.form.steps
+      if (!Array.isArray(steps) || fromIndex === null || fromIndex === targetIndex) return
+      if (fromIndex < 0 || fromIndex >= steps.length) return
+      const [moved] = steps.splice(fromIndex, 1)
+      const insertAt = Math.max(0, Math.min(steps.length, targetIndex))
+      steps.splice(insertAt, 0, moved)
+      if (Array.isArray(this.stepKeys) && this.stepKeys.length === steps.length) {
+        const [movedKey] = this.stepKeys.splice(fromIndex, 1)
+        this.stepKeys.splice(insertAt, 0, movedKey)
+      }
     },
     async removeStep(index) {
       const step = this.form.steps[index]
       if (!step) return
       if (step.type !== 'none' || String(step.value ?? '').trim()) {
-        const label = this.actionTypes.find((item) => item.value === step.type)?.label || step.type
+        const label = actionTypeLabel(step.type)
         const confirmed = await showDialog({
           title: '删除步骤',
           message: `确定删除第 ${index + 1} 步（${label}）吗？`,
@@ -117,7 +201,11 @@ export default {
         if (!confirmed) return
       }
       this.form.steps.splice(index, 1)
-      if (!this.form.steps.length) this.form.steps.push({ type: 'none', value: '' })
+      if (Array.isArray(this.stepKeys)) this.stepKeys.splice(index, 1)
+      if (!this.form.steps.length) {
+        this.form.steps.push({ type: 'none', value: '', content: '', keepRunning: false, unit: 's' })
+        if (Array.isArray(this.stepKeys)) this.stepKeys.push(this.nextStepKey())
+      }
     },
     toggleEmail() {
       if (!this.smtpConfigured) {
@@ -139,9 +227,20 @@ export default {
         this.error = '请填写事件标题'
         return
       }
-      if (form.triggerMode !== 'click' && !form.time) {
+      if (form.triggerMode !== 'click' && form.triggerMode !== 'condition' && !form.time) {
         this.error = '请填写提醒时间'
         return
+      }
+      if (this.isConditionMode) {
+        const condition = form.condition || {}
+        if (!String(condition.target || '').trim()) {
+          this.error = '请填写条件触发目标'
+          return
+        }
+        if (condition.type === 'diskLow' && !(Number(condition.threshold) > 0)) {
+          this.error = '磁盘剩余空间阈值需大于 0'
+          return
+        }
       }
       if (this.showDate && !form.date) {
         this.error = '请选择事件日期'
@@ -154,7 +253,7 @@ export default {
         return
       }
       if (form.steps.some((step) => step.type === 'wait' && !(Number.parseFloat(step.value) > 0))) {
-        this.error = '等待步骤请填写大于 0 的毫秒数'
+        this.error = '等待步骤请填写大于 0 的等待时间'
         return
       }
       if (
@@ -198,10 +297,20 @@ export default {
                 <select v-model="form.frequency" class="select">
                   <option value="daily">每日</option>
                   <option value="weekly">每周</option>
+                  <option value="workday">工作日（周一至周五）</option>
+                  <option value="monthEnd">每月最后一天</option>
                   <option value="date">指定日期</option>
                   <option value="once">仅一次</option>
                 </select>
               </label>
+
+              <div v-if="showSkipHolidays" class="field">
+                <span class="label">跳过节假日</span>
+                <div class="row">
+                  <button class="switch" :class="{ on: form.skipHolidays }" type="button" @click="form.skipHolidays = !form.skipHolidays"></button>
+                  <span class="muted small">{{ form.skipHolidays ? '周末与法定节假日不触发' : '按重复方式正常触发' }}</span>
+                </div>
+              </div>
 
               <label v-if="showWeekday" class="field">
                 <span class="label">星期</span>
@@ -215,7 +324,7 @@ export default {
                 <input v-model="form.date" class="input" type="date" />
               </label>
 
-              <label class="field">
+              <label v-if="!isConditionMode" class="field">
                 <span class="label">提醒时间</span>
                 <input v-model="form.time" class="input" type="time" step="1" />
               </label>
@@ -226,8 +335,32 @@ export default {
                   <option value="time">定时触发</option>
                   <option value="click">点击触发</option>
                   <option value="both">定时 + 点击</option>
+                  <option value="condition">条件触发</option>
                 </select>
               </label>
+            </div>
+
+            <div v-if="isConditionMode" class="condition-box">
+              <div class="form-grid">
+                <label class="field">
+                  <span class="label">条件类型</span>
+                  <select v-model="form.condition.type" class="select">
+                    <option value="processExit">进程退出</option>
+                    <option value="portDown">端口断开</option>
+                    <option value="diskLow">磁盘剩余不足</option>
+                    <option value="networkDown">网络断开</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span class="label">{{ form.condition.type === 'diskLow' ? '盘符' : '检测目标' }}</span>
+                  <input v-model="form.condition.target" class="input" :placeholder="conditionTargetPlaceholder" />
+                </label>
+                <label v-if="form.condition.type === 'diskLow'" class="field">
+                  <span class="label">剩余空间低于（GB）</span>
+                  <input v-model.number="form.condition.threshold" class="input" type="number" min="1" step="1" />
+                </label>
+              </div>
+              <p class="condition-hint muted small">{{ conditionHint }}，每 5 秒检测一次。</p>
             </div>
           </section>
 
@@ -265,17 +398,58 @@ export default {
           </section>
 
           <section class="section">
+            <h4>执行与容错</h4>
+            <div class="form-grid">
+              <label class="field">
+                <span class="label">失败重试次数</span>
+                <input v-model.number="form.retryCount" class="input" type="number" min="0" max="5" step="1" />
+              </label>
+              <label class="field">
+                <span class="label">重试间隔（秒）</span>
+                <input v-model.number="form.retryDelay" class="input" type="number" min="0" max="60" step="1" />
+              </label>
+              <div class="field span-2">
+                <span class="label">失败通知</span>
+                <div class="row">
+                  <button class="switch" :class="{ on: form.notifyOnFail }" type="button" @click="form.notifyOnFail = !form.notifyOnFail"></button>
+                  <span class="muted small">动作步骤执行失败时发送系统通知</span>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <section class="section">
             <div class="row between">
               <h4>触发动作</h4>
               <button class="btn sm add-step" type="button" @click="addStep">添加步骤</button>
             </div>
 
             <div class="steps">
-              <div v-for="(step, index) in form.steps" :key="index" class="step-row">
+              <div
+                v-for="(step, index) in form.steps"
+                :key="stepKeys[index] || index"
+                class="step-row"
+                :class="{
+                  dragging: draggingStepIndex === index,
+                  'drag-over': dragOverStepIndex === index && draggingStepIndex !== index
+                }"
+                @dragover="onStepDragOver(index, $event)"
+                @drop="onStepDrop(index, $event)"
+              >
+                <span
+                  class="step-drag"
+                  :class="{ disabled: form.steps.length <= 1 }"
+                  :draggable="form.steps.length > 1"
+                  title="拖拽调整步骤顺序"
+                  @dragstart="onStepDragStart(index, $event)"
+                  @dragend="onStepDragEnd"
+                >⋮⋮</span>
                 <span class="step-index">{{ index + 1 }}</span>
                 <ActionInput
                   v-model:type="step.type"
                   v-model:value="step.value"
+                  v-model:content="step.content"
+                  v-model:unit="step.unit"
                   v-model:keep-running="step.keepRunning"
                   :keep-running-options="keepRunningSteps"
                 />
@@ -283,9 +457,9 @@ export default {
               </div>
             </div>
             <p class="steps-tip">
-              步骤按顺序执行；「执行命令」会捕获输出，后续步骤可用
-              <code v-pre>{{result}}</code> 引用上一条命令结果，
-              <code v-pre>{{result:2}}</code> 引用第 2 步结果；「结束保持运行」用于结束之前勾选「保持运行」的执行命令窗口及其子进程，「关闭程序」按 exe 结束对应进程树。
+              步骤按顺序执行；「执行命令」「PowerShell」「Python」「发送请求」会捕获输出，后续步骤可用
+              <code v-pre>{{result}}</code> 引用上一条结果，
+              <code v-pre>{{result:2}}</code> 引用第 2 步结果；「发送请求」可写 <code>POST 地址|请求体</code>；「写文件」路径下方填写内容；「播放提示音」可选择音频文件。
             </p>
           </section>
 
@@ -338,6 +512,7 @@ export default {
 }
 
 .step-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -353,6 +528,54 @@ export default {
   border-color: rgba(47, 111, 237, 0.32);
   background: #fff;
   box-shadow: 0 4px 12px -8px rgba(47, 111, 237, 0.55);
+}
+
+.step-row.dragging {
+  opacity: 0.45;
+}
+
+.step-row.drag-over {
+  border-color: rgba(47, 111, 237, 0.55);
+  background: rgba(47, 111, 237, 0.05);
+}
+
+.step-row.drag-over::before {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: -5px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--primary);
+}
+
+.step-drag {
+  flex: none;
+  width: 14px;
+  margin-right: -2px;
+  color: var(--text-3);
+  font-size: 11px;
+  line-height: 16px;
+  letter-spacing: -2px;
+  text-align: center;
+  cursor: grab;
+  user-select: none;
+  transition: color 0.16s ease;
+}
+
+.step-drag:hover {
+  color: var(--primary);
+}
+
+.step-drag:active {
+  cursor: grabbing;
+}
+
+.step-drag.disabled {
+  opacity: 0.3;
+  cursor: default;
+  pointer-events: none;
 }
 
 .step-index {
@@ -535,6 +758,20 @@ export default {
   font-size: 12px;
   line-height: 1.6;
   color: var(--text-3);
+}
+
+.condition-box {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-soft);
+}
+
+.condition-hint {
+  font-size: 12px;
 }
 
 .steps-tip code {

@@ -1,9 +1,9 @@
 {
   "name": "toas",
-  "version": "1.0.3",
+  "version": "1.0.7b",
   "description": "ToAS工具箱（toas）",
   "author": "ToAS",
-  "license": "MIT",
+  "license": "GPL-3.0",
   "private": true,
   "main": "electron/main.js",
   "scripts": {

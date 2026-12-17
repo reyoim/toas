@@ -1,13 +1,21 @@
 <script>
 import { formatEventFrequency, formatTriggerMode, getEventActions, formatActionLabel } from '../utils/events'
+import LogDetailModal from '../components/LogDetailModal.vue'
 
 export default {
   name: 'EventDetailPage',
+  components: { LogDetailModal },
   props: {
     event: { type: Object, default: null },
     logs: { type: Array, default: () => [] }
   },
-  emits: ['back', 'trigger', 'edit'],
+  emits: ['back', 'trigger', 'edit', 'clear-logs'],
+  data() {
+    return {
+      logDetailOpen: false,
+      selectedLog: null
+    }
+  },
   computed: {
     actions() {
       return getEventActions(this.event)
@@ -31,7 +39,15 @@ export default {
   methods: {
     formatEventFrequency,
     formatTriggerMode,
-    formatActionLabel
+    formatActionLabel,
+    waitUnitLabel(action) {
+      return action?.unit === 's' ? '秒' : '毫秒'
+    },
+    openLogDetail(log) {
+      if (!log) return
+      this.selectedLog = log
+      this.logDetailOpen = true
+    }
   }
 }
 </script>
@@ -81,8 +97,11 @@ export default {
             <div v-for="(action, index) in actions" :key="index" class="action-row">
               <span class="badge primary">{{ index + 1 }}</span>
               <span class="action-type">{{ formatActionLabel(action) }}</span>
-              <span class="action-value mono truncate" :title="action.value">
-                {{ action.type === 'wait' ? `${action.value} 毫秒` : action.value }}
+              <span
+                class="action-value mono truncate"
+                :title="action.type === 'wait' ? `${action.value} ${waitUnitLabel(action)}` : action.value"
+              >
+                {{ action.type === 'wait' ? `${action.value} ${waitUnitLabel(action)}` : action.value }}
               </span>
             </div>
           </div>
@@ -92,19 +111,36 @@ export default {
       <div class="card detail-card">
         <div class="card-header">
           <span class="card-title">触发记录</span>
-          <span class="muted small">最多保留最近 50 条</span>
+          <div class="log-header-actions">
+            <span class="muted small">最多保留最近 50 条</span>
+            <button
+              v-if="sortedLogs.length"
+              class="btn sm danger"
+              type="button"
+              @click="$emit('clear-logs')"
+            >
+              清空记录
+            </button>
+          </div>
         </div>
         <div class="card-body">
           <div v-if="!sortedLogs.length" class="empty">暂无触发记录，可点击右上角「手动触发」测试</div>
           <div v-else class="log-list">
-            <div v-for="log in sortedLogs" :key="log.id" class="log-item" :class="{ failed: log.failed }">
+            <div
+              v-for="log in sortedLogs"
+              :key="log.id"
+              class="log-item clickable"
+              :class="{ failed: log.failed }"
+              title="查看运行状态记录"
+              @click="openLogDetail(log)"
+            >
               <div class="log-row">
-                <span class="log-dot" :class="[log.source === 'click' ? 'manual' : '', log.failed ? 'failed' : '']"></span>
+                <span class="log-dot" :class="[log.source === 'click' ? 'manual' : log.source === 'condition' ? 'condition' : '', log.failed ? 'failed' : '']"></span>
                 <span class="mono log-time">{{ log.at }}</span>
                 <span class="log-title truncate">{{ log.title || event.title }}</span>
                 <span v-if="log.failed" class="badge danger">执行异常</span>
-                <span class="log-source badge" :class="log.source === 'click' ? 'primary' : 'success'">
-                  {{ log.source === 'click' ? '手动触发' : '定时触发' }}
+                <span class="log-source badge" :class="log.source === 'click' ? 'primary' : log.source === 'condition' ? 'warning' : 'success'">
+                  {{ log.source === 'click' ? '手动触发' : log.source === 'condition' ? '条件触发' : '定时触发' }}
                 </span>
               </div>
               <pre v-if="log.detail" class="log-detail mono">{{ log.detail }}</pre>
@@ -113,12 +149,29 @@ export default {
         </div>
       </div>
     </template>
+    <LogDetailModal v-model:open="logDetailOpen" :log="selectedLog" />
   </div>
 </template>
 
 <style scoped>
 .detail-card {
   margin-bottom: 16px;
+}
+
+.log-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.log-item.clickable {
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.log-item.clickable:hover {
+  border-color: rgba(47, 111, 237, 0.35);
+  box-shadow: 0 4px 14px -10px rgba(47, 111, 237, 0.6);
 }
 
 .detail-grid {
