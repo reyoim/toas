@@ -1,6 +1,6 @@
 {
   "name": "toas",
-  "version": "1.0.7b",
+  "version": "1.0.9",
   "description": "ToAS工具箱（toas）",
   "author": "ToAS",
   "license": "GPL-3.0",
@@ -27,7 +27,7 @@
     "wait-on": "^7.2.0"
   },
   "build": {
-    "appId": "com.toas.app",
+    "appId": "toas.cn.Toolkit",
     "productName": "ToAS工具箱",
     "executableName": "toas",
     "directories": {
@@ -41,7 +41,8 @@
     ],
     "asar": true,
     "asarUnpack": [
-      "electron/cpu-worker.js"
+      "electron/cpu-worker.js",
+      "electron/ocr.ps1"
     ],
     "win": {
       "icon": "build/icon.png",

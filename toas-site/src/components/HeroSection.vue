@@ -1,6 +1,6 @@
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue'
-import { VERSION } from '../data/site'
+import { siteRelease } from '../data/site'
 
 defineProps({
   active: { type: Boolean, default: false }
@@ -60,8 +60,9 @@ onBeforeUnmount(() => {
         <span class="hero-eyebrow reveal">ToAS工具箱 · Windows 桌面工具</span>
 
         <h1 class="hero-title reveal">
-          硬件监测、服务器终端<br />
-          与常用工具，放在<span class="accent">一个窗口</span>里
+          <span class="accent">All-in-one</span>
+          <br />
+          <span>所有需求，一<span class="accent">件</span>解决</span>
         </h1>
 
         <p class="hero-lead reveal">
@@ -70,13 +71,13 @@ onBeforeUnmount(() => {
 
         <div class="btn-group reveal">
           <router-link to="/download" class="btn primary">下载 Windows 版</router-link>
-          <router-link :to="{ path: '/changelog', query: { version: VERSION } }" class="btn">
+          <router-link :to="{ path: '/changelog', query: { version: siteRelease.version } }" class="btn">
             更新日志
           </router-link>
         </div>
 
         <div class="hero-meta reveal muted">
-          <span class="hero-version mono">{{ VERSION }}</span>
+          <span class="hero-version mono">{{ siteRelease.version }}</span>
           <span class="sep">·</span>
           <span>支持 Windows 7 / 10 / 11</span>
           <span class="sep">·</span>

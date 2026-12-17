@@ -1,0 +1,688 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>区域截图</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #000;
+      font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+      color: #f8fafc;
+      user-select: none;
+      cursor: crosshair;
+    }
+    #stage {
+      position: fixed;
+      inset: 0;
+      overflow: hidden;
+    }
+    #shot {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      object-fit: fill;
+      pointer-events: none;
+      -webkit-user-drag: none;
+    }
+    .hidden { display: none !important; }
+    #selection {
+      position: absolute;
+      border: 2px solid #2f6fed;
+      box-shadow: 0 0 0 9999px rgba(3, 8, 18, 0.48);
+      cursor: move;
+      z-index: 2;
+    }
+    #selection .handle {
+      position: absolute;
+      width: 10px;
+      height: 10px;
+      background: #fff;
+      border: 1px solid #2f6fed;
+      border-radius: 2px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+    }
+    #selection .handle[data-handle="nw"] { left: -6px; top: -6px; cursor: nwse-resize; }
+    #selection .handle[data-handle="n"] { left: calc(50% - 5px); top: -6px; cursor: ns-resize; }
+    #selection .handle[data-handle="ne"] { right: -6px; top: -6px; cursor: nesw-resize; }
+    #selection .handle[data-handle="e"] { right: -6px; top: calc(50% - 5px); cursor: ew-resize; }
+    #selection .handle[data-handle="se"] { right: -6px; bottom: -6px; cursor: nwse-resize; }
+    #selection .handle[data-handle="s"] { left: calc(50% - 5px); bottom: -6px; cursor: ns-resize; }
+    #selection .handle[data-handle="sw"] { left: -6px; bottom: -6px; cursor: nesw-resize; }
+    #selection .handle[data-handle="w"] { left: -6px; top: calc(50% - 5px); cursor: ew-resize; }
+    #sizeTag {
+      position: absolute;
+      left: 0;
+      top: -26px;
+      height: 20px;
+      line-height: 20px;
+      padding: 0 7px;
+      border-radius: 5px;
+      background: rgba(15, 23, 42, 0.86);
+      color: #fff;
+      font-size: 12px;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+    #hint {
+      position: fixed;
+      top: 24px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 8px 14px;
+      border-radius: 999px;
+      background: rgba(15, 23, 42, 0.78);
+      color: #e5edff;
+      font-size: 13px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+      pointer-events: none;
+      z-index: 5;
+    }
+    #toolbar {
+      position: fixed;
+      display: flex;
+      align-items: center;
+      gap: 4px;
+      padding: 5px;
+      border-radius: 10px;
+      background: rgba(15, 23, 42, 0.92);
+      box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+      z-index: 10;
+      cursor: default;
+      backdrop-filter: blur(8px);
+    }
+    #toolbar button,
+    .ocr-panel button {
+      border: none;
+      border-radius: 7px;
+      padding: 0 11px;
+      height: 30px;
+      font-size: 12px;
+      line-height: 30px;
+      white-space: nowrap;
+      background: transparent;
+      color: #f1f5f9;
+      cursor: pointer;
+      transition: background 140ms ease;
+    }
+    #toolbar button:hover { background: rgba(255, 255, 255, 0.14); }
+    #toolbar button.primary { background: #2f6fed; color: #fff; }
+    #toolbar button.primary:hover { background: #3b7bf5; }
+    #toolbar button:disabled { opacity: 0.5; cursor: default; }
+    #toast {
+      position: fixed;
+      top: 22px;
+      left: 50%;
+      transform: translateX(-50%);
+      max-width: 70vw;
+      padding: 8px 14px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.92);
+      color: #fff;
+      font-size: 13px;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3);
+      pointer-events: none;
+      z-index: 40;
+    }
+    .ocr-panel {
+      position: fixed;
+      top: 50%;
+      right: 24px;
+      transform: translateY(-50%);
+      width: min(400px, calc(100vw - 48px));
+      max-height: 72vh;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 14px;
+      border-radius: 12px;
+      background: #fff;
+      color: #1f2937;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.38);
+      z-index: 30;
+      cursor: default;
+    }
+    .ocr-head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 14px;
+      font-weight: 600;
+    }
+    .ocr-head button {
+      height: 26px;
+      line-height: 26px;
+      padding: 0 9px;
+      background: #f1f5f9;
+      color: #475569;
+    }
+    .ocr-head button:hover { background: #e2e8f0; }
+    #ocrText {
+      width: 100%;
+      min-height: 200px;
+      max-height: 48vh;
+      resize: vertical;
+      padding: 10px;
+      border: 1px solid #e2e8f0;
+      border-radius: 8px;
+      outline: none;
+      background: #f8fafc;
+      color: #1f2937;
+      font-family: inherit;
+      font-size: 13px;
+      line-height: 1.7;
+      user-select: text;
+      cursor: text;
+    }
+    .ocr-foot {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    #ocrInfo { font-size: 12px; color: #64748b; }
+    .ocr-panel button.primary {
+      background: #2f6fed;
+      color: #fff;
+    }
+    .ocr-panel button.primary:hover { background: #2a63d6; }
+    .ocr-panel button.primary:disabled { opacity: 0.45; cursor: default; }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <img id="shot" alt="" />
+    <div id="selection" class="hidden">
+      <div id="sizeTag"></div>
+      <span class="handle" data-handle="nw"></span>
+      <span class="handle" data-handle="n"></span>
+      <span class="handle" data-handle="ne"></span>
+      <span class="handle" data-handle="e"></span>
+      <span class="handle" data-handle="se"></span>
+      <span class="handle" data-handle="s"></span>
+      <span class="handle" data-handle="sw"></span>
+      <span class="handle" data-handle="w"></span>
+    </div>
+  </div>
+  <div id="hint">拖动鼠标框选区域 · 双击或 Enter 复制 · Esc 取消</div>
+  <div id="toolbar" class="hidden">
+    <button type="button" data-action="pin" title="贴图到桌面 (Ctrl+P)">贴图</button>
+    <button type="button" data-action="copy" class="primary" title="复制到剪贴板 (Enter / Ctrl+C)">复制</button>
+    <button type="button" data-action="save" title="保存为 PNG (Ctrl+S)">保存</button>
+    <button type="button" data-action="ocr" title="提取选中区域的文字">提取文字</button>
+    <button type="button" data-action="cancel" title="取消截图 (Esc)">取消</button>
+  </div>
+  <div id="toast" class="hidden"></div>
+  <div id="ocrPanel" class="ocr-panel hidden">
+    <div class="ocr-head">
+      <span>文字识别结果</span>
+      <button type="button" id="ocrClose">关闭</button>
+    </div>
+    <textarea id="ocrText" readonly spellcheck="false" placeholder="未识别到文字"></textarea>
+    <div class="ocr-foot">
+      <span id="ocrInfo"></span>
+      <button type="button" id="ocrCopy" class="primary">复制文字</button>
+    </div>
+  </div>
+
+  <script>
+    const api = window.electronAPI
+    const shotEl = document.getElementById('shot')
+    const selectionEl = document.getElementById('selection')
+    const sizeTag = document.getElementById('sizeTag')
+    const hintEl = document.getElementById('hint')
+    const toolbar = document.getElementById('toolbar')
+    const toastEl = document.getElementById('toast')
+    const ocrPanel = document.getElementById('ocrPanel')
+    const ocrText = document.getElementById('ocrText')
+    const ocrInfo = document.getElementById('ocrInfo')
+    const ocrCopy = document.getElementById('ocrCopy')
+    const ocrClose = document.getElementById('ocrClose')
+
+    const MIN_SIZE = 4
+    let session = null
+    let rect = null
+    let drag = null
+    let busy = false
+    let toastTimer = null
+    let autoCopyTimer = null
+    let autoAction = ''
+    let imageWidth = 0
+    let imageHeight = 0
+
+    function viewport() {
+      return { width: window.innerWidth, height: window.innerHeight }
+    }
+
+    function clamp(value, min, max) {
+      return Math.min(Math.max(value, min), max)
+    }
+
+    function showToast(text, sticky = false) {
+      clearTimeout(toastTimer)
+      toastEl.textContent = text
+      toastEl.classList.remove('hidden')
+      if (!sticky) {
+        toastTimer = setTimeout(() => {
+          toastEl.classList.add('hidden')
+        }, 1600)
+      }
+    }
+
+    function hideToast() {
+      clearTimeout(toastTimer)
+      toastEl.classList.add('hidden')
+    }
+
+    function setBusy(value) {
+      busy = value
+      document.body.classList.toggle('busy', value)
+      toolbar.querySelectorAll('button').forEach((button) => {
+        button.disabled = value
+      })
+    }
+
+    function renderRect() {
+      const { width: vw, height: vh } = viewport()
+      if (!rect) {
+        selectionEl.classList.add('hidden')
+        toolbar.classList.add('hidden')
+        hintEl.classList.remove('hidden')
+        return
+      }
+      const left = clamp(rect.x, 0, vw)
+      const top = clamp(rect.y, 0, vh)
+      const w = clamp(rect.w, 0, vw - left)
+      const h = clamp(rect.h, 0, vh - top)
+      rect = { x: left, y: top, w, h }
+      hintEl.classList.add('hidden')
+      selectionEl.classList.remove('hidden')
+      selectionEl.style.left = `${left}px`
+      selectionEl.style.top = `${top}px`
+      selectionEl.style.width = `${w}px`
+      selectionEl.style.height = `${h}px`
+      sizeTag.style.top = top < 30 ? '4px' : '-26px'
+      const scaleX = imageWidth / Math.max(1, vw)
+      const scaleY = imageHeight / Math.max(1, vh)
+      sizeTag.textContent = `${Math.round(w * scaleX)} × ${Math.round(h * scaleY)}`
+      if (drag || autoAction) {
+        toolbar.classList.add('hidden')
+        return
+      }
+      toolbar.classList.remove('hidden')
+      positionToolbar()
+    }
+
+    function scheduleAutoAction() {
+      if (!autoAction || !rect) return
+      clearTimeout(autoCopyTimer)
+      autoCopyTimer = setTimeout(() => {
+        if (autoAction && rect && !busy) handleAction(autoAction)
+      }, 50)
+    }
+
+    function positionToolbar() {
+      if (!rect) return
+      const { width: vw, height: vh } = viewport()
+      const margin = 8
+      const gap = 10
+      const tw = toolbar.offsetWidth || 340
+      const th = toolbar.offsetHeight || 40
+      let left = rect.x + rect.w - tw
+      left = clamp(left, margin, Math.max(margin, vw - tw - margin))
+      let top = rect.y + rect.h + gap
+      if (top + th > vh - margin) top = rect.y - th - gap
+      if (top < margin) top = clamp(rect.y + rect.h - th - gap, margin, Math.max(margin, vh - th - margin))
+      toolbar.style.left = `${Math.round(left)}px`
+      toolbar.style.top = `${Math.round(top)}px`
+    }
+
+    function cropSelection() {
+      const scaleX = imageWidth / Math.max(1, window.innerWidth)
+      const scaleY = imageHeight / Math.max(1, window.innerHeight)
+      const sx = clamp(Math.round(rect.x * scaleX), 0, Math.max(0, imageWidth - 1))
+      const sy = clamp(Math.round(rect.y * scaleY), 0, Math.max(0, imageHeight - 1))
+      const sw = Math.max(1, Math.min(imageWidth - sx, Math.round(rect.w * scaleX)))
+      const sh = Math.max(1, Math.min(imageHeight - sy, Math.round(rect.h * scaleY)))
+      const canvas = document.createElement('canvas')
+      canvas.width = sw
+      canvas.height = sh
+      const ctx = canvas.getContext('2d')
+      ctx.drawImage(shotEl, sx, sy, sw, sh, 0, 0, sw, sh)
+      return { dataUrl: canvas.toDataURL('image/png'), width: sw, height: sh }
+    }
+
+    function openOcrPanel(text) {
+      const value = String(text || '')
+      ocrText.value = value
+      ocrInfo.textContent = value ? `共 ${value.length} 个字符` : '未识别到文字'
+      ocrPanel.classList.remove('hidden')
+      ocrCopy.disabled = !value.trim()
+      if (value) {
+        ocrText.focus()
+        ocrText.setSelectionRange(0, 0)
+      }
+    }
+
+    function closeOcrPanel() {
+      ocrPanel.classList.add('hidden')
+    }
+
+    async function handleAction(action) {
+      if (busy) return
+      if (action === 'cancel') {
+        clearTimeout(autoCopyTimer)
+        await api.finishCapture({ canceled: true })
+        return
+      }
+      if (!rect) return
+      if (action === 'copy') {
+        setBusy(true)
+        showToast('正在复制…', true)
+        try {
+          const crop = cropSelection()
+          const result = await api.copyImage(crop.dataUrl)
+          if (!result?.ok) {
+            hideToast()
+            showToast(result?.error || '复制失败')
+            setBusy(false)
+            return
+          }
+          showToast('已复制到剪贴板')
+          setTimeout(
+            () => api.finishCapture({
+              copied: true,
+              width: result.width || crop.width,
+              height: result.height || crop.height
+            }),
+            180
+          )
+        } catch (error) {
+          hideToast()
+          showToast(error?.message || '复制失败')
+          setBusy(false)
+        }
+        return
+      }
+      if (action === 'pin') {
+        setBusy(true)
+        showToast('正在贴图…', true)
+        try {
+          const crop = cropSelection()
+          const result = await api.pinImage({
+            dataUrl: crop.dataUrl,
+            x: Math.round(rect.x),
+            y: Math.round(rect.y),
+            width: Math.max(1, Math.round(rect.w)),
+            height: Math.max(1, Math.round(rect.h))
+          })
+          if (!result?.ok) {
+            hideToast()
+            showToast(result?.error || '贴图失败')
+            setBusy(false)
+            return
+          }
+          await api.finishCapture({
+            pinned: true,
+            width: crop.width,
+            height: crop.height
+          })
+        } catch (error) {
+          hideToast()
+          showToast(error?.message || '贴图失败')
+          setBusy(false)
+        }
+        return
+      }
+      if (action === 'save') {
+        setBusy(true)
+        try {
+          const crop = cropSelection()
+          const result = await api.saveImage({ dataUrl: crop.dataUrl })
+          setBusy(false)
+          if (result?.canceled) return
+          if (!result?.ok) {
+            showToast(result?.error || '保存失败')
+            return
+          }
+          showToast('已保存')
+          setTimeout(() => api.finishCapture({ action: 'save' }), 160)
+        } catch (error) {
+          setBusy(false)
+          showToast(error?.message || '保存失败')
+        }
+        return
+      }
+      if (action === 'ocr') {
+        setBusy(true)
+        showToast('正在提取文字…', true)
+        try {
+          const crop = cropSelection()
+          const result = await api.recognizeText({ dataUrl: crop.dataUrl })
+          hideToast()
+          setBusy(false)
+          if (!result?.ok) {
+            showToast(result?.error || '文字提取失败')
+            return
+          }
+          openOcrPanel(result.text || '')
+        } catch (error) {
+          hideToast()
+          setBusy(false)
+          showToast(error?.message || '文字提取失败')
+        }
+      }
+    }
+
+    function onMouseDown(event) {
+      if (event.button !== 0 || busy) return
+      if (event.target.closest('#toolbar') || event.target.closest('#ocrPanel')) return
+      if (event.target.closest('#toast')) return
+      clearTimeout(autoCopyTimer)
+      const { width: vw, height: vh } = viewport()
+      const startX = clamp(event.clientX, 0, vw)
+      const startY = clamp(event.clientY, 0, vh)
+      const handleEl = event.target.closest('.handle')
+      if (rect && handleEl) {
+        drag = {
+          mode: 'resize',
+          handle: handleEl.dataset.handle,
+          startX,
+          startY,
+          origin: { ...rect }
+        }
+        renderRect()
+        event.preventDefault()
+        return
+      }
+      if (rect && event.target.closest('#selection')) {
+        drag = {
+          mode: 'move',
+          startX,
+          startY,
+          origin: { ...rect }
+        }
+        renderRect()
+        event.preventDefault()
+        return
+      }
+      rect = null
+      drag = { mode: 'create', startX, startY }
+      renderRect()
+      event.preventDefault()
+    }
+
+    function onMouseMove(event) {
+      if (!drag || busy) return
+      const { width: vw, height: vh } = viewport()
+      const x = clamp(event.clientX, 0, vw)
+      const y = clamp(event.clientY, 0, vh)
+      if (drag.mode === 'create') {
+        const left = Math.min(drag.startX, x)
+        const top = Math.min(drag.startY, y)
+        const right = Math.max(drag.startX, x)
+        const bottom = Math.max(drag.startY, y)
+        rect = { x: left, y: top, w: right - left, h: bottom - top }
+        renderRect()
+        return
+      }
+      if (drag.mode === 'move') {
+        const dx = x - drag.startX
+        const dy = y - drag.startY
+        const origin = drag.origin
+        rect = {
+          x: clamp(origin.x + dx, 0, Math.max(0, vw - origin.w)),
+          y: clamp(origin.y + dy, 0, Math.max(0, vh - origin.h)),
+          w: origin.w,
+          h: origin.h
+        }
+        renderRect()
+        return
+      }
+      if (drag.mode === 'resize') {
+        const dx = x - drag.startX
+        const dy = y - drag.startY
+        const origin = drag.origin
+        let left = origin.x
+        let top = origin.y
+        let right = origin.x + origin.w
+        let bottom = origin.y + origin.h
+        if (drag.handle.includes('w')) left = clamp(origin.x + dx, 0, right - MIN_SIZE)
+        if (drag.handle.includes('e')) right = clamp(origin.x + origin.w + dx, left + MIN_SIZE, vw)
+        if (drag.handle.includes('n')) top = clamp(origin.y + dy, 0, bottom - MIN_SIZE)
+        if (drag.handle.includes('s')) bottom = clamp(origin.y + origin.h + dy, top + MIN_SIZE, vh)
+        rect = { x: left, y: top, w: right - left, h: bottom - top }
+        renderRect()
+      }
+    }
+
+    function onMouseUp() {
+      if (!drag) return
+      const mode = drag.mode
+      drag = null
+      if (mode === 'create' && rect && (rect.w < MIN_SIZE || rect.h < MIN_SIZE)) {
+        rect = null
+      }
+      renderRect()
+      if (autoAction && rect) scheduleAutoAction()
+    }
+
+    function onContextMenu(event) {
+      event.preventDefault()
+      if (busy) return
+      if (!ocrPanel.classList.contains('hidden')) {
+        closeOcrPanel()
+        return
+      }
+      if (rect) {
+        clearTimeout(autoCopyTimer)
+        rect = null
+        renderRect()
+        return
+      }
+      clearTimeout(autoCopyTimer)
+      api.finishCapture({ canceled: true })
+    }
+
+    window.addEventListener('mousedown', onMouseDown)
+    window.addEventListener('mousemove', onMouseMove)
+    window.addEventListener('mouseup', onMouseUp)
+    window.addEventListener('contextmenu', onContextMenu)
+
+    selectionEl.addEventListener('dblclick', (event) => {
+      if (event.target.classList.contains('handle')) return
+      event.stopPropagation()
+      handleAction('copy')
+    })
+
+    toolbar.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-action]')
+      if (!button) return
+      handleAction(button.dataset.action)
+    })
+
+    ocrClose.addEventListener('click', closeOcrPanel)
+    ocrCopy.addEventListener('click', async () => {
+      const value = ocrText.value
+      if (!value.trim()) return
+      const result = await api.copyClipboardItem(value)
+      if (result?.ok === false) {
+        showToast(result?.error || '复制失败')
+        return
+      }
+      showToast('文字已复制到剪贴板')
+    })
+
+    window.addEventListener('keydown', (event) => {
+      if (!ocrPanel.classList.contains('hidden')) {
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          closeOcrPanel()
+        }
+        return
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        clearTimeout(autoCopyTimer)
+        api.finishCapture({ canceled: true })
+        return
+      }
+      if (!rect || busy) return
+      const ctrl = event.ctrlKey || event.metaKey
+      const key = event.key.toLowerCase()
+      if (event.key === 'Enter') {
+        event.preventDefault()
+        handleAction(autoAction || 'copy')
+      } else if (ctrl && key === 'c') {
+        event.preventDefault()
+        handleAction('copy')
+      } else if (!autoAction && ctrl && key === 'p') {
+        event.preventDefault()
+        handleAction('pin')
+      } else if (!autoAction && ctrl && key === 's') {
+        event.preventDefault()
+        handleAction('save')
+      }
+    })
+
+    window.addEventListener('resize', () => {
+      renderRect()
+    })
+
+    async function init() {
+      try {
+        session = await api.getCaptureSession()
+        if (!session?.dataUrl) {
+          await api.finishCapture({ canceled: true })
+          return
+        }
+        autoAction = session.autoAction || (session.autoPin ? 'pin' : session.autoCopy ? 'copy' : '')
+        if (autoAction === 'copy') {
+          hintEl.textContent = '拖动鼠标框选区域，松开后自动复制到剪贴板 · Esc / 右键取消'
+        } else if (autoAction === 'pin') {
+          hintEl.textContent = '拖动鼠标框选区域，松开后自动贴图到桌面 · Esc / 右键取消'
+        }
+        await new Promise((resolve, reject) => {
+          shotEl.onload = resolve
+          shotEl.onerror = () => reject(new Error('屏幕截图加载失败'))
+          shotEl.src = session.dataUrl
+        })
+        imageWidth = shotEl.naturalWidth || session.imageWidth || window.innerWidth
+        imageHeight = shotEl.naturalHeight || session.imageHeight || window.innerHeight
+        renderRect()
+      } catch (error) {
+        showToast(error?.message || '截图加载失败', true)
+        setTimeout(() => api.finishCapture({ canceled: true }), 1200)
+      }
+    }
+
+    init()
+  </script>
+</body>
+</html>

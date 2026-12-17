@@ -276,7 +276,23 @@ export default {
       emptyDirs: [],
       emptyScanning: false,
       emptyMessage: '',
-      emptyBusy: false
+      emptyBusy: false,
+      // 截图
+      captureStatus: {
+        enabled: true,
+        regionHotkey: 'Ctrl+Alt+A',
+        copyHotkey: 'Ctrl+Alt+S',
+        pinHotkey: 'Ctrl+Alt+P',
+        regionRegistered: false,
+        copyRegistered: false,
+        pinRegistered: false,
+        pinDoubleClickClose: true,
+        active: false
+      },
+      captureBusy: false,
+      captureCopyBusy: false,
+      capturePinBusy: false,
+      captureMessage: ''
     }
   },
   computed: {
@@ -524,11 +540,69 @@ export default {
       this.copied = ''
       if (tool.id === 'clipboard') this.loadClipboardHistory()
       if (tool.id === 'notes') this.loadNotes()
+      if (tool.id === 'screenshot') {
+        this.captureMessage = ''
+        this.loadCaptureStatus()
+      }
     },
     closeTool() {
       if (this.activeTool?.id === 'notes') this.saveNotesNow()
+      this.captureMessage = ''
       this.activeTool = null
       if (this.$route?.query?.tool) this.$router.replace({ path: '/tools' }).catch(() => {})
+    },
+    async loadCaptureStatus() {
+      if (!this.api?.getCaptureStatus) return
+      try {
+        const status = await this.api.getCaptureStatus()
+        if (status) this.captureStatus = { ...this.captureStatus, ...status }
+      } catch {
+        // 获取快捷键状态失败时保留默认提示
+      }
+    },
+    async startRegionCapture() {
+      if (this.captureBusy) return
+      this.captureMessage = ''
+      this.captureBusy = true
+      try {
+        const result = await this.api?.startRegionCapture?.()
+        if (!result) this.captureMessage = '当前环境不支持截图'
+        else if (!result.ok) this.captureMessage = result.error || '启动截图失败'
+      } catch (error) {
+        this.captureMessage = error?.message || '启动截图失败'
+      } finally {
+        this.captureBusy = false
+      }
+    },
+    async quickCaptureCopy() {
+      if (this.captureCopyBusy) return
+      this.captureMessage = ''
+      this.captureCopyBusy = true
+      try {
+        const result = await this.api?.quickCaptureCopy?.()
+        if (!result) this.captureMessage = '当前环境不支持截图'
+        else if (!result.ok) this.captureMessage = result.canceled ? '已取消截图' : result.error || '截图失败'
+        else this.captureMessage = `已复制选区截图到剪贴板（${result.width} × ${result.height}）`
+      } catch (error) {
+        this.captureMessage = error?.message || '截图失败'
+      } finally {
+        this.captureCopyBusy = false
+      }
+    },
+    async quickCapturePin() {
+      if (this.capturePinBusy) return
+      this.captureMessage = ''
+      this.capturePinBusy = true
+      try {
+        const result = await this.api?.quickCapturePin?.()
+        if (!result) this.captureMessage = '当前环境不支持截图'
+        else if (!result.ok) this.captureMessage = result.canceled ? '已取消贴图' : result.error || '贴图失败'
+        else this.captureMessage = `已贴图到桌面（${result.width} × ${result.height}）`
+      } catch (error) {
+        this.captureMessage = error?.message || '贴图失败'
+      } finally {
+        this.capturePinBusy = false
+      }
     },
     async copyText(text, field) {
       if (!text) return
@@ -766,8 +840,8 @@ export default {
       const payload = JSON.parse(JSON.stringify(this.notes))
       const result = await this.api.saveNotes(payload)
       if (result?.ok) {
-        this.notes = result.notes || this.notes
-        this.noteMessage = '已自动保存'
+        // 保存期间可能继续输入，不能用旧结果覆盖当前便签内容
+        this.noteMessage = this.noteSaveTimer ? '正在保存…' : '已自动保存'
       } else {
         this.noteMessage = '保存失败'
       }
@@ -874,9 +948,15 @@ export default {
       })
       if (!confirmed) return
       this.dupBusy = true
-      await this.api?.deleteFiles?.({ dir: this.dupDir, files: targets })
+      const result = await this.api?.deleteFiles?.({ dir: this.dupDir, files: targets })
       this.dupBusy = false
+      const failed = Array.isArray(result?.failed) ? result.failed : []
       await this.scanDuplicates()
+      if (failed.length) {
+        this.dupMessage = `已删除 ${result?.deleted || 0} 个，失败 ${failed.length} 个：${failed[0]?.error || result?.error || ''}`
+      } else if (!result?.ok) {
+        this.dupMessage = result?.error || '删除失败'
+      }
     },
     async deleteDuplicateFile(group, file) {
       const confirmed = await showDialog({
@@ -886,8 +966,13 @@ export default {
       })
       if (!confirmed) return
       this.dupBusy = true
-      await this.api?.deleteFiles?.({ dir: this.dupDir, files: [file.path] })
+      const result = await this.api?.deleteFiles?.({ dir: this.dupDir, files: [file.path] })
       this.dupBusy = false
+      if (!result?.ok) {
+        const failed = Array.isArray(result?.failed) ? result.failed : []
+        this.dupMessage = `删除失败：${failed[0]?.error || result?.error || '未知错误'}`
+        return
+      }
       await this.scanDuplicates()
     },
     formatFileSize(bytes) {
@@ -984,8 +1069,81 @@ export default {
 
     <section class="card tool-detail-card">
       <div class="tool-body">
+            <!-- 截图 / 贴图 / 文字提取 -->
+            <template v-if="activeTool.id === 'screenshot'">
+              <div class="shot-hero">
+                <div class="shot-hero-info">
+                  <div class="shot-hero-title">桌面截图与贴图</div>
+                  <div class="shot-hero-desc">
+                    框选区域后可贴图到桌面、复制到剪贴板、保存为 PNG，或提取文字。默认在鼠标所在的显示器截图，截图时会暂时隐藏工具箱窗口。
+                  </div>
+                </div>
+                <div class="row wrap tool-actions">
+                  <button class="btn primary" type="button" :disabled="captureBusy" @click="startRegionCapture">
+                    {{ captureBusy ? '正在启动…' : '区域截图' }}
+                  </button>
+                  <button class="btn" type="button" :disabled="captureCopyBusy" @click="quickCaptureCopy">
+                    {{ captureCopyBusy ? '正在截图…' : '一键截图并复制' }}
+                  </button>
+                  <button class="btn" type="button" :disabled="capturePinBusy" @click="quickCapturePin">
+                    {{ capturePinBusy ? '正在贴图…' : '一键贴图' }}
+                  </button>
+                </div>
+              </div>
+              <div v-if="captureMessage" class="notice">{{ captureMessage }}</div>
+              <div class="shot-grid">
+                <div class="shot-item">
+                  <div class="shot-item-head">
+                    <span class="shot-item-title">区域截图</span>
+                    <span class="shot-kbd" :class="{ inactive: captureStatus.enabled !== false && !captureStatus.regionRegistered }">
+                      <template v-if="captureStatus.enabled === false">快捷键已关闭</template>
+                      <template v-else>{{ captureStatus.regionHotkey }}<template v-if="!captureStatus.regionRegistered"> 未生效</template></template>
+                    </span>
+                  </div>
+                  <div class="shot-item-desc">拖动鼠标框选区域，可拖动手柄调整选区，双击或按 Enter 直接复制。</div>
+                </div>
+                <div class="shot-item">
+                  <div class="shot-item-head">
+                    <span class="shot-item-title">一键截图并复制</span>
+                    <span class="shot-kbd" :class="{ inactive: captureStatus.enabled !== false && !captureStatus.copyRegistered }">
+                      <template v-if="captureStatus.enabled === false">快捷键已关闭</template>
+                      <template v-else>{{ captureStatus.copyHotkey }}<template v-if="!captureStatus.copyRegistered"> 未生效</template></template>
+                    </span>
+                  </div>
+                  <div class="shot-item-desc">在鼠标所在屏幕框选区域，松开鼠标后自动复制到剪贴板，按 Esc 或右键取消。</div>
+                </div>
+                <div class="shot-item">
+                  <div class="shot-item-head">
+                    <span class="shot-item-title">一键贴图</span>
+                    <span class="shot-kbd" :class="{ inactive: captureStatus.enabled !== false && !captureStatus.pinRegistered }">
+                      <template v-if="captureStatus.enabled === false">快捷键已关闭</template>
+                      <template v-else>{{ captureStatus.pinHotkey }}<template v-if="!captureStatus.pinRegistered"> 未生效</template></template>
+                    </span>
+                  </div>
+                  <div class="shot-item-desc">在鼠标所在屏幕框选区域，松开鼠标后直接贴图到桌面，可拖动、滚轮缩放、双击关闭。</div>
+                </div>
+                <div class="shot-item">
+                  <div class="shot-item-head">
+                    <span class="shot-item-title">贴图与文字提取</span>
+                    <span class="shot-badge">选区工具栏</span>
+                  </div>
+                  <div class="shot-item-desc">
+                    选区后点击「贴图」置顶显示在桌面，可拖动、滚轮缩放、双击关闭；点击「提取文字」识别选区中的中英文并一键复制。
+                  </div>
+                </div>
+              </div>
+              <div class="shot-tips">
+                <span>选区快捷键：Enter 复制</span>
+                <span>Ctrl + P 贴图</span>
+                <span>Ctrl + S 保存</span>
+                <span>一键截图并复制：松开鼠标自动复制</span>
+                <span>一键贴图：松开鼠标自动贴图</span>
+                <span>Esc / 右键取消</span>
+              </div>
+            </template>
+
             <!-- JSON 格式化 -->
-            <template v-if="activeTool.id === 'json'">
+            <template v-else-if="activeTool.id === 'json'">
               <textarea v-model="jsonInput" class="textarea code-area" rows="8" placeholder="粘贴 JSON 内容"></textarea>
               <div class="row wrap tool-actions">
                 <button class="btn primary" type="button" @click="formatJson(false)">格式化</button>
@@ -2121,6 +2279,112 @@ export default {
   border-radius: 7px;
   background: var(--panel-soft);
   font-size: 12px;
+}
+
+/* 截图 */
+.shot-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  flex-wrap: wrap;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(47, 111, 237, 0.08), rgba(47, 111, 237, 0.02));
+}
+
+.shot-hero-info {
+  min-width: 240px;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shot-hero-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.shot-hero-desc {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--text-2);
+}
+
+.shot-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.shot-item {
+  padding: 13px 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.shot-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.shot-item-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.shot-item-desc {
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+
+.shot-kbd,
+.shot-badge {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 5px;
+  border: 1px solid var(--border-strong);
+  background: #fff;
+  color: var(--text-2);
+  font-size: 11px;
+  font-family: "Cascadia Mono", Consolas, monospace;
+}
+
+.shot-kbd.inactive {
+  color: var(--danger);
+  border-color: rgba(220, 38, 38, 0.35);
+  background: var(--danger-soft);
+}
+
+.shot-badge {
+  font-family: inherit;
+}
+
+.shot-tips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  padding: 10px 12px;
+  border-radius: 9px;
+  background: var(--panel-soft);
+  border: 1px dashed var(--border);
+  color: var(--text-2);
+  font-size: 12px;
+}
+
+@media (max-width: 900px) {
+  .shot-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 760px) {

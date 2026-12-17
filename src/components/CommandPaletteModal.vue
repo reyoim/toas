@@ -14,6 +14,9 @@ const PAGES = [
 ]
 
 const ACTIONS = [
+  { id: 'act-screenshot', title: '区域截图', sub: '框选区域后贴图、复制、保存或提取文字', action: 'paletteScreenshot', badge: '截图' },
+  { id: 'act-screenshot-copy', title: '一键截图并复制', sub: '框选区域并直接复制到剪贴板', action: 'paletteScreenshotCopy', badge: '截图' },
+  { id: 'act-screenshot-pin', title: '一键贴图', sub: '框选区域并直接贴图到桌面', action: 'paletteScreenshotPin', badge: '截图' },
   { id: 'act-mini', title: '显示 / 隐藏桌面悬浮窗', sub: '关键指标迷你悬浮窗', action: 'paletteToggleMini', badge: '悬浮' },
   { id: 'act-fullscreen', title: '切换全屏 IOnly', sub: '进入首页并全屏展示信息面板', action: 'paletteFullscreen', badge: '全屏' },
   { id: 'act-new-event', title: '新建事件', sub: '定时、点击或条件触发', action: 'paletteNewEvent', badge: '新建' },

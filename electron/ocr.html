@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>文字提取 - ToAS工具箱</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #f5f6f8;
+      color: #1f2937;
+      font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+    }
+    .wrap {
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      padding: 14px;
+    }
+    .head {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .title {
+      font-size: 15px;
+      font-weight: 600;
+    }
+    .meta {
+      margin-top: 2px;
+      font-size: 12px;
+      color: #6b7280;
+    }
+    .actions {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .actions button {
+      height: 30px;
+      padding: 0 12px;
+      border: 1px solid #d7dde7;
+      border-radius: 7px;
+      background: #fff;
+      color: #334155;
+      font-family: inherit;
+      font-size: 12px;
+      cursor: pointer;
+      transition: background 140ms ease, border-color 140ms ease;
+    }
+    .actions button:hover { background: #f1f5f9; }
+    .actions button.primary {
+      border-color: #2f6fed;
+      background: #2f6fed;
+      color: #fff;
+    }
+    .actions button.primary:hover { background: #2a63d6; }
+    .actions button:disabled { opacity: 0.5; cursor: default; }
+    #text {
+      flex: 1;
+      width: 100%;
+      min-height: 0;
+      padding: 12px;
+      border: 1px solid #e2e8f0;
+      border-radius: 9px;
+      outline: none;
+      resize: none;
+      background: #fff;
+      color: #1f2937;
+      font-family: inherit;
+      font-size: 13px;
+      line-height: 1.8;
+    }
+    #status {
+      min-height: 16px;
+      font-size: 12px;
+      color: #16a34a;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="head">
+      <div>
+        <div class="title">文字提取结果</div>
+        <div id="meta" class="meta"></div>
+      </div>
+      <div class="actions">
+        <button type="button" id="copy" class="primary">复制文字</button>
+        <button type="button" id="close">关闭</button>
+      </div>
+    </div>
+    <textarea id="text" readonly spellcheck="false" placeholder="未识别到文字"></textarea>
+    <div id="status"></div>
+  </div>
+
+  <script>
+    const api = window.electronAPI
+    const textEl = document.getElementById('text')
+    const metaEl = document.getElementById('meta')
+    const statusEl = document.getElementById('status')
+    const copyBtn = document.getElementById('copy')
+    const closeBtn = document.getElementById('close')
+
+    function render(payload) {
+      const text = String(payload?.text || '')
+      textEl.value = text
+      copyBtn.disabled = !text.trim()
+      const time = payload?.createdAt ? new Date(payload.createdAt).toLocaleString() : ''
+      const source = payload?.source || '截图'
+      metaEl.textContent = `${source} · ${text ? `${text.length} 个字符` : '未识别到文字'}${time ? ` · ${time}` : ''}`
+      statusEl.textContent = ''
+    }
+
+    copyBtn.addEventListener('click', async () => {
+      const value = textEl.value
+      if (!value.trim()) return
+      const result = await api.copyClipboardItem(value)
+      if (result?.ok === false) {
+        statusEl.style.color = '#dc2626'
+        statusEl.textContent = result?.error || '复制失败'
+        return
+      }
+      statusEl.style.color = '#16a34a'
+      statusEl.textContent = '已复制到剪贴板'
+    })
+
+    closeBtn.addEventListener('click', () => api.closeOcrResult())
+
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        api.closeOcrResult()
+      } else if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
+        if (textEl.selectionStart === textEl.selectionEnd) {
+          event.preventDefault()
+          copyBtn.click()
+        }
+      }
+    })
+
+    if (api.onOcrResult) {
+      api.onOcrResult((payload) => render(payload))
+    }
+
+    api.getOcrResult().then((payload) => render(payload))
+  </script>
+</body>
+</html>

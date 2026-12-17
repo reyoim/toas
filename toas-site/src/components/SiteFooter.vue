@@ -1,12 +1,12 @@
 <script setup>
-import { VERSION } from '../data/site'
+import { siteRelease } from '../data/site'
 </script>
 
 <template>
   <footer class="site-footer">
     <div class="footer-main">
       <span>Powered By 若雨 © ToAS工具箱 · 保留所有权利</span>
-      <span class="footer-version mono">{{ VERSION }}</span>
+      <span class="footer-version mono">{{ siteRelease.version }}</span>
     </div>
     <div class="footer-bottom">
       <span class="muted">面向 Windows 的硬件监测、服务器管理与效率工具集</span>

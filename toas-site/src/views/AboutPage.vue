@@ -1,15 +1,16 @@
 <script setup>
+import { computed } from 'vue'
 import SiteFooter from '../components/SiteFooter.vue'
 import BeianBar from '../components/BeianBar.vue'
-import { VERSION, DOWNLOAD_FILE } from '../data/site'
+import { siteRelease } from '../data/site'
 
-const info = [
-  { k: '当前版本', v: `${VERSION} Beta测试版`, mono: true },
+const info = computed(() => [
+  { k: '当前版本', v: `${siteRelease.version} ${siteRelease.status}`.trim(), mono: true },
   { k: '运行平台', v: 'Windows 7 / 10 / 11' },
   { k: '桌面框架', v: 'Electron · Vue 3 · Vite' },
   { k: '数据存储', v: '本地 .ryiod / .iolyt 文件' },
   { k: '开源协议', v: 'GPL-3.0' }
-]
+])
 
 const notes = [
   {
@@ -55,7 +56,7 @@ const modules = [
         <p class="about-desc">
           一个面向 Windows 的桌面工具合集，把硬件监测、SSH 终端、事件提醒和常用小工具放在同一个窗口里。程序在本地运行，配置与数据保存在本机。
         </p>
-        <p class="about-version mono">当前版本 {{ VERSION }} · 安装包 {{ DOWNLOAD_FILE }}</p>
+        <p class="about-version mono">当前版本 {{ siteRelease.version }} · 安装包 {{ siteRelease.downloadFileName }}</p>
       </div>
     </header>
 

@@ -1,17 +1,14 @@
 <script setup>
-import { ref } from 'vue'
+import { ref, computed } from 'vue'
 import SiteFooter from '../components/SiteFooter.vue'
 import BeianBar from '../components/BeianBar.vue'
-import {
-  VERSION,
-  RELEASE_DATE,
-  DOWNLOAD_FILE,
-  DOWNLOAD_SHA256,
-  DOWNLOAD_SIZE,
-  LATEST_HIGHLIGHTS
-} from '../data/site'
+import { siteRelease } from '../data/site'
 
-const downloadUrl = `/${DOWNLOAD_FILE}`
+const downloadUrl = computed(() => {
+  if (siteRelease.downloadUrl) return siteRelease.downloadUrl
+  return siteRelease.downloadFileName ? `/${siteRelease.downloadFileName}` : '/'
+})
+const highlights = computed(() => (siteRelease.items || []).slice(0, 4))
 const copied = ref('')
 const openFaq = ref(0)
 let copyTimer = null
@@ -27,12 +24,12 @@ const features = [
   '配置一键备份与恢复'
 ]
 
-const meta = [
-  { k: '版本', v: `${VERSION} Beta测试版`, mono: true },
-  { k: '更新日期', v: RELEASE_DATE, mono: true },
-  { k: '安装包大小', v: DOWNLOAD_SIZE },
+const meta = computed(() => [
+  { k: '版本', v: `${siteRelease.version} ${siteRelease.status}`.trim(), mono: true },
+  { k: '更新日期', v: siteRelease.releaseDate, mono: true },
+  { k: '安装包大小', v: siteRelease.fileSize },
   { k: '系统要求', v: 'Windows 7 / 10 / 11' }
-]
+])
 
 const steps = [
   { t: '下载安装', d: '运行安装包，按提示完成安装' },
@@ -89,8 +86,8 @@ function toggleFaq(index) {
       <div class="dl-head-text">
         <div class="dl-title-row">
           <h1 class="dl-title">ToAS工具箱</h1>
-          <span class="dl-version mono">{{ VERSION }}</span>
-          <span class="dl-tag">Beta 测试版</span>
+          <span class="dl-version mono">{{ siteRelease.version }}</span>
+          <span class="dl-tag">{{ siteRelease.status || 'BETA测试版' }}</span>
         </div>
         <p class="dl-desc">面向 Windows 的硬件监测、服务器管理与效率工具集</p>
       </div>
@@ -98,7 +95,7 @@ function toggleFaq(index) {
 
     <section class="dl-panel">
       <div class="dl-action">
-        <a class="btn primary dl-btn" :href="downloadUrl" :download="DOWNLOAD_FILE">
+        <a class="btn primary dl-btn" :href="downloadUrl" :download="siteRelease.downloadFileName">
           <svg class="dl-btn-icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
             <path d="M8 2v8M4.5 6.8L8 10.3l3.5-3.5M2.5 13.5h11" />
           </svg>
@@ -108,13 +105,13 @@ function toggleFaq(index) {
           <button class="dl-copy-btn" type="button" @click="copyText(downloadUrl, 'link')">
             {{ copied === 'link' ? '已复制链接' : '复制下载链接' }}
           </button>
-          <button class="dl-copy-btn" type="button" @click="copyText(`${VERSION} ${DOWNLOAD_FILE} SHA256:${DOWNLOAD_SHA256}`, 'info')">
+          <button class="dl-copy-btn" type="button" @click="copyText(`${siteRelease.version} ${siteRelease.downloadFileName} SHA256:${siteRelease.sha256}`, 'info')">
             {{ copied === 'info' ? '已复制版本信息' : '复制版本信息' }}
           </button>
         </div>
-        <p class="dl-action-note">文件：<span class="mono">{{ DOWNLOAD_FILE }}</span> · 运行安装包并按提示完成安装。</p>
+        <p class="dl-action-note">文件：<span class="mono">{{ siteRelease.downloadFileName }}</span> · 运行安装包并按提示完成安装。</p>
         <div class="dl-highlights">
-          <span v-for="item in LATEST_HIGHLIGHTS.slice(0, 4)" :key="item.text">{{ item.text }}</span>
+          <span v-for="item in highlights" :key="item.text">{{ item.text }}</span>
         </div>
       </div>
 
@@ -123,13 +120,20 @@ function toggleFaq(index) {
           <dt>{{ m.k }}</dt>
           <dd :class="{ mono: m.mono }">{{ m.v }}</dd>
         </div>
-        <div class="fact-row fact-hash">
+        <div class="fact-row">
           <dt>SHA256</dt>
           <dd class="hash-line">
-            <span class="mono hash-value" :title="DOWNLOAD_SHA256">{{ DOWNLOAD_SHA256.slice(0, 16) }}…</span>
-            <button class="hash-copy" type="button" @click="copyText(DOWNLOAD_SHA256, 'hash')">
+            <span class="mono hash-value" :title="siteRelease.sha256">{{ siteRelease.sha256.slice(0, 16) }}…</span>
+            <button class="hash-copy" type="button" @click="copyText(siteRelease.sha256, 'hash')">
               {{ copied === 'hash' ? '已复制' : '复制' }}
             </button>
+          </dd>
+        </div>
+        <div v-if="siteRelease.summary || siteRelease.versionDetails" class="fact-row fact-details">
+          <dt>版本说明</dt>
+          <dd>
+            <p v-if="siteRelease.summary">{{ siteRelease.summary }}</p>
+            <p v-if="siteRelease.versionDetails">{{ siteRelease.versionDetails }}</p>
           </dd>
         </div>
       </dl>
@@ -355,6 +359,29 @@ function toggleFaq(index) {
 
 .fact-hash {
   align-items: center;
+}
+
+.fact-details {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border);
+}
+
+.fact-details dd {
+  text-align: left;
+  color: var(--text-2);
+  line-height: 1.7;
+  word-break: break-word;
+}
+
+.fact-details dd p {
+  margin: 0;
+}
+
+.fact-details dd p + p {
+  margin-top: 4px;
 }
 
 .hash-line {

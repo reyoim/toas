@@ -1,6 +1,13 @@
 // 实用工具清单，供工具页与命令面板共用
 export const TOOLS = [
   {
+    id: 'screenshot',
+    name: '截图',
+    badge: '截',
+    desc: '区域截图、贴图、一键复制与文字提取',
+    keywords: ['截图', '截屏', '贴图', 'pixpin', 'ocr', '文字识别', '提取文字', '屏幕', 'screenshot', 'snip']
+  },
+  {
     id: 'json',
     name: 'JSON格式化',
     badge: '{}',

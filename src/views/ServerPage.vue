@@ -51,18 +51,29 @@ export default {
       batchResults: [],
       batchError: '',
       sftpOpen: false,
+      sftpRequestSeq: 0,
       sftpPath: '',
       sftpEntries: [],
       sftpLoading: false,
       sftpBusy: false,
       sftpMessage: '',
       sftpIsError: false,
-      sftpNewDir: ''
+      sftpNewDir: '',
+      terminalDragSelecting: false,
+      terminalCopied: false,
+      terminalCopiedTimer: null,
+      multiOpen: false,
+      multiCommand: '',
+      multiDelay: 500,
+      multiError: ''
     }
   },
   computed: {
     activeTab() {
       return this.tabs.find((tab) => tab.id === this.activeTabId) || null
+    },
+    activeServerHasTab() {
+      return Boolean(this.activeServer && this.findTabForServer(this.activeServer.id))
     },
     activeServer() {
       return this.servers.find((item) => item.id === this.activeServerId) || null
@@ -107,9 +118,11 @@ export default {
       const wasActive = tab.connected || tab.connecting
       tab.connected = false
       tab.connecting = false
+      if (this.activeTabId === tab.id && this.sftpOpen) this.closeSftp()
       if (wasActive) this.appendTerminal(tab, '\n[连接已关闭]\n')
       this.syncConnected()
     })
+    window.addEventListener('mouseup', this.onWindowMouseUp)
 
     await this.loadServers()
     await this.loadSnippets()
@@ -133,8 +146,15 @@ export default {
   beforeUnmount() {
     this.stopSshOutput?.()
     this.stopSshClosed?.()
+    window.removeEventListener('mouseup', this.onWindowMouseUp)
     clearInterval(this.monitorTimer)
     clearTimeout(this.copiedTimer)
+    clearTimeout(this.terminalCopiedTimer)
+    // 离开服务器页面时释放所有标签会话，避免主进程残留连接占用端口转发
+    for (const tab of this.tabs) {
+      if (tab.connected || tab.connecting) this.api?.sshDisconnect?.(tab.id)
+    }
+    setServerConnected(false)
     if (this.tabs.some((tab) => tab.connecting)) this.pendingDisconnect = true
   },
   methods: {
@@ -170,10 +190,19 @@ export default {
     },
     appendTerminal(tab, text) {
       if (!tab) return
-      const value = String(text || '')
+      const value = String(text || '').replace(/\r\n/g, '\n')
       if (!value) return
-      tab.terminalText += value
-      if (tab.terminalText.length > 200000) tab.terminalText = tab.terminalText.slice(-160000)
+      let next = tab.terminalText
+      const segments = value.split('\r')
+      for (let i = 0; i < segments.length; i += 1) {
+        if (i > 0) {
+          // 回车符回到当前行开头，进度条刷新时覆盖当前行而不是不断换行
+          const lastNewLine = next.lastIndexOf('\n')
+          next = lastNewLine >= 0 ? next.slice(0, lastNewLine + 1) : ''
+        }
+        next += segments[i]
+      }
+      tab.terminalText = next.length > 200000 ? next.slice(-160000) : next
     },
     async copyText(text, key) {
       if (!text) return
@@ -196,15 +225,44 @@ export default {
     clearTerminal() {
       if (this.activeTab) this.activeTab.terminalText = ''
     },
+    onTerminalMouseDown(event) {
+      if (event.button !== 0) return
+      this.terminalDragSelecting = true
+    },
+    onWindowMouseUp(event) {
+      if (!this.terminalDragSelecting) return
+      this.terminalDragSelecting = false
+      if (event.button !== 0) return
+      this.copyTerminalSelection()
+    },
+    async copyTerminalSelection() {
+      const terminal = this.$refs.terminal
+      if (!terminal) return
+      const pre = terminal.querySelector('.terminal-text')
+      if (!pre) return
+      const selection = window.getSelection()
+      if (!selection || selection.isCollapsed || !selection.rangeCount) return
+      const range = selection.getRangeAt(0)
+      if (!pre.contains(range.startContainer) || !pre.contains(range.endContainer)) return
+      const text = selection.toString()
+      if (!text || !text.trim()) return
+      await this.copyText(text, 'selection')
+      this.terminalCopied = true
+      clearTimeout(this.terminalCopiedTimer)
+      this.terminalCopiedTimer = setTimeout(() => {
+        this.terminalCopied = false
+      }, 1600)
+    },
     selectServer(server) {
       this.activeServerId = server.id
       const existing = this.tabs.find((tab) => tab.serverId === server.id)
-      if (existing) this.activeTabId = existing.id
+      if (existing) this.activateTab(existing)
     },
     findTabForServer(serverId) {
       return this.tabs.find((tab) => tab.serverId === serverId) || null
     },
     createTab(server) {
+      if (this.sftpOpen) this.closeSftp()
       const tab = {
         id: makeTabId(),
         serverId: server.id || '',
@@ -223,18 +281,19 @@ export default {
       // 返回数组中的响应式代理，确保后续修改 connection 状态能触发界面更新
       return this.tabs[this.tabs.length - 1]
     },
-    async connectServer(server, forceNew = false) {
+    async connectServer(server) {
       if (!server?.host) {
         const tab = this.activeTab || this.createTab({ name: '未选择服务器', host: '' })
         this.activeTabId = tab.id
         this.appendTerminal(tab, '[请先新建并选择服务器]\n')
         return
       }
-      let tab = forceNew ? null : this.findTabForServer(server.id)
+      // 同一台服务器只保留一个标签，避免重复连接导致旧会话被断开
+      let tab = this.findTabForServer(server.id)
       if (!tab) {
         tab = this.createTab(server)
       } else {
-        this.activeTabId = tab.id
+        this.activateTab(tab)
       }
       if (tab.connected || tab.connecting) return
       tab.connecting = true
@@ -274,6 +333,7 @@ export default {
     },
     async disconnectTab(tab) {
       if (!tab) return
+      if (this.activeTabId === tab.id && this.sftpOpen) this.closeSftp()
       await this.api?.sshDisconnect?.(tab.id)
       const wasActive = tab.connected
       tab.connected = false
@@ -283,6 +343,7 @@ export default {
       this.syncConnected()
     },
     async closeTab(tab) {
+      if (this.activeTabId === tab.id && this.sftpOpen) this.closeSftp()
       if (tab.connected || tab.connecting) {
         await this.api?.sshDisconnect?.(tab.id)
       }
@@ -482,7 +543,12 @@ export default {
       }
       this.formOpen = false
       await this.loadServers()
-      if (result.savedId) this.activeServerId = result.savedId
+      if (result.savedId) {
+        this.activeServerId = result.savedId
+        const saved = this.servers.find((item) => item.id === result.savedId)
+        const tab = this.findTabForServer(result.savedId)
+        if (saved && tab) tab.name = saved.name
+      }
     },
     async removeServer(server) {
       const confirmed = await showDialog({
@@ -510,6 +576,52 @@ export default {
     },
     closeBatch() {
       this.batchOpen = false
+    },
+    // ---------- 执行多行命令 ----------
+    openMultiCommand() {
+      const tab = this.activeTab
+      if (!tab?.connected) return
+      this.multiError = ''
+      this.multiOpen = true
+      this.$nextTick(() => this.$refs.multiTextarea?.focus?.())
+    },
+    closeMultiCommand() {
+      this.multiOpen = false
+    },
+    async runMultiCommands() {
+      const tab = this.activeTab
+      if (!tab || !tab.connected) {
+        this.multiError = '当前标签尚未连接服务器'
+        return
+      }
+      const commands = String(this.multiCommand || '')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0)
+      if (!commands.length) {
+        this.multiError = '请输入至少一条命令'
+        return
+      }
+      const rawDelay = Number(this.multiDelay)
+      const delay = Number.isFinite(rawDelay) ? Math.min(60000, Math.max(0, Math.round(rawDelay))) : 0
+      this.multiDelay = delay
+      this.multiError = ''
+      this.multiOpen = false
+      for (let i = 0; i < commands.length; i += 1) {
+        const currentTab = this.tabs.find((item) => item.id === tab.id)
+        if (!currentTab?.connected) {
+          this.appendTerminal(currentTab || tab, '[多行命令已停止：连接已断开]\n')
+          break
+        }
+        const result = await this.api?.sshExec?.(tab.id, commands[i])
+        if (!result?.ok) {
+          this.appendTerminal(currentTab, `[发送失败] ${result?.error || '未知错误'}\n`)
+          break
+        }
+        if (i < commands.length - 1 && delay > 0) {
+          await new Promise((resolve) => setTimeout(resolve, delay))
+        }
+      }
     },
     toggleBatchId(id) {
       if (this.batchIds.includes(id)) this.batchIds = this.batchIds.filter((item) => item !== id)
@@ -539,6 +651,18 @@ export default {
       this.batchResults = Array.isArray(result.results) ? result.results : []
     },
     // ---------- SFTP 文件管理 ----------
+    closeSftp() {
+      this.sftpRequestSeq += 1
+      this.sftpOpen = false
+      this.sftpLoading = false
+      this.sftpBusy = false
+    },
+    activateTab(tab) {
+      if (!tab || this.activeTabId === tab.id) return
+      // 切换标签时关闭上一个会话的文件面板，避免显示另一台服务器的目录
+      if (this.sftpOpen) this.closeSftp()
+      this.activeTabId = tab.id
+    },
     async openSftp() {
       const tab = this.activeTab
       if (!tab?.connected) return
@@ -546,27 +670,33 @@ export default {
       this.sftpPath = ''
       this.sftpEntries = []
       this.sftpMessage = ''
+      this.sftpIsError = false
       this.sftpNewDir = ''
       await this.loadSftp('')
     },
     async loadSftp(target = this.sftpPath) {
+      if (!this.sftpOpen) return false
       const tab = this.activeTab
       if (!tab?.connected) {
         this.sftpMessage = '尚未连接服务器'
         this.sftpIsError = true
-        return
+        return false
       }
+      const requestId = ++this.sftpRequestSeq
       this.sftpLoading = true
       this.sftpMessage = ''
       const result = await this.api?.sftpList?.(tab.id, target)
+      if (requestId !== this.sftpRequestSeq) return false
       this.sftpLoading = false
       if (result?.ok) {
+        this.sftpIsError = false
         this.sftpPath = result.path
         this.sftpEntries = Array.isArray(result.entries) ? result.entries : []
-      } else {
-        this.sftpMessage = result?.error || '读取远端目录失败'
-        this.sftpIsError = true
+        return true
       }
+      this.sftpMessage = result?.error || '读取远端目录失败'
+      this.sftpIsError = true
+      return false
     },
     sftpParentPath() {
       const current = this.sftpPath || '/'
@@ -597,20 +727,19 @@ export default {
     async sftpUpload() {
       const tab = this.activeTab
       if (!tab?.connected || this.sftpBusy) return
+      const dir = this.sftpPath || '.'
       this.sftpBusy = true
-      const result = await this.api?.sftpUpload?.(tab.id, this.sftpPath || '.')
+      const result = await this.api?.sftpUpload?.(tab.id, dir)
       this.sftpBusy = false
       if (!result || result.canceled) return
-      if (result.ok) {
-        this.sftpIsError = false
-        this.sftpMessage = `已上传 ${result.uploaded?.length || 0} 个文件`
-      } else {
-        this.sftpIsError = true
-        this.sftpMessage = `上传完成，失败 ${result.failed?.length || 0} 个：${result.failed?.[0]?.error || result.error || ''}`
-      }
-      await this.loadSftp(this.sftpPath)
-      this.sftpMessage = result.ok ? `已上传 ${result.uploaded?.length || 0} 个文件` : `上传完成，失败 ${result.failed?.length || 0} 个`
+      if (this.activeTabId !== tab.id || !this.sftpOpen) return
+      const message = result.ok
+        ? `已上传 ${result.uploaded?.length || 0} 个文件`
+        : `上传完成，失败 ${result.failed?.length || 0} 个：${result.failed?.[0]?.error || result.error || ''}`
+      const loaded = await this.loadSftp(dir)
+      if (!loaded || !this.sftpOpen) return
       this.sftpIsError = !result.ok
+      this.sftpMessage = message
     },
     async sftpDownload(entry) {
       const tab = this.activeTab
@@ -619,6 +748,7 @@ export default {
       const result = await this.api?.sftpDownload?.(tab.id, entry.path)
       this.sftpBusy = false
       if (!result || result.canceled) return
+      if (this.activeTabId !== tab.id || !this.sftpOpen) return
       this.sftpIsError = !result.ok
       this.sftpMessage = result.ok ? `已下载到 ${result.path}` : result.error || '下载失败'
     },
@@ -631,17 +761,20 @@ export default {
         this.sftpMessage = '目录名不能包含斜杠'
         return
       }
-      const base = this.sftpPath === '/' ? '' : this.sftpPath.replace(/\/+$/, '')
+      const currentDir = this.sftpPath
+      const base = currentDir === '/' ? '' : String(currentDir || '').replace(/\/+$/, '')
       this.sftpBusy = true
       const result = await this.api?.sftpMkdir?.(tab.id, `${base}/${name}`)
       this.sftpBusy = false
+      if (this.activeTabId !== tab.id || !this.sftpOpen) return
       if (!result?.ok) {
         this.sftpIsError = true
         this.sftpMessage = result?.error || '创建目录失败'
         return
       }
       this.sftpNewDir = ''
-      await this.loadSftp(this.sftpPath)
+      const loaded = await this.loadSftp(currentDir)
+      if (!loaded || !this.sftpOpen) return
       this.sftpIsError = false
       this.sftpMessage = `已创建目录 ${name}`
     },
@@ -657,12 +790,14 @@ export default {
       this.sftpBusy = true
       const result = await this.api?.sftpDelete?.(tab.id, entry.path, Boolean(entry.isDir))
       this.sftpBusy = false
+      if (this.activeTabId !== tab.id || !this.sftpOpen) return
       if (!result?.ok) {
         this.sftpIsError = true
         this.sftpMessage = result?.error || '删除失败'
         return
       }
-      await this.loadSftp(this.sftpPath)
+      const loaded = await this.loadSftp(this.sftpPath)
+      if (!loaded || !this.sftpOpen) return
       this.sftpIsError = false
       this.sftpMessage = `已删除 ${entry.name}`
     }
@@ -769,7 +904,7 @@ export default {
               :key="tab.id"
               class="term-tab"
               :class="{ active: activeTabId === tab.id }"
-              @click="activeTabId = tab.id"
+              @click="activateTab(tab)"
             >
               <span class="dot" :class="tab.connected ? 'on' : tab.connecting ? 'wait' : 'off'"></span>
               <span class="term-tab-name truncate">{{ tab.name }}</span>
@@ -779,8 +914,8 @@ export default {
               class="btn sm tab-new"
               type="button"
               :disabled="!activeServer"
-              title="为当前选中的服务器打开新标签"
-              @click="connectServer(activeServer, true)"
+              :title="activeServerHasTab ? '切换到该服务器已打开的标签' : '为当前选中的服务器打开新标签'"
+              @click="connectServer(activeServer)"
             >
               ＋ 新标签
             </button>
@@ -824,7 +959,7 @@ export default {
                   class="btn sm primary"
                   type="button"
                   :disabled="activeTab.connecting"
-                  @click="connectServer(servers.find((s) => s.id === activeTab.serverId) || { id: activeTab.serverId, host: activeTab.host, name: activeTab.name, port: activeTab.port }, false)"
+                  @click="connectServer(servers.find((s) => s.id === activeTab.serverId) || { id: activeTab.serverId, host: activeTab.host, name: activeTab.name, port: activeTab.port })"
                 >
                   {{ activeTab.connecting ? '连接中' : '重连' }}
                 </button>
@@ -836,6 +971,15 @@ export default {
                   @click="startEdit(servers.find((s) => s.id === activeTab.serverId) || activeServer)"
                 >
                   配置
+                </button>
+                <button
+                  class="btn sm"
+                  type="button"
+                  :disabled="!activeTab.connected"
+                  :title="activeTab.connected ? '输入多行命令并按顺序执行' : '请先连接服务器'"
+                  @click="openMultiCommand"
+                >
+                  执行多行命令
                 </button>
               </div>
             </div>
@@ -854,7 +998,12 @@ export default {
               </span>
             </div>
 
-            <div ref="terminal" class="terminal scroll-area" @click="$refs.commandInput?.focus()">
+            <div
+              ref="terminal"
+              class="terminal scroll-area"
+              @mousedown="onTerminalMouseDown"
+              @click="$refs.commandInput?.focus()"
+            >
               <pre v-if="activeTab.terminalText" class="terminal-text">{{ activeTab.terminalText }}</pre>
               <div v-else class="terminal-placeholder">
                 连接服务器后，终端输出将显示在这里。支持多标签、↑↓ 切换历史命令，Ctrl+C 中断远端命令。
@@ -1050,6 +1199,48 @@ export default {
 
     <Teleport to="body">
       <transition name="fade">
+        <div v-if="multiOpen" class="modal-mask">
+          <div class="modal multi-modal">
+            <div class="modal-header">
+              <span>执行多行命令{{ activeTab ? ` · ${activeTab.name}` : '' }}</span>
+              <button class="icon-btn" type="button" title="关闭" @click="closeMultiCommand">✕</button>
+            </div>
+            <div class="modal-body">
+              <div class="multi-hint muted small">每行一条命令，点击执行后关闭弹窗并按顺序在当前终端逐行发送，空行会自动忽略。</div>
+              <textarea
+                ref="multiTextarea"
+                v-model="multiCommand"
+                class="textarea code-area multi-textarea"
+                rows="9"
+                :placeholder="'例如：\ncd /opt/app\nls -la\nsystemctl status nginx'"
+                @keydown.ctrl.enter.prevent="runMultiCommands"
+              ></textarea>
+              <div class="multi-delay-row">
+                <label class="label" for="multi-delay-input">命令间隔延迟</label>
+                <input
+                  id="multi-delay-input"
+                  v-model.number="multiDelay"
+                  class="input mono multi-delay-input"
+                  type="number"
+                  min="0"
+                  max="60000"
+                  step="100"
+                />
+                <span class="muted small">毫秒，0 表示不等待（Ctrl + Enter 快速执行）</span>
+              </div>
+              <div v-if="multiError" class="notice error">{{ multiError }}</div>
+            </div>
+            <div class="modal-footer">
+              <button class="btn" type="button" @click="closeMultiCommand">取消</button>
+              <button class="btn primary" type="button" @click="runMultiCommands">执行</button>
+            </div>
+          </div>
+        </div>
+      </transition>
+    </Teleport>
+
+    <Teleport to="body">
+      <transition name="fade">
         <div v-if="batchOpen" class="modal-mask">
           <div class="modal batch-modal">
             <div class="modal-header">
@@ -1087,6 +1278,7 @@ export default {
         </div>
       </transition>
     </Teleport>
+    <div v-if="terminalCopied" class="server-copy-toast" role="status">已复制到粘贴板</div>
   </div>
 </template>
 
@@ -1615,6 +1807,36 @@ export default {
   width: min(620px, 92vw);
 }
 
+.multi-modal {
+  width: min(620px, 92vw);
+}
+
+.multi-hint {
+  margin-bottom: 8px;
+  line-height: 1.5;
+}
+
+.multi-textarea {
+  width: 100%;
+  min-height: 180px;
+  resize: vertical;
+  line-height: 1.6;
+}
+
+.multi-delay-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.multi-delay-input {
+  width: 110px;
+  height: 30px;
+  font-size: 12px;
+}
+
 .sftp-modal {
   width: min(780px, 94vw);
 }
@@ -1776,6 +1998,33 @@ export default {
   word-break: break-all;
   max-height: 160px;
   overflow: auto;
+}
+
+.server-copy-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 42px;
+  transform: translateX(-50%);
+  z-index: 1200;
+  padding: 9px 18px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.9);
+  color: #fff;
+  font-size: 13px;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.25);
+  pointer-events: none;
+  animation: server-copy-toast-in 180ms ease-out;
+}
+
+@keyframes server-copy-toast-in {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 8px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
 }
 
 @media (max-width: 920px) {

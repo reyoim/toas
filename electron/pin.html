@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <title>ToAS 贴图</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #111827;
+      font-family: "Microsoft YaHei", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+      user-select: none;
+    }
+    body {
+      position: relative;
+      cursor: default;
+    }
+    body.dragging {
+      cursor: grabbing;
+    }
+    #pinImage {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: fill;
+      pointer-events: none;
+      -webkit-user-drag: none;
+    }
+    body::after {
+      content: '';
+      position: absolute;
+      inset: 0;
+      border: 1px solid rgba(47, 111, 237, 0);
+      box-shadow: inset 0 0 0 1px rgba(47, 111, 237, 0);
+      transition: border-color 150ms ease, box-shadow 150ms ease;
+      pointer-events: none;
+      z-index: 2;
+    }
+    body:hover::after,
+    body.busy::after {
+      border-color: rgba(47, 111, 237, 0.9);
+      box-shadow: inset 0 0 0 1px rgba(47, 111, 237, 0.25);
+    }
+    #loading {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #cbd5e1;
+      font-size: 12px;
+      pointer-events: none;
+      z-index: 1;
+    }
+    #tools {
+      position: absolute;
+      top: 6px;
+      right: 6px;
+      display: flex;
+      gap: 3px;
+      padding: 4px;
+      border-radius: 8px;
+      background: rgba(15, 23, 42, 0.86);
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.28);
+      opacity: 0;
+      transform: translateY(-2px);
+      transition: opacity 150ms ease, transform 150ms ease;
+      -webkit-app-region: no-drag;
+      z-index: 4;
+      backdrop-filter: blur(6px);
+    }
+    body:hover #tools,
+    body.busy #tools,
+    body.show-tools #tools {
+      opacity: 1;
+      transform: none;
+    }
+    #tools button {
+      border: none;
+      border-radius: 5px;
+      height: 24px;
+      padding: 0 8px;
+      background: transparent;
+      color: #f8fafc;
+      font-size: 12px;
+      line-height: 24px;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background 130ms ease;
+      -webkit-app-region: no-drag;
+    }
+    #tools button:hover { background: rgba(255, 255, 255, 0.16); }
+    #tools button:disabled { opacity: 0.5; cursor: default; }
+    #toast {
+      position: absolute;
+      left: 50%;
+      bottom: 8px;
+      transform: translateX(-50%);
+      max-width: calc(100% - 16px);
+      padding: 4px 10px;
+      border-radius: 6px;
+      background: rgba(15, 23, 42, 0.88);
+      color: #fff;
+      font-size: 12px;
+      line-height: 1.5;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      opacity: 0;
+      transition: opacity 140ms ease;
+      pointer-events: none;
+      -webkit-app-region: no-drag;
+      z-index: 5;
+    }
+    #toast.show {
+      opacity: 1;
+    }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <div id="loading">加载中…</div>
+  <img id="pinImage" alt="" />
+  <div id="tools">
+    <button type="button" data-action="copy" title="复制图片 (Ctrl+C)">复制</button>
+    <button type="button" data-action="save" title="保存为 PNG (Ctrl+S)">保存</button>
+    <button type="button" data-action="ocr" title="提取图片文字">文字</button>
+    <button type="button" data-action="close" title="关闭贴图 (Esc)">关闭</button>
+  </div>
+  <div id="toast"></div>
+
+  <script>
+    const api = window.electronAPI
+    const pinId = new URLSearchParams(window.location.search).get('id') || ''
+    const imgEl = document.getElementById('pinImage')
+    const loadingEl = document.getElementById('loading')
+    const toolsEl = document.getElementById('tools')
+    const toastEl = document.getElementById('toast')
+    let pinData = null
+    let busy = false
+    let toastTimer = null
+    let dragState = null
+    let lastClickAt = 0
+    const DRAG_THRESHOLD = 4
+    const DOUBLE_CLICK_MS = 350
+
+    function showToast(text, sticky = false) {
+      clearTimeout(toastTimer)
+      toastEl.textContent = text
+      toastEl.classList.add('show')
+      if (!sticky) {
+        toastTimer = setTimeout(() => {
+          toastEl.classList.remove('show')
+        }, 1600)
+      }
+    }
+
+    function hideToast() {
+      clearTimeout(toastTimer)
+      toastEl.classList.remove('show')
+    }
+
+    function setBusy(value) {
+      busy = value
+      document.body.classList.toggle('busy', value)
+      toolsEl.querySelectorAll('button').forEach((button) => {
+        button.disabled = value
+      })
+    }
+
+    async function handleAction(action) {
+      if (action === 'close') {
+        await api.closePin(pinId)
+        return
+      }
+      if (!pinData?.dataUrl || busy) return
+      if (action === 'copy') {
+        const result = await api.copyImage(pinData.dataUrl)
+        showToast(result?.ok ? '已复制到剪贴板' : result?.error || '复制失败')
+        return
+      }
+      if (action === 'save') {
+        try {
+          const result = await api.saveImage({ dataUrl: pinData.dataUrl })
+          if (result?.canceled) return
+          showToast(result?.ok ? '已保存' : result?.error || '保存失败')
+        } catch (error) {
+          showToast(error?.message || '保存失败')
+        }
+        return
+      }
+      if (action === 'ocr') {
+        setBusy(true)
+        showToast('正在提取文字…', true)
+        try {
+          const result = await api.recognizeText({ dataUrl: pinData.dataUrl })
+          hideToast()
+          setBusy(false)
+          if (!result?.ok) {
+            showToast(result?.error || '文字提取失败')
+            return
+          }
+          await api.showOcrResult(result.text || '', '贴图')
+        } catch (error) {
+          hideToast()
+          setBusy(false)
+          showToast(error?.message || '文字提取失败')
+        }
+      }
+    }
+
+    toolsEl.addEventListener('click', (event) => {
+      const button = event.target.closest('button[data-action]')
+      if (!button) return
+      handleAction(button.dataset.action)
+    })
+
+    function finishPointer(event, cancelled = false) {
+      const state = dragState
+      if (!state) return
+      if (event && state.pointerId !== event.pointerId) return
+      dragState = null
+      document.body.classList.remove('dragging')
+      if (event) {
+        try {
+          document.body.releasePointerCapture(event.pointerId)
+        } catch {
+          // 指针捕获已释放时忽略
+        }
+      }
+      if (state.moved || cancelled) return
+      const now = Date.now()
+      if (pinData?.doubleClickClose !== false && now - lastClickAt <= DOUBLE_CLICK_MS) {
+        lastClickAt = 0
+        handleAction('close')
+        return
+      }
+      lastClickAt = now
+    }
+
+    window.addEventListener('pointerdown', (event) => {
+      if (event.button !== 0 || busy) return
+      if (event.target.closest('#tools')) return
+      const state = {
+        pointerId: event.pointerId,
+        startX: event.screenX,
+        startY: event.screenY,
+        moved: false,
+        bounds: null
+      }
+      dragState = state
+      try {
+        document.body.setPointerCapture(event.pointerId)
+      } catch {
+        // 指针捕获失败时仍可响应窗口内拖动
+      }
+      api.getPinBounds(pinId)
+        .then((bounds) => {
+          if (dragState === state && bounds) state.bounds = bounds
+        })
+        .catch(() => {})
+    })
+
+    window.addEventListener('pointermove', (event) => {
+      const state = dragState
+      if (!state || state.pointerId !== event.pointerId) return
+      const dx = event.screenX - state.startX
+      const dy = event.screenY - state.startY
+      if (!state.moved) {
+        if (Math.abs(dx) < DRAG_THRESHOLD && Math.abs(dy) < DRAG_THRESHOLD) return
+        state.moved = true
+        lastClickAt = 0
+        document.body.classList.add('dragging')
+      }
+      if (!state.bounds) return
+      api.movePin(pinId, state.bounds.x + dx, state.bounds.y + dy)
+    })
+
+    window.addEventListener('pointerup', (event) => finishPointer(event, false))
+    window.addEventListener('pointercancel', (event) => finishPointer(event, true))
+    window.addEventListener('blur', () => finishPointer(null, true))
+
+    window.addEventListener(
+      'wheel',
+      (event) => {
+        if (busy) return
+        event.preventDefault()
+        const delta = Number(event.deltaY) || 0
+        if (!delta) return
+        const clampedDelta = Math.min(120, Math.max(-120, delta))
+        // 滚轮向上放大，向下缩小；小步进适合触控板平滑缩放
+        const factor = Math.exp(-clampedDelta * 0.0009)
+        api.scalePin(pinId, factor)
+      },
+      { passive: false }
+    )
+
+    window.addEventListener('contextmenu', (event) => event.preventDefault())
+    window.addEventListener('mouseenter', () => {
+      document.body.classList.add('show-tools')
+    })
+    window.addEventListener('mouseleave', () => {
+      document.body.classList.remove('show-tools')
+    })
+
+    window.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault()
+        handleAction('close')
+        return
+      }
+      const ctrl = event.ctrlKey || event.metaKey
+      const key = event.key.toLowerCase()
+      if (ctrl && key === 'c') {
+        event.preventDefault()
+        handleAction('copy')
+      } else if (ctrl && key === 's') {
+        event.preventDefault()
+        handleAction('save')
+      }
+    })
+
+    async function init() {
+      try {
+        pinData = await api.getPinData(pinId)
+        if (!pinData?.dataUrl) {
+          loadingEl.textContent = '贴图数据已失效'
+          return
+        }
+        await new Promise((resolve, reject) => {
+          imgEl.onload = resolve
+          imgEl.onerror = () => reject(new Error('图片加载失败'))
+          imgEl.src = pinData.dataUrl
+        })
+        loadingEl.classList.add('hidden')
+      } catch (error) {
+        loadingEl.textContent = error?.message || '图片加载失败'
+      }
+    }
+
+    init()
+  </script>
+</body>
+</html>

@@ -1,4 +1,6 @@
 <script setup>
+import { siteRelease } from '../data/site'
+
 defineProps({
   active: { type: Boolean, default: false }
 })
@@ -40,7 +42,7 @@ const extraToolsText = '文本 / JSON 对比、正则测试、哈希计算、剪
             <div class="json-code mono">
               <span class="ln"><b>1</b><em>{</em></span>
               <span class="ln"><b>2</b>  <i class="k">"name"</i><em>:</em> <i class="s">"ToAS"</i><em>,</em></span>
-              <span class="ln"><b>3</b>  <i class="k">"version"</i><em>:</em> <i class="s">"1.0.7b"</i><em>,</em></span>
+              <span class="ln"><b>3</b>  <i class="k">"version"</i><em>:</em> <i class="s">"{{ siteRelease.version.replace(/^v/i, '') }}"</i><em>,</em></span>
               <span class="ln"><b>4</b>  <i class="k">"local"</i><em>:</em> <i class="b">true</i></span>
               <span class="ln"><b>5</b><em>}</em></span>
             </div>

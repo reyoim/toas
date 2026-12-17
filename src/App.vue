@@ -134,12 +134,24 @@ export default {
         confirmLeaveServer: true,
         autoConnectServer: true,
         sshKeepAlive: true,
+        localApiEnabled: true,
         commandPanelEnabled: true,
         commandPanelHotkey: 'CommandOrControl+Shift+Space',
+        screenshotHotkeysEnabled: true,
+        screenshotRegionHotkey: 'CommandOrControl+Alt+A',
+        screenshotCopyHotkey: 'CommandOrControl+Alt+S',
+        screenshotPinHotkey: 'CommandOrControl+Alt+P',
+        pageHotkeys: {},
+        screenshotPinDoubleClickClose: true,
+        screenshotRegionHotkeyRegistered: false,
+        screenshotCopyHotkeyRegistered: false,
+        screenshotPinHotkeyRegistered: false,
+        pageHotkeyStatus: {},
         closeToTray: false,
         miniWidgetOpen: false,
         hotkeyRegistered: false,
         hotkeyError: '',
+        apiRunning: false,
         isAdmin: false,
         dataDir: '',
         defaultDataDir: '',
@@ -726,6 +738,18 @@ export default {
       if (map[route]) await this.runAction(map[route])
     },
     async runPaletteAction(action) {
+      if (action === 'paletteScreenshot') {
+        await this.api?.startRegionCapture?.()
+        return
+      }
+      if (action === 'paletteScreenshotCopy') {
+        await this.api?.quickCaptureCopy?.()
+        return
+      }
+      if (action === 'paletteScreenshotPin') {
+        await this.api?.quickCapturePin?.()
+        return
+      }
       if (action === 'paletteToggleMini') {
         const result = await this.api?.toggleMini?.()
         this.appSettings.miniWidgetOpen = Boolean(result?.open ?? this.appSettings.miniWidgetOpen)
@@ -1016,12 +1040,24 @@ export default {
         confirmLeaveServer: data.confirmLeaveServer !== false,
         autoConnectServer: data.autoConnectServer !== false,
         sshKeepAlive: data.sshKeepAlive !== false,
+        localApiEnabled: data.localApiEnabled !== false,
         commandPanelEnabled: data.commandPanelEnabled !== false,
         commandPanelHotkey: data.commandPanelHotkey || 'CommandOrControl+Shift+Space',
+        screenshotHotkeysEnabled: data.screenshotHotkeysEnabled !== false,
+        screenshotRegionHotkey: data.screenshotRegionHotkey || 'CommandOrControl+Alt+A',
+        screenshotCopyHotkey: data.screenshotCopyHotkey || 'CommandOrControl+Alt+S',
+        screenshotPinHotkey: data.screenshotPinHotkey || 'CommandOrControl+Alt+P',
+        pageHotkeys: data.pageHotkeys && typeof data.pageHotkeys === 'object' ? { ...data.pageHotkeys } : {},
+        screenshotPinDoubleClickClose: data.screenshotPinDoubleClickClose !== false,
+        screenshotRegionHotkeyRegistered: Boolean(data.screenshotRegionHotkeyRegistered),
+        screenshotCopyHotkeyRegistered: Boolean(data.screenshotCopyHotkeyRegistered),
+        screenshotPinHotkeyRegistered: Boolean(data.screenshotPinHotkeyRegistered),
+        pageHotkeyStatus: data.pageHotkeyStatus && typeof data.pageHotkeyStatus === 'object' ? { ...data.pageHotkeyStatus } : {},
         closeToTray: Boolean(data.closeToTray),
         miniWidgetOpen: Boolean(data.miniWidgetOpen),
         hotkeyRegistered: Boolean(data.hotkeyRegistered),
         hotkeyError: data.hotkeyError || '',
+        apiRunning: Boolean(data.apiRunning),
         isAdmin: Boolean(data.isAdmin),
         dataDir: data.dataDir || '',
         defaultDataDir: data.defaultDataDir || '',

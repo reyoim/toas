@@ -1,0 +1,164 @@
+package cn.toas.site.service;
+
+import cn.toas.site.model.ReleaseDto;
+import cn.toas.site.model.ReleaseItem;
+import cn.toas.site.repository.SiteConfigRepository;
+import cn.toas.site.repository.SiteReleaseRepository;
+import cn.toas.site.repository.SiteReleaseRepository.ReleaseRow;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.springframework.stereotype.Service;
+
+@Service
+public class SiteReleaseService {
+
+    private static final Pattern VERSION_PATTERN = Pattern.compile("^[vV]?(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?(.*)$");
+
+    private final SiteReleaseRepository repository;
+    private final SiteConfigRepository configRepository;
+
+    public SiteReleaseService(SiteReleaseRepository repository, SiteConfigRepository configRepository) {
+        this.repository = repository;
+        this.configRepository = configRepository;
+    }
+
+    public Map<String, String> getSiteConfig() {
+        return configRepository.findAll();
+    }
+
+    public List<ReleaseDto> listPublishedReleases() {
+        List<ReleaseRow> rows = new ArrayList<>(repository.findPublishedReleases());
+        rows.sort(SiteReleaseService::compareReleaseRows);
+        Map<Long, List<ReleaseItem>> itemsMap = repository.findItemsByReleaseIds(
+                rows.stream().map(ReleaseRow::id).toList()
+        );
+        return rows.stream()
+                .map(row -> toDto(row, itemsMap.getOrDefault(row.id(), Collections.emptyList())))
+                .toList();
+    }
+
+    public Optional<ReleaseDto> findCurrentRelease() {
+        Optional<ReleaseRow> current = repository.findCurrentRelease();
+        if (current.isEmpty()) {
+            List<ReleaseDto> all = listPublishedReleases();
+            return all.isEmpty() ? Optional.empty() : Optional.of(all.get(0));
+        }
+        ReleaseRow row = current.get();
+        List<ReleaseItem> items = repository.findItemsByReleaseIds(List.of(row.id()))
+                .getOrDefault(row.id(), Collections.emptyList());
+        return Optional.of(toDto(row, items));
+    }
+
+    public Optional<ReleaseDto> findShownRelease() {
+        String showVersion = configRepository.findValue("show_version")
+                .map(String::trim)
+                .orElse("");
+        if (!showVersion.isEmpty()) {
+            Optional<ReleaseDto> configured = findByVersionName(showVersion);
+            if (configured.isPresent()) {
+                return configured;
+            }
+        }
+        return findCurrentRelease();
+    }
+
+    public Optional<ReleaseDto> findByVersionName(String versionName) {
+        String normalized = String.valueOf(versionName == null ? "" : versionName).trim();
+        if (normalized.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<ReleaseRow> row = repository.findPublishedByVersionName(normalized);
+        if (row.isEmpty()) {
+            String alternative = normalized.startsWith("v") || normalized.startsWith("V")
+                    ? normalized.substring(1)
+                    : "v" + normalized;
+            row = repository.findPublishedByVersionName(alternative);
+        }
+        if (row.isEmpty()) {
+            return Optional.empty();
+        }
+        ReleaseRow found = row.get();
+        List<ReleaseItem> items = repository.findItemsByReleaseIds(List.of(found.id()))
+                .getOrDefault(found.id(), Collections.emptyList());
+        return Optional.of(toDto(found, items));
+    }
+
+    private static int compareReleaseRows(ReleaseRow left, ReleaseRow right) {
+        int dateResult = right.releaseDate().compareTo(left.releaseDate());
+        if (dateResult != 0) {
+            return dateResult;
+        }
+        int versionResult = compareVersions(right.versionName(), left.versionName());
+        if (versionResult != 0) {
+            return versionResult;
+        }
+        return Long.compare(right.id(), left.id());
+    }
+
+    private static int compareVersions(String left, String right) {
+        ParsedVersion a = parseVersion(left);
+        ParsedVersion b = parseVersion(right);
+        if (a == null || b == null) {
+            return String.valueOf(left).compareTo(String.valueOf(right));
+        }
+        for (int i = 0; i < 3; i += 1) {
+            int result = Integer.compare(a.parts[i], b.parts[i]);
+            if (result != 0) {
+                return result;
+            }
+        }
+        // 正式版（无后缀）优先于测试版后缀
+        if (a.suffix.isEmpty() && !b.suffix.isEmpty()) {
+            return 1;
+        }
+        if (!a.suffix.isEmpty() && b.suffix.isEmpty()) {
+            return -1;
+        }
+        return a.suffix.compareToIgnoreCase(b.suffix);
+    }
+
+    private static ParsedVersion parseVersion(String version) {
+        if (version == null) {
+            return null;
+        }
+        Matcher matcher = VERSION_PATTERN.matcher(version.trim());
+        if (!matcher.matches()) {
+            return null;
+        }
+        int[] parts = new int[3];
+        for (int i = 0; i < 3; i += 1) {
+            String value = matcher.group(i + 1);
+            parts[i] = value == null || value.isEmpty() ? 0 : Integer.parseInt(value);
+        }
+        return new ParsedVersion(parts, matcher.group(4) == null ? "" : matcher.group(4));
+    }
+
+    private record ParsedVersion(int[] parts, String suffix) {
+    }
+
+    private ReleaseDto toDto(ReleaseRow row, List<ReleaseItem> items) {
+        return new ReleaseDto(
+                row.id(),
+                row.versionName(),
+                row.versionName(),
+                row.versionTitle(),
+                row.releaseDate(),
+                row.releaseDate(),
+                row.status(),
+                row.current(),
+                row.summary(),
+                row.versionDetails(),
+                row.downloadUrl(),
+                row.downloadFileName(),
+                row.fileSize(),
+                row.sha256(),
+                row.updatedAt(),
+                items
+        );
+    }
+}

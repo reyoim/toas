@@ -112,11 +112,7 @@ const buildTotal = buildItems.reduce((s, r) => s + r.price, 0)
                     <span class="mc-model">{{ it.name }}</span>
                     <span class="mc-price mono">¥{{ it.price }}</span>
                   </div>
-                  <div class="mock-total">合计 <b class="mono">¥{{ buildTotal }}</b></div>
-                  <div class="mock-compat">
-                    <span class="compat-ok">✓ 兼容性校验通过</span>
-                    <span class="compat-power">预估功耗 <b class="mono">420W</b> · 建议电源 550W+</span>
-                  </div>
+                  <div class="mock-total"><span class="compat-power">预估功耗 <b class="mono">420W</b> · 建议电源 600W+</span>合计 <b class="mono">¥{{ buildTotal }}</b></div>
                 </div>
               </div>
 

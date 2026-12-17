@@ -1,4 +1,16 @@
 <script>
+const PAGE_HOTKEY_PAGES = [
+  { route: '/ionly', label: '首页 / IOnly', desc: '打开首页与 IOnly 布局页面' },
+  { route: '/events', label: '事件', desc: '打开事件与触发日志页面' },
+  { route: '/server', label: '服务器', desc: '打开服务器与 SSH 页面' },
+  { route: '/cpu', label: '性能测试', desc: '打开 CPU 性能测试页面' },
+  { route: '/build', label: '电脑组装', desc: '打开装机兼容性与功耗估算页面' },
+  { route: '/hardware', label: '硬件信息', desc: '打开硬件信息页面' },
+  { route: '/tools', label: '实用工具', desc: '打开实用工具页面' },
+  { route: '/startup', label: '启动与服务', desc: '打开启动项与服务管理页面' },
+  { route: '/settings', label: '设置', desc: '打开设置页面' }
+]
+
 export default {
   name: 'SettingsPage',
   props: {
@@ -28,7 +40,26 @@ export default {
         memoryUsage: 90,
         diskFreeGb: 5,
         duration: 10
-      }
+      },
+      hotkeyRecordingKey: '',
+      hotkeyHint: '',
+      pageHotkeyModalOpen: false,
+      pageHotkeyList: PAGE_HOTKEY_PAGES
+    }
+  },
+  computed: {
+    pageHotkeys() {
+      return this.settings.pageHotkeys && typeof this.settings.pageHotkeys === 'object'
+        ? this.settings.pageHotkeys
+        : {}
+    },
+    pageHotkeyStatus() {
+      return this.settings.pageHotkeyStatus && typeof this.settings.pageHotkeyStatus === 'object'
+        ? this.settings.pageHotkeyStatus
+        : {}
+    },
+    hasPageHotkeys() {
+      return Object.values(this.pageHotkeys).some((value) => String(value || '').trim())
     }
   },
   watch: {
@@ -39,6 +70,10 @@ export default {
       deep: true,
       immediate: true
     }
+  },
+  beforeUnmount() {
+    this.stopHotkeyRecord()
+    window.removeEventListener('keydown', this.onModalKeydown, true)
   },
   methods: {
     toggle(key, value) {
@@ -60,13 +95,156 @@ export default {
       const min = key === 'duration' ? 1 : 0
       this.emitAlerts({ ...this.alerts, [key]: Math.max(min, value) })
     },
-    updateHotkey(event) {
-      const value = String(event.target.value || '').trim()
-      if (!value) {
-        event.target.value = this.settings.commandPanelHotkey || 'CommandOrControl+Shift+Space'
+    formatHotkey(value) {
+      const raw = String(value || '').trim()
+      if (!raw) return ''
+      return raw
+        .split('+')
+        .filter(Boolean)
+        .map((part) => {
+          if (part === 'CommandOrControl' || part === 'Control' || part === 'CmdOrCtrl') return 'Ctrl'
+          if (part === 'Super') return 'Win'
+          if (part === 'Plus') return '+'
+          return part
+        })
+        .join(' + ')
+    },
+    startHotkeyRecord(key) {
+      if (this.hotkeyRecordingKey === key) {
+        this.stopHotkeyRecord()
         return
       }
-      this.$emit('update-setting', 'commandPanelHotkey', value)
+      if (!this.hotkeyRecordingKey) {
+        window.addEventListener('keydown', this.onHotkeyKeydown, true)
+        window.electronAPI?.suspendGlobalShortcuts?.(true)
+      }
+      this.hotkeyRecordingKey = key
+      this.hotkeyHint = ''
+    },
+    stopHotkeyRecord() {
+      if (!this.hotkeyRecordingKey) return
+      this.hotkeyRecordingKey = ''
+      this.hotkeyHint = ''
+      window.removeEventListener('keydown', this.onHotkeyKeydown, true)
+      window.electronAPI?.suspendGlobalShortcuts?.(false)
+    },
+    handleHotkeyBlur(key) {
+      if (this.hotkeyRecordingKey === key) this.stopHotkeyRecord()
+    },
+    normalizeHotkeyKey(event) {
+      const key = String(event.key || '')
+      const code = String(event.code || '')
+      if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code
+      if (/^Key[A-Z]$/.test(code)) return code.slice(3)
+      if (/^Digit[0-9]$/.test(code)) return code.slice(5)
+      const special = {
+        ' ': 'Space',
+        Space: 'Space',
+        Spacebar: 'Space',
+        Enter: 'Enter',
+        Tab: 'Tab',
+        Backspace: 'Backspace',
+        Delete: 'Delete',
+        Insert: 'Insert',
+        Home: 'Home',
+        End: 'End',
+        PageUp: 'PageUp',
+        PageDown: 'PageDown',
+        ArrowUp: 'Up',
+        ArrowDown: 'Down',
+        ArrowLeft: 'Left',
+        ArrowRight: 'Right',
+        '+': 'Plus',
+        PrintScreen: 'PrintScreen',
+        Minus: '-',
+        Equal: '=',
+        BracketLeft: '[',
+        BracketRight: ']',
+        Backslash: '\\',
+        Semicolon: ';',
+        Quote: "'",
+        Comma: ',',
+        Period: '.',
+        Slash: '/',
+        Backquote: '`'
+      }
+      if (special[code]) return special[code]
+      if (special[key]) return special[key]
+      if (key && key.length === 1) return key.toUpperCase()
+      return ''
+    },
+    onHotkeyKeydown(event) {
+      if (!this.hotkeyRecordingKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      if (event.repeat) return
+      const key = String(event.key || '')
+      if (['Control', 'Shift', 'Alt', 'Meta', 'AltGraph'].includes(key)) return
+      if (key === 'Escape') {
+        this.stopHotkeyRecord()
+        return
+      }
+      const modifiers = []
+      if (event.ctrlKey || event.metaKey) modifiers.push('CommandOrControl')
+      if (event.altKey) modifiers.push('Alt')
+      if (event.shiftKey) modifiers.push('Shift')
+      const mainKey = this.normalizeHotkeyKey(event)
+      if (!mainKey) return
+      const isFunctionKey = /^F([1-9]|1[0-9]|2[0-4])$/.test(mainKey)
+      if (!modifiers.length && !isFunctionKey) {
+        this.hotkeyHint = '请同时按下 Ctrl、Alt 或 Shift 等修饰键'
+        return
+      }
+      const accelerator = [...modifiers, mainKey].join('+')
+      const recordKey = this.hotkeyRecordingKey
+      this.hotkeyRecordingKey = ''
+      this.hotkeyHint = ''
+      window.removeEventListener('keydown', this.onHotkeyKeydown, true)
+      window.electronAPI?.suspendGlobalShortcuts?.(false)
+      this.commitHotkey(recordKey, accelerator)
+    },
+    commitHotkey(recordKey, accelerator) {
+      if (recordKey.startsWith('page:')) {
+        const route = recordKey.slice(5)
+        this.$emit('update-setting', 'pageHotkeys', {
+          ...this.pageHotkeys,
+          [route]: accelerator
+        })
+        return
+      }
+      this.$emit('update-setting', recordKey, accelerator)
+    },
+    openPageHotkeyModal() {
+      this.stopHotkeyRecord()
+      this.pageHotkeyModalOpen = true
+      window.addEventListener('keydown', this.onModalKeydown, true)
+    },
+    closePageHotkeyModal() {
+      this.stopHotkeyRecord()
+      this.pageHotkeyModalOpen = false
+      window.removeEventListener('keydown', this.onModalKeydown, true)
+    },
+    onModalKeydown(event) {
+      if (event.key !== 'Escape' || this.hotkeyRecordingKey) return
+      event.preventDefault()
+      event.stopPropagation()
+      this.closePageHotkeyModal()
+    },
+    clearPageHotkey(route) {
+      if (this.hotkeyRecordingKey === `page:${route}`) this.stopHotkeyRecord()
+      const next = { ...this.pageHotkeys }
+      delete next[route]
+      this.$emit('update-setting', 'pageHotkeys', next)
+    },
+    clearAllPageHotkeys() {
+      if (this.hotkeyRecordingKey.startsWith('page:')) this.stopHotkeyRecord()
+      this.$emit('update-setting', 'pageHotkeys', {})
+    },
+    resetScreenshotHotkeys() {
+      this.$emit('update-setting', 'screenshotRegionHotkey', 'CommandOrControl+Alt+A', {
+        screenshotCopyHotkey: 'CommandOrControl+Alt+S',
+        screenshotPinHotkey: 'CommandOrControl+Alt+P'
+      })
     }
   }
 }
@@ -74,12 +252,6 @@ export default {
 
 <template>
   <div class="page">
-    <div class="page-title">
-      <div>
-        <h2>设置</h2>
-        <div class="desc">配置启动行为、连接策略与数据存放位置</div>
-      </div>
-    </div>
 
     <div v-if="message" class="notice setting-message">{{ message }}</div>
 
@@ -210,15 +382,24 @@ export default {
         <div v-if="settings.commandPanelEnabled" class="setting-row column">
           <div class="setting-info">
             <div class="setting-name">快捷键组合</div>
-            <div class="setting-desc">使用 Electron Accelerator 写法，例如 CommandOrControl+Shift+Space</div>
+            <div class="setting-desc">
+              点击输入框后直接按下键盘组合键即可自动识别，按 Esc 取消
+              <span v-if="hotkeyRecordingKey === 'commandPanelHotkey'" class="hotkey-hint" :class="{ error: hotkeyHint }">
+                {{ hotkeyHint || '请按下组合键…' }}
+              </span>
+            </div>
           </div>
           <div class="path-row">
             <input
-              class="input mono"
-              :value="settings.commandPanelHotkey"
-              placeholder="CommandOrControl+Shift+Space"
-              @change="updateHotkey"
+              class="input mono hotkey-input"
+              :class="{ recording: hotkeyRecordingKey === 'commandPanelHotkey' }"
+              :value="hotkeyRecordingKey === 'commandPanelHotkey' ? '请按下组合键…' : formatHotkey(settings.commandPanelHotkey || 'CommandOrControl+Shift+Space')"
+              readonly
+              placeholder="点击后按下组合键"
+              @click="startHotkeyRecord('commandPanelHotkey')"
+              @blur="handleHotkeyBlur('commandPanelHotkey')"
             />
+            <button class="btn sm" type="button" @click="openPageHotkeyModal">详细配置</button>
           </div>
         </div>
 
@@ -245,6 +426,143 @@ export default {
             :class="{ on: settings.miniWidgetOpen }"
             type="button"
             @click="toggle('miniWidgetOpen', settings.miniWidgetOpen)"
+          ></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card setting-card">
+      <div class="card-header"><span class="card-title">截图设置</span></div>
+      <div class="card-body setting-body">
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-name">启用全局截图快捷键</div>
+            <div class="setting-desc">开启后可在任何窗口按下快捷键启动区域截图、一键截图并复制或一键贴图</div>
+          </div>
+          <button
+            class="switch"
+            :class="{ on: settings.screenshotHotkeysEnabled !== false }"
+            type="button"
+            @click="toggle('screenshotHotkeysEnabled', settings.screenshotHotkeysEnabled !== false)"
+          ></button>
+        </div>
+
+        <div v-if="settings.screenshotHotkeysEnabled !== false" class="setting-row column">
+          <div class="setting-info">
+            <div class="setting-name">区域截图快捷键</div>
+            <div class="setting-desc">
+              点击输入框后直接按下键盘组合键即可自动识别，按 Esc 取消
+              <span v-if="settings.screenshotRegionHotkeyRegistered" class="badge success">已生效</span>
+              <span v-else class="badge danger">未生效，可能被其他程序占用</span>
+              <span v-if="hotkeyRecordingKey === 'screenshotRegionHotkey'" class="hotkey-hint" :class="{ error: hotkeyHint }">
+                {{ hotkeyHint || '请按下组合键…' }}
+              </span>
+            </div>
+          </div>
+          <div class="path-row">
+            <input
+              class="input mono hotkey-input"
+              :class="{ recording: hotkeyRecordingKey === 'screenshotRegionHotkey' }"
+              :value="hotkeyRecordingKey === 'screenshotRegionHotkey' ? '请按下组合键…' : formatHotkey(settings.screenshotRegionHotkey || 'CommandOrControl+Alt+A')"
+              readonly
+              placeholder="点击后按下组合键"
+              @click="startHotkeyRecord('screenshotRegionHotkey')"
+              @blur="handleHotkeyBlur('screenshotRegionHotkey')"
+            />
+          </div>
+        </div>
+
+        <div v-if="settings.screenshotHotkeysEnabled !== false" class="setting-row column">
+          <div class="setting-info">
+            <div class="setting-name">一键截图并复制快捷键</div>
+            <div class="setting-desc">
+              框选区域后自动复制到剪贴板；点击输入框后直接按下键盘组合键即可自动识别
+              <span v-if="settings.screenshotCopyHotkeyRegistered" class="badge success">已生效</span>
+              <span v-else class="badge danger">未生效，可能被其他程序占用</span>
+              <span v-if="hotkeyRecordingKey === 'screenshotCopyHotkey'" class="hotkey-hint" :class="{ error: hotkeyHint }">
+                {{ hotkeyHint || '请按下组合键…' }}
+              </span>
+            </div>
+          </div>
+          <div class="path-row">
+            <input
+              class="input mono hotkey-input"
+              :class="{ recording: hotkeyRecordingKey === 'screenshotCopyHotkey' }"
+              :value="hotkeyRecordingKey === 'screenshotCopyHotkey' ? '请按下组合键…' : formatHotkey(settings.screenshotCopyHotkey || 'CommandOrControl+Alt+S')"
+              readonly
+              placeholder="点击后按下组合键"
+              @click="startHotkeyRecord('screenshotCopyHotkey')"
+              @blur="handleHotkeyBlur('screenshotCopyHotkey')"
+            />
+          </div>
+        </div>
+
+        <div v-if="settings.screenshotHotkeysEnabled !== false" class="setting-row column">
+          <div class="setting-info">
+            <div class="setting-name">一键贴图快捷键</div>
+            <div class="setting-desc">
+              框选区域后自动贴图到桌面；点击输入框后直接按下键盘组合键即可自动识别
+              <span v-if="settings.screenshotPinHotkeyRegistered" class="badge success">已生效</span>
+              <span v-else class="badge danger">未生效，可能被其他程序占用</span>
+              <span v-if="hotkeyRecordingKey === 'screenshotPinHotkey'" class="hotkey-hint" :class="{ error: hotkeyHint }">
+                {{ hotkeyHint || '请按下组合键…' }}
+              </span>
+            </div>
+          </div>
+          <div class="path-row">
+            <input
+              class="input mono hotkey-input"
+              :class="{ recording: hotkeyRecordingKey === 'screenshotPinHotkey' }"
+              :value="hotkeyRecordingKey === 'screenshotPinHotkey' ? '请按下组合键…' : formatHotkey(settings.screenshotPinHotkey || 'CommandOrControl+Alt+P')"
+              readonly
+              placeholder="点击后按下组合键"
+              @click="startHotkeyRecord('screenshotPinHotkey')"
+              @blur="handleHotkeyBlur('screenshotPinHotkey')"
+            />
+          </div>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-name">贴图双击关闭</div>
+            <div class="setting-desc">开启后双击桌面上的贴图即可关闭；关闭后可通过贴图工具条或 Esc 关闭</div>
+          </div>
+          <button
+            class="switch"
+            :class="{ on: settings.screenshotPinDoubleClickClose !== false }"
+            type="button"
+            @click="toggle('screenshotPinDoubleClickClose', settings.screenshotPinDoubleClickClose !== false)"
+          ></button>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-name">恢复默认截图快捷键</div>
+            <div class="setting-desc">恢复为区域截图 Ctrl+Alt+A、一键截图并复制 Ctrl+Alt+S、一键贴图 Ctrl+Alt+P</div>
+          </div>
+          <button class="btn sm" type="button" @click="resetScreenshotHotkeys">恢复默认</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="card setting-card">
+      <div class="card-header"><span class="card-title">本地 HTTP 接口</span></div>
+      <div class="card-body setting-body">
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-name">启用本地 HTTP 接口</div>
+            <div class="setting-desc">
+              开启后可在本机访问 http://127.0.0.1:18790 的 /time、/device、/service、/screen 等接口获取系统状态与屏幕截图，仅监听本机回环地址
+              <span v-if="settings.localApiEnabled && settings.apiRunning" class="badge success">运行中</span>
+              <span v-else-if="settings.localApiEnabled" class="badge danger">启动失败，端口可能被占用</span>
+              <span v-else class="badge">已关闭</span>
+            </div>
+          </div>
+          <button
+            class="switch"
+            :class="{ on: settings.localApiEnabled }"
+            type="button"
+            @click="toggle('localApiEnabled', settings.localApiEnabled)"
           ></button>
         </div>
       </div>
@@ -348,18 +666,79 @@ export default {
           <li>事件支持多步骤动作，触发日志按事件分开保存，可在事件详情页查看。</li>
           <li>服务器命令支持 ↑↓ 切换历史，Ctrl+C 可中断远端命令；可开启多标签、密钥登录与端口转发。</li>
           <li>按 Ctrl+K 或全局快捷键呼出命令面板，快速跳转到页面、工具、事件或快捷动作。</li>
+          <li>命令面板快捷键右侧的「详细配置」可为每个页面单独设置全局快捷键，默认全部为空。</li>
+          <li>截图支持区域框选、贴图、一键复制、一键贴图与文字提取，贴图后双击即可关闭，快捷键可在「截图设置」中修改。</li>
           <li>全局设置保存在数据目录的 settings.ryiod 中，覆盖安装不会丢失。</li>
         </ul>
 
         <div class="about-row">
           <div class="muted small">
-            ToAS工具箱 v{{ info?.appVersion || '1.0.7b' }} · Electron {{ info?.electron || '—' }} · Chromium {{ info?.chrome || '—' }}
+            ToAS工具箱 v{{ info?.appVersion || '1.0.9' }} · Electron {{ info?.electron || '—' }} · Chromium {{ info?.chrome || '—' }}
           </div>
           <button class="btn" type="button" @click="$emit('show-about')">关于</button>
         </div>
       </div>
     </section>
   </div>
+
+  <Teleport to="body">
+    <div v-if="pageHotkeyModalOpen" class="hotkey-modal-mask" @click.self="closePageHotkeyModal">
+      <div class="hotkey-modal" role="dialog" aria-modal="true" aria-label="页面快捷键配置">
+        <div class="hotkey-modal-head">
+          <div>
+            <div class="hotkey-modal-title">页面快捷键配置</div>
+            <div class="hotkey-modal-desc">为每个页面设置独立的全局快捷键，按下后直接打开对应页面；默认留空表示不启用。</div>
+          </div>
+          <button class="btn sm" type="button" @click="closePageHotkeyModal">关闭</button>
+        </div>
+        <div class="hotkey-modal-list">
+          <div v-for="page in pageHotkeyList" :key="page.route" class="hotkey-page-row">
+            <div class="hotkey-page-info">
+              <div class="hotkey-page-name">{{ page.label }}</div>
+              <div class="hotkey-page-desc">{{ page.desc }}</div>
+            </div>
+            <div class="hotkey-page-action">
+              <input
+                class="input mono hotkey-input"
+                :class="{ recording: hotkeyRecordingKey === 'page:' + page.route }"
+                :value="hotkeyRecordingKey === 'page:' + page.route ? '请按下组合键…' : formatHotkey(pageHotkeys[page.route] || '')"
+                readonly
+                placeholder="未设置，点击后按下组合键"
+                @click="startHotkeyRecord('page:' + page.route)"
+                @blur="handleHotkeyBlur('page:' + page.route)"
+              />
+              <button
+                class="btn sm"
+                type="button"
+                :disabled="!pageHotkeys[page.route]"
+                @click="clearPageHotkey(page.route)"
+              >
+                清除
+              </button>
+              <span
+                v-if="pageHotkeys[page.route]"
+                class="badge"
+                :class="pageHotkeyStatus[page.route] ? 'success' : 'danger'"
+              >
+                {{ pageHotkeyStatus[page.route] ? '已生效' : '未生效' }}
+              </span>
+            </div>
+          </div>
+        </div>
+        <div class="hotkey-modal-foot">
+          <span
+            v-if="hotkeyRecordingKey.startsWith('page:')"
+            class="hotkey-hint"
+            :class="{ error: hotkeyHint }"
+          >
+            {{ hotkeyHint || '请按下组合键，按 Esc 取消录制' }}
+          </span>
+          <span v-else class="hotkey-modal-tip">点击输入框后直接按下键盘组合键即可自动识别，按 Esc 取消；默认全部为空。</span>
+          <button class="btn sm" type="button" :disabled="!hasPageHotkeys" @click="clearAllPageHotkeys">清空全部</button>
+        </div>
+      </div>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -451,6 +830,156 @@ export default {
   font-size: 12px;
   color: var(--text-2);
   background: var(--panel-soft);
+}
+
+.hotkey-input {
+  cursor: pointer;
+}
+
+.hotkey-input.recording {
+  border-color: var(--primary);
+  color: var(--primary);
+  box-shadow: 0 0 0 2px rgba(47, 111, 237, 0.12);
+}
+
+.hotkey-hint {
+  color: var(--primary);
+}
+
+.hotkey-hint.error {
+  color: var(--danger);
+}
+
+.hotkey-modal-mask {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: rgba(15, 23, 42, 0.42);
+  backdrop-filter: blur(4px);
+}
+
+.hotkey-modal {
+  width: min(860px, 100%);
+  max-height: min(82vh, 720px);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: 14px;
+  background: #fff;
+  box-shadow: 0 24px 70px rgba(15, 23, 42, 0.28);
+}
+
+.hotkey-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 18px 20px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.hotkey-modal-title {
+  font-size: 15px;
+  font-weight: 600;
+}
+
+.hotkey-modal-desc {
+  margin-top: 4px;
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.6;
+}
+
+.hotkey-modal-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 8px 20px;
+}
+
+.hotkey-page-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 11px 0;
+  border-bottom: 1px dashed var(--border);
+}
+
+.hotkey-page-row:last-child {
+  border-bottom: none;
+}
+
+.hotkey-page-info {
+  min-width: 0;
+}
+
+.hotkey-page-name {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.hotkey-page-desc {
+  margin-top: 3px;
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.hotkey-page-action {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.hotkey-page-action .input {
+  width: 220px;
+  font-size: 12px;
+  color: var(--text-2);
+  background: var(--panel-soft);
+  text-align: center;
+}
+
+.hotkey-page-action .badge {
+  min-width: 46px;
+  justify-content: center;
+}
+
+.hotkey-page-action .btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.hotkey-modal-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--border);
+  background: var(--panel-soft);
+}
+
+.hotkey-modal-tip {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+@media (max-width: 720px) {
+  .hotkey-page-row {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+
+  .hotkey-page-action .input {
+    flex: 1;
+    width: auto;
+  }
 }
 
 .help-list {

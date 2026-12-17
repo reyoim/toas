@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu, dialog, shell, screen, Notification, clipboard, Tray, globalShortcut, nativeImage } = require('electron')
+const { app, BrowserWindow, ipcMain, Menu, dialog, shell, screen, desktopCapturer, Notification, clipboard, Tray, globalShortcut, nativeImage } = require('electron')
 const crypto = require('node:crypto')
 const { Worker } = require('node:worker_threads')
 const { execFile, execFileSync, spawn } = require('node:child_process')
@@ -17,6 +17,8 @@ function sleepSync(ms) {
   }
 }
 
+// Windows 应用标识，避免使用 Electron 默认的 electron.app.Electron
+app.setAppUserModelId('toas.cn.Toolkit')
 // i3-3240 等老平台多搭配旧款 Intel 核显，开启硬件加速容易出现白屏/闪烁，故关闭
 app.disableHardwareAcceleration()
 // 应用为纯本地工具，禁用 HTTP 磁盘缓存，避免用户目录 Cache 持续增长
@@ -44,16 +46,29 @@ function migrateOldUserData() {
 migrateOldUserData()
 
 // 本地接口端口，仅监听 127.0.0.1，不对外网开放
-const API_PORT = 18790
-const API_ENDPOINTS = ['/snap', '/data', '/health']
+const API_PORT = Number(process.env.TOAS_API_PORT) || 18790
+const API_ENDPOINTS = ['/snap', '/screen', '/data', '/device', '/service', '/time', '/all', '/health']
 
 // CPU 性能测试：每个阶段固定压测时长与最大工作线程数
 const BENCHMARK_DURATION_MS = 2000
 const BENCHMARK_MAX_WORKERS = 32
 
+// 截图 / 贴图 / 文字提取（OCR）
+const SCREENSHOT_REGION_HOTKEY = 'CommandOrControl+Alt+A'
+const SCREENSHOT_COPY_HOTKEY = 'CommandOrControl+Alt+S'
+const SCREENSHOT_PIN_HOTKEY = 'CommandOrControl+Alt+P'
 let mainWindow = null
 let apiServer = null
 let statusCache = null
+let captureWindow = null
+let captureSession = null
+let captureBusy = false
+let captureShortcutStatus = { region: false, copy: false, pin: false }
+let pageHotkeyStatus = {}
+const pinWindows = new Map()
+const pinImages = new Map()
+let ocrResultWindow = null
+let ocrResultPayload = { text: '', source: '截图', createdAt: 0 }
 let lastCpuSample = null
 let statusTimer = null
 let benchmarkRunning = false
@@ -170,8 +185,15 @@ let settings = {
   confirmLeaveServer: true,
   autoConnectServer: true,
   sshKeepAlive: true,
+  localApiEnabled: true,
   commandPanelEnabled: true,
   commandPanelHotkey: 'CommandOrControl+Shift+Space',
+  screenshotHotkeysEnabled: true,
+  screenshotRegionHotkey: 'CommandOrControl+Alt+A',
+  screenshotCopyHotkey: 'CommandOrControl+Alt+S',
+  screenshotPinHotkey: 'CommandOrControl+Alt+P',
+  pageHotkeys: {},
+  screenshotPinDoubleClickClose: true,
   closeToTray: false,
   miniWidgetOpen: false,
   monitorAlerts: { ...DEFAULT_MONITOR_ALERTS }
@@ -181,6 +203,9 @@ let miniWindow = null
 let isQuitting = false
 let hotkeyRegistered = false
 let hotkeyError = ''
+let hotkeysSuspended = false
+// 由主进程 SSH 模块注入会话数量统计，供本地 HTTP 接口使用
+let getSshStats = () => ({ active: 0, pending: 0 })
 // 自定义数据目录记录在默认 data 目录的 location.ryiod 中
 let customDataDir = ''
 const statusSamples = []
@@ -1923,6 +1948,601 @@ async function getPageState() {
   }
 }
 
+function buildTimePayload() {
+  const now = new Date()
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
+  const date = `${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())}`
+  const time = `${pad2(now.getHours())}:${pad2(now.getMinutes())}:${pad2(now.getSeconds())}`
+  return {
+    ok: true,
+    timestamp: now.getTime(),
+    timestampSeconds: Math.floor(now.getTime() / 1000),
+    iso: now.toISOString(),
+    local: `${date} ${time}`,
+    date,
+    time,
+    weekday: weekdays[now.getDay()],
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+    utcOffsetMinutes: -now.getTimezoneOffset(),
+    systemUptime: Math.round(os.uptime()),
+    appUptime: Math.round(process.uptime())
+  }
+}
+
+function buildDevicePayload() {
+  const status = statusCache || {}
+  const cpus = os.cpus()
+  const totalMem = os.totalmem()
+  const freeMem = os.freemem()
+  return {
+    ok: true,
+    timestamp: new Date().toISOString(),
+    host: {
+      hostname: status.hostname || os.hostname(),
+      platform: status.platform || `${os.platform()} ${os.arch()}`,
+      kernel: status.kernel || os.release(),
+      ip: status.ip || getLocalIp()
+    },
+    cpu: {
+      model: status.cpuModel || (cpus[0] ? cpus[0].model.trim() : ''),
+      cores: status.cpuCores || cpus.length,
+      usage: status.cpuUsage ?? null,
+      frequencyMhz: status.cpuFrequency ?? telemetry.cpuFrequency ?? null,
+      temperature: status.cpuTemperature ?? telemetry.cpuTemperature ?? null
+    },
+    memory: status.memory || {
+      total: totalMem,
+      free: freeMem,
+      used: totalMem - freeMem,
+      usage: totalMem > 0 ? Math.round(((totalMem - freeMem) / totalMem) * 100) : 0
+    },
+    gpu: {
+      model: status.gpu || hardwareInfo.gpu || '',
+      frequencyMhz: status.gpuFrequency ?? telemetry.gpuFrequency ?? null,
+      temperature: status.gpuTemperature ?? telemetry.gpuTemperature ?? null
+    },
+    memoryModules: status.memoryModel || hardwareInfo.memoryModel || '',
+    storage: status.storage || hardwareInfo.storage || null,
+    peripherals: Array.isArray(status.peripherals) ? status.peripherals : hardwareInfo.peripherals || [],
+    display: status.display || getDisplayInfo(),
+    network: {
+      speed: status.networkSpeed || { ...extras.networkSpeed }
+    },
+    battery: status.battery || (extras.battery ? { ...extras.battery } : null),
+    fanSpeed: status.fanSpeed ?? extras.fanSpeed ?? null,
+    history: status.history || history
+  }
+}
+
+function countConfiguredServers() {
+  const data = readStoreFile(SERVER_CONFIG_FILE_NAME)
+  const raw = Array.isArray(data.server) ? data.server[0] : null
+  if (!raw) return 0
+  if (Array.isArray(raw.servers)) return raw.servers.filter((item) => item && item.host).length
+  return raw.host ? 1 : 0
+}
+
+async function buildServicePayload(page, includeWindowsServices = false) {
+  const status = statusCache || {}
+  const sshStats = getSshStats()
+  const payload = {
+    ok: true,
+    timestamp: new Date().toISOString(),
+    app: {
+      name: 'ToAS工具箱',
+      version: status.appVersion || app.getVersion(),
+      electron: status.electron || process.versions.electron,
+      chrome: status.chrome || process.versions.chrome,
+      node: status.node || process.versions.node,
+      pid: process.pid,
+      appUptime: Math.round(process.uptime()),
+      systemUptime: Math.round(os.uptime()),
+      platform: `${process.platform} ${process.arch}`,
+      startedAt: new Date(Date.now() - process.uptime() * 1000).toISOString()
+    },
+    window: mainWindow && !mainWindow.isDestroyed()
+      ? {
+          visible: mainWindow.isVisible(),
+          minimized: mainWindow.isMinimized(),
+          maximized: mainWindow.isMaximized(),
+          fullscreen: mainWindow.isFullScreen(),
+          bounds: mainWindow.getBounds(),
+          view: page ? page.view : null,
+          page: page || null
+        }
+      : null,
+    processes: (Array.isArray(status.processes) ? status.processes : extras.processes)
+      .slice(0, 10)
+      .map((item) => ({
+        name: item.name,
+        pid: item.pid,
+        memMB: item.memMB,
+        cpuPercent: item.cpuPercent,
+        cpuSeconds: item.cpuSeconds
+      })),
+    events: {
+      total: events.length,
+      enabled: events.filter((item) => item && item.enabled !== false).length,
+      logs: eventLogs.length,
+      lastTriggeredAt: eventLogs[0]?.at || null
+    },
+    servers: {
+      total: countConfiguredServers(),
+      activeSsh: sshStats.active,
+      pendingSsh: sshStats.pending
+    },
+    miniWidgetOpen: Boolean(settings.miniWidgetOpen),
+    clipboardItems: clipboardHistory.length,
+    data: {
+      dir: getDataDir(),
+      layoutFile: settings.layoutFile || DEFAULT_LAYOUT_FILE_NAME
+    }
+  }
+  if (includeWindowsServices) {
+    payload.windowsServices = await listServices()
+  }
+  return payload
+}
+
+async function captureScreen(displayIndex = 0) {
+  const displays = screen.getAllDisplays()
+  if (!displays.length) throw new Error('未检测到显示器')
+  const index = Math.min(Math.max(0, displayIndex), displays.length - 1)
+  const display = displays[index]
+  const width = Math.max(1, Math.round(display.size.width * display.scaleFactor))
+  const height = Math.max(1, Math.round(display.size.height * display.scaleFactor))
+  const sources = await desktopCapturer.getSources({
+    types: ['screen'],
+    thumbnailSize: { width, height },
+    fetchWindowIcons: false
+  })
+  if (!sources.length) throw new Error('无法获取屏幕画面')
+  const target = sources.find((item) => String(item.display_id) === String(display.id))
+    || sources[index]
+    || sources.find((item) => String(item.display_id) === String(screen.getPrimaryDisplay().id))
+    || sources[0]
+  const image = target?.thumbnail
+  if (!image || image.isEmpty()) throw new Error('屏幕截图为空')
+  const png = image.toPNG()
+  return {
+    png,
+    width: image.getSize().width,
+    height: image.getSize().height,
+    displayIndex: index,
+    displayId: target.display_id || String(display.id),
+    displayCount: displays.length
+  }
+}
+
+// ---------- 截图 / 贴图 / 文字提取 ----------
+function formatHotkeyLabel(accelerator) {
+  return String(accelerator || '').replace(/CommandOrControl/g, 'Ctrl').replace(/Control/g, 'Ctrl')
+}
+
+function getScreenshotHotkeys() {
+  return {
+    region: String(settings.screenshotRegionHotkey || '').trim() || SCREENSHOT_REGION_HOTKEY,
+    copy: String(settings.screenshotCopyHotkey || '').trim() || SCREENSHOT_COPY_HOTKEY,
+    pin: String(settings.screenshotPinHotkey || '').trim() || SCREENSHOT_PIN_HOTKEY
+  }
+}
+
+function captureDelay(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function parseImageDataUrl(dataUrl) {
+  const value = String(dataUrl || '')
+  const match = /^data:image\/png;base64,([A-Za-z0-9+/=\s]+)$/.exec(value)
+  if (!match) throw new Error('图片数据格式不正确')
+  const buffer = Buffer.from(match[1], 'base64')
+  if (!buffer.length) throw new Error('图片数据为空')
+  return buffer
+}
+
+function writeImageBufferToClipboard(buffer) {
+  const image = nativeImage.createFromBuffer(buffer)
+  if (image.isEmpty()) throw new Error('图片内容无法识别')
+  clipboard.writeImage(image)
+  return image.getSize()
+}
+
+async function hideMainForCapture() {
+  if (!mainWindow || mainWindow.isDestroyed()) return false
+  if (!mainWindow.isVisible() || mainWindow.isMinimized()) return false
+  mainWindow.hide()
+  // 等待窗口隐藏完成，避免把工具箱自身截进画面
+  await captureDelay(180)
+  return true
+}
+
+function restoreMainAfterCapture(shouldRestore) {
+  if (!shouldRestore || isQuitting) return
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+async function startRegionCapture(options = {}) {
+  const autoAction = options && options.autoPin ? 'pin' : options && options.autoCopy ? 'copy' : ''
+  const autoCopy = autoAction === 'copy'
+  if (captureWindow && !captureWindow.isDestroyed()) {
+    captureWindow.show()
+    captureWindow.focus()
+    return autoAction ? { ok: false, error: '截图已在进行中' } : { ok: true, alreadyActive: true }
+  }
+  if (captureBusy) return { ok: false, error: '截图正在进行中' }
+  captureBusy = true
+  let restoreMain = false
+  let resolveComplete = null
+  const completion = autoAction ? new Promise((resolve) => { resolveComplete = resolve }) : null
+  try {
+    const cursor = screen.getCursorScreenPoint()
+    const display = screen.getDisplayNearestPoint(cursor) || screen.getPrimaryDisplay()
+    const displays = screen.getAllDisplays()
+    let index = displays.findIndex((item) => String(item.id) === String(display.id))
+    if (index < 0) index = 0
+    restoreMain = await hideMainForCapture()
+    const shot = await captureScreen(index)
+    const bounds = {
+      x: Math.round(display.bounds.x),
+      y: Math.round(display.bounds.y),
+      width: Math.round(display.bounds.width),
+      height: Math.round(display.bounds.height)
+    }
+    captureSession = {
+      id: `capture-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+      dataUrl: `data:image/png;base64,${shot.png.toString('base64')}`,
+      imageWidth: shot.width,
+      imageHeight: shot.height,
+      displayBounds: bounds,
+      scaleFactor: display.scaleFactor || 1,
+      restoreMain,
+      autoCopy,
+      autoPin: autoAction === 'pin',
+      autoAction,
+      resolveComplete,
+      completed: false
+    }
+    const win = new BrowserWindow({
+      x: bounds.x,
+      y: bounds.y,
+      width: bounds.width,
+      height: bounds.height,
+      frame: false,
+      transparent: false,
+      resizable: false,
+      movable: false,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: false,
+      show: false,
+      backgroundColor: '#000000',
+      title: autoAction === 'pin' ? '一键贴图' : autoCopy ? '截图并复制' : '区域截图',
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    })
+    captureWindow = win
+    win.setAlwaysOnTop(true, 'screen-saver')
+    win.setBounds(bounds)
+    win.once('ready-to-show', () => {
+      if (win.isDestroyed()) return
+      win.setBounds(bounds)
+      win.setAlwaysOnTop(true, 'screen-saver')
+      win.show()
+      win.focus()
+      win.moveTop()
+    })
+    win.on('closed', () => {
+      if (captureWindow !== win) return
+      captureWindow = null
+      const session = captureSession
+      captureSession = null
+      captureBusy = false
+      restoreMainAfterCapture(Boolean(session?.restoreMain))
+      if (session?.resolveComplete && !session.completed) {
+        session.completed = true
+        session.resolveComplete({ ok: false, canceled: true, error: '已取消截图' })
+      }
+    })
+    await win.loadFile(path.join(__dirname, 'capture.html'))
+    if (autoAction) return await completion
+    return { ok: true }
+  } catch (error) {
+    captureBusy = false
+    const win = captureWindow
+    captureWindow = null
+    const session = captureSession
+    captureSession = null
+    if (win && !win.isDestroyed()) win.destroy()
+    restoreMainAfterCapture(Boolean(session?.restoreMain ?? restoreMain))
+    const result = { ok: false, error: error?.message || '启动截图失败' }
+    if (resolveComplete) resolveComplete(result)
+    return result
+  }
+}
+
+async function quickCaptureCopy() {
+  return startRegionCapture({ autoCopy: true })
+}
+
+async function quickCapturePin() {
+  return startRegionCapture({ autoPin: true })
+}
+
+function normalizeOcrText(text) {
+  return String(text || '')
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/([\u3400-\u9fff])\s+(?=[\u3400-\u9fff])/g, '$1')
+        .replace(/([\u3400-\u9fff])\s+(?=[，。！？、；：,.!?;:（）()《》【】“”‘’])/g, '$1')
+        .replace(/([，。！？、；：,.!?;:（）()《》【】“”‘’])\s+(?=[\u3400-\u9fff])/g, '$1')
+        .replace(/([，。！？、；：])\s+(?=[A-Za-z0-9])/g, '$1')
+        .replace(/[ \t]{2,}/g, ' ')
+        .trim()
+    )
+    .join('\n')
+    .trim()
+}
+
+function getOcrScriptPath() {
+  const unpacked = app.isPackaged
+    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'electron', 'ocr.ps1')
+    : ''
+  if (unpacked && fs.existsSync(unpacked)) return unpacked
+  const local = path.join(__dirname, 'ocr.ps1')
+  if (fs.existsSync(local)) return local
+  return unpacked || local
+}
+
+async function recognizeImageText(dataUrl) {
+  const sourceBuffer = parseImageDataUrl(dataUrl)
+  let image = nativeImage.createFromBuffer(sourceBuffer)
+  if (image.isEmpty()) throw new Error('图片内容无法识别')
+  const size = image.getSize()
+  const maxSide = Math.max(size.width, size.height)
+  const maxDimension = 2400
+  let targetWidth = size.width
+  let targetHeight = size.height
+  if (maxSide > maxDimension) {
+    const scale = maxDimension / maxSide
+    targetWidth = Math.max(1, Math.floor(size.width * scale))
+    targetHeight = Math.max(1, Math.floor(size.height * scale))
+  } else if (maxSide < 700) {
+    // 小区域放大后再识别，提升中文小字识别率
+    const factor = Math.min(3, 700 / Math.max(1, maxSide))
+    targetWidth = Math.max(1, Math.round(size.width * factor))
+    targetHeight = Math.max(1, Math.round(size.height * factor))
+  }
+  if (targetWidth !== size.width || targetHeight !== size.height) {
+    image = image.resize({ width: targetWidth, height: targetHeight, quality: 'best' })
+  }
+  const scriptPath = getOcrScriptPath()
+  if (!fs.existsSync(scriptPath)) throw new Error('文字识别脚本缺失')
+  const tempBase = path.join(
+    os.tmpdir(),
+    `toas-ocr-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  )
+  const imagePath = `${tempBase}.png`
+  const outputPath = `${tempBase}.txt`
+  fs.writeFileSync(imagePath, image.toPNG())
+  try {
+    const result = await new Promise((resolve) => {
+      execFile(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-File',
+          scriptPath,
+          '-ImagePath',
+          imagePath,
+          '-OutputPath',
+          outputPath
+        ],
+        { timeout: 30000, windowsHide: true, encoding: 'buffer' },
+        (error, stdout, stderr) => {
+          resolve({
+            error,
+            stderr: stderr ? decodeConsoleBuffer(stderr).trim() : ''
+          })
+        }
+      )
+    })
+    let text = ''
+    try {
+      if (fs.existsSync(outputPath)) text = fs.readFileSync(outputPath, 'utf8').trim()
+    } catch {
+      text = ''
+    }
+    if (result.error) {
+      if (text) {
+        if (/No OCR language/i.test(text)) throw new Error('系统未安装可用的 OCR 语言包')
+        throw new Error(text)
+      }
+      if (result.error.code === 'ENOENT') throw new Error('未找到 PowerShell，无法使用系统 OCR')
+      if (result.error.killed) throw new Error('文字识别超时，请尝试缩小截图区域')
+      throw new Error(result.stderr || result.error.message || '文字识别失败')
+    }
+    return { ok: true, text: normalizeOcrText(text) }
+  } finally {
+    try {
+      fs.unlinkSync(imagePath)
+    } catch {
+      // 临时文件清理失败时忽略
+    }
+    try {
+      fs.unlinkSync(outputPath)
+    } catch {
+      // 临时文件清理失败时忽略
+    }
+  }
+}
+
+function showOcrResultWindow(text, source = '截图') {
+  ocrResultPayload = {
+    text: String(text || ''),
+    source: String(source || '截图'),
+    createdAt: Date.now()
+  }
+  if (ocrResultWindow && !ocrResultWindow.isDestroyed()) {
+    if (!ocrResultWindow.webContents.isDestroyed()) {
+      ocrResultWindow.webContents.send('ocr-result:updated', ocrResultPayload)
+    }
+    if (ocrResultWindow.isMinimized()) ocrResultWindow.restore()
+    ocrResultWindow.show()
+    ocrResultWindow.focus()
+    return { ok: true }
+  }
+  ocrResultWindow = new BrowserWindow({
+    icon: fs.existsSync(APP_ICON) ? APP_ICON : undefined,
+    width: 580,
+    height: 440,
+    minWidth: 380,
+    minHeight: 260,
+    title: '文字提取 - ToAS工具箱',
+    autoHideMenuBar: true,
+    backgroundColor: '#f5f6f8',
+    show: false,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false
+    }
+  })
+  ocrResultWindow.setMenuBarVisibility(false)
+  ocrResultWindow.once('ready-to-show', () => {
+    if (!ocrResultWindow || ocrResultWindow.isDestroyed()) return
+    ocrResultWindow.show()
+    ocrResultWindow.focus()
+  })
+  ocrResultWindow.on('closed', () => {
+    ocrResultWindow = null
+  })
+  ocrResultWindow.loadFile(path.join(__dirname, 'ocr.html'))
+  return { ok: true }
+}
+
+function createPinWindow(payload = {}) {
+  if (!captureSession) return { ok: false, error: '截图会话已结束' }
+  try {
+    const buffer = parseImageDataUrl(payload.dataUrl)
+    const bounds = captureSession.displayBounds
+    const width = Math.max(20, Math.round(Number(payload.width) || 0))
+    const height = Math.max(20, Math.round(Number(payload.height) || 0))
+    const x = bounds.x + Math.round(Number(payload.x) || 0)
+    const y = bounds.y + Math.round(Number(payload.y) || 0)
+    const id = `pin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+    pinImages.set(id, {
+      dataUrl: `data:image/png;base64,${buffer.toString('base64')}`,
+      aspectRatio: width / height,
+      x,
+      y,
+      width,
+      height
+    })
+    const win = new BrowserWindow({
+      x,
+      y,
+      width,
+      height,
+      minWidth: Math.min(width, 40),
+      minHeight: Math.min(height, 40),
+      frame: false,
+      transparent: false,
+      backgroundColor: '#111827',
+      // 禁止用户手动拖动边框缩放，统一通过鼠标滚轮程序化调整大小
+      resizable: false,
+      movable: true,
+      minimizable: false,
+      maximizable: false,
+      fullscreenable: false,
+      skipTaskbar: true,
+      alwaysOnTop: true,
+      hasShadow: true,
+      show: false,
+      title: 'ToAS 贴图',
+      webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
+        contextIsolation: true,
+        nodeIntegration: false
+      }
+    })
+    pinWindows.set(id, win)
+    win.setAlwaysOnTop(true, 'floating')
+    win.once('ready-to-show', () => {
+      if (win.isDestroyed()) return
+      win.show()
+      win.focus()
+    })
+    win.on('closed', () => {
+      pinWindows.delete(id)
+      pinImages.delete(id)
+    })
+    win.loadFile(path.join(__dirname, 'pin.html'), { query: { id } })
+    return { ok: true, id }
+  } catch (error) {
+    return { ok: false, error: error?.message || '贴图失败' }
+  }
+}
+
+function buildDefaultScreenshotName(prefix = 'toas-screenshot') {
+  const now = new Date()
+  const p = (value) => String(value).padStart(2, '0')
+  return `${prefix}-${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}-${p(now.getHours())}${p(now.getMinutes())}${p(now.getSeconds())}.png`
+}
+
+async function saveImageWithDialog(parent, payload = {}) {
+  const dataUrl = typeof payload === 'string' ? payload : payload.dataUrl
+  const buffer = parseImageDataUrl(dataUrl)
+  const suggested = typeof payload === 'object' && payload.suggestedName
+    ? path.basename(String(payload.suggestedName))
+    : ''
+  const defaultName = suggested || buildDefaultScreenshotName()
+  let defaultDir = ''
+  try {
+    defaultDir = app.getPath('pictures')
+  } catch {
+    defaultDir = app.getPath('downloads')
+  }
+  const options = {
+    title: '保存截图',
+    defaultPath: path.join(defaultDir, defaultName),
+    filters: [{ name: 'PNG 图片', extensions: ['png'] }]
+  }
+  const lowerOverlay = Boolean(parent && parent === captureWindow && !parent.isDestroyed())
+  if (lowerOverlay) parent.setAlwaysOnTop(false)
+  let result
+  try {
+    result = parent && !parent.isDestroyed()
+      ? await dialog.showSaveDialog(parent, options)
+      : await dialog.showSaveDialog(options)
+  } finally {
+    if (lowerOverlay && !parent.isDestroyed()) {
+      parent.setAlwaysOnTop(true, 'screen-saver')
+      parent.focus()
+    }
+  }
+  if (result.canceled || !result.filePath) return { ok: false, canceled: true }
+  let filePath = result.filePath
+  if (!/\.png$/i.test(filePath)) filePath += '.png'
+  try {
+    fs.writeFileSync(filePath, buffer)
+    return { ok: true, path: filePath }
+  } catch (error) {
+    return { ok: false, error: error?.message || '保存失败' }
+  }
+}
+
 async function buildData() {
   const page = await getPageState()
   return {
@@ -1954,8 +2574,44 @@ function sendJson(res, statusCode, payload) {
   res.end(body)
 }
 
+function stopApiServer() {
+  return new Promise((resolve) => {
+    const server = apiServer
+    if (!server) {
+      resolve()
+      return
+    }
+    apiServer = null
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      resolve()
+    }
+    try {
+      server.close(finish)
+    } catch {
+      finish()
+    }
+    try {
+      server.closeAllConnections?.()
+    } catch {
+      // 忽略关闭异常
+    }
+    setTimeout(finish, 800)
+  })
+}
+
 function startApiServer() {
-  apiServer = http.createServer(async (req, res) => {
+  if (apiServer || settings.localApiEnabled === false) return Promise.resolve(Boolean(apiServer))
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (ok) => {
+      if (settled) return
+      settled = true
+      resolve(ok)
+    }
+    const server = http.createServer(async (req, res) => {
     res.setHeader('Access-Control-Allow-Origin', '*')
 
     if (req.method === 'OPTIONS') {
@@ -1982,6 +2638,62 @@ function startApiServer() {
         return
       }
 
+      if (url.pathname === '/time') {
+        sendJson(res, 200, buildTimePayload())
+        return
+      }
+
+      if (url.pathname === '/device') {
+        sendJson(res, 200, buildDevicePayload())
+        return
+      }
+
+      if (url.pathname === '/service') {
+        const page = await getPageState()
+        const includeWindowsServices = url.searchParams.get('winservices') === '1'
+        sendJson(res, 200, await buildServicePayload(page, includeWindowsServices))
+        return
+      }
+
+      if (url.pathname === '/all') {
+        const page = await getPageState()
+        sendJson(res, 200, {
+          ok: true,
+          time: buildTimePayload(),
+          device: buildDevicePayload(),
+          service: await buildServicePayload(page, url.searchParams.get('winservices') === '1')
+        })
+        return
+      }
+
+      if (url.pathname === '/screen') {
+        const rawDisplay = Number(url.searchParams.get('display') || 0)
+        const displayIndex = Number.isInteger(rawDisplay) && rawDisplay >= 0 ? rawDisplay : 0
+        const shot = await captureScreen(displayIndex)
+        if (url.searchParams.get('format') === 'json' || url.searchParams.get('base64') === '1') {
+          sendJson(res, 200, {
+            ok: true,
+            timestamp: Date.now(),
+            iso: new Date().toISOString(),
+            mimeType: 'image/png',
+            width: shot.width,
+            height: shot.height,
+            displayIndex: shot.displayIndex,
+            displayId: shot.displayId,
+            displayCount: shot.displayCount,
+            imageBase64: shot.png.toString('base64')
+          })
+          return
+        }
+        res.writeHead(200, {
+          'Content-Type': 'image/png',
+          'Content-Length': shot.png.length,
+          'Cache-Control': 'no-store'
+        })
+        res.end(shot.png)
+        return
+      }
+
       if (url.pathname === '/snap') {
         if (!mainWindow) {
           sendJson(res, 503, { ok: false, error: '窗口未就绪' })
@@ -2004,12 +2716,17 @@ function startApiServer() {
     }
   })
 
-  apiServer.on('error', (error) => {
-    console.error(`[API] 本地接口启动失败: ${error.message}`)
-  })
+    apiServer = server
+    server.on('error', (error) => {
+      console.error(`[API] 本地接口启动失败: ${error.message}`)
+      if (apiServer === server) apiServer = null
+      finish(false)
+    })
 
-  apiServer.listen(API_PORT, '127.0.0.1', () => {
-    console.log(`[API] 本地接口已启动: http://127.0.0.1:${API_PORT}`)
+    server.listen(API_PORT, '127.0.0.1', () => {
+      console.log(`[API] 本地接口已启动: http://127.0.0.1:${API_PORT}`)
+      finish(true)
+    })
   })
 }
 
@@ -2289,17 +3006,71 @@ function registerGlobalShortcuts() {
   globalShortcut.unregisterAll()
   hotkeyRegistered = false
   hotkeyError = ''
-  if (!settings.commandPanelEnabled) return
-  const accelerator = String(settings.commandPanelHotkey || '').trim() || 'CommandOrControl+Shift+Space'
-  try {
-    const ok = globalShortcut.register(accelerator, () => {
-      showMainWindow()
-      mainWindow?.webContents.send('command-panel:open')
-    })
-    hotkeyRegistered = Boolean(ok)
-    if (!ok) hotkeyError = `快捷键 ${accelerator} 已被占用`
-  } catch (error) {
-    hotkeyError = error.message || '快捷键注册失败'
+  captureShortcutStatus = { region: false, copy: false, pin: false }
+  pageHotkeyStatus = {}
+  if (hotkeysSuspended) return
+  if (settings.commandPanelEnabled) {
+    const accelerator = String(settings.commandPanelHotkey || '').trim() || 'CommandOrControl+Shift+Space'
+    try {
+      const ok = globalShortcut.register(accelerator, () => {
+        showMainWindow()
+        mainWindow?.webContents.send('command-panel:open')
+      })
+      hotkeyRegistered = Boolean(ok)
+      if (!ok) hotkeyError = `快捷键 ${accelerator} 已被占用`
+    } catch (error) {
+      hotkeyError = error.message || '快捷键注册失败'
+    }
+  }
+  if (settings.screenshotHotkeysEnabled !== false) {
+    const { region, copy, pin } = getScreenshotHotkeys()
+    try {
+      captureShortcutStatus.region = globalShortcut.register(region, () => {
+        startRegionCapture().then((result) => {
+          if (result && !result.ok && !result.canceled) {
+            showSystemNotification('截图失败', result.error || '无法开始截图')
+          }
+        })
+      })
+    } catch {
+      captureShortcutStatus.region = false
+    }
+    try {
+      captureShortcutStatus.copy = globalShortcut.register(copy, () => {
+        quickCaptureCopy().then((result) => {
+          if (result && !result.ok && !result.canceled) {
+            showSystemNotification('截图失败', result.error || '无法截图')
+          }
+        })
+      })
+    } catch {
+      captureShortcutStatus.copy = false
+    }
+    try {
+      captureShortcutStatus.pin = globalShortcut.register(pin, () => {
+        quickCapturePin().then((result) => {
+          if (result && !result.ok && !result.canceled) {
+            showSystemNotification('贴图失败', result.error || '无法贴图')
+          }
+        })
+      })
+    } catch {
+      captureShortcutStatus.pin = false
+    }
+  }
+  const pageHotkeys = settings.pageHotkeys && typeof settings.pageHotkeys === 'object' ? settings.pageHotkeys : {}
+  for (const [route, value] of Object.entries(pageHotkeys)) {
+    const accelerator = String(value || '').trim()
+    if (!accelerator) continue
+    let ok = false
+    try {
+      ok = globalShortcut.register(accelerator, () => {
+        navigateMain(route)
+      })
+    } catch {
+      ok = false
+    }
+    pageHotkeyStatus[route] = Boolean(ok)
   }
 }
 
@@ -2687,6 +3458,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('system:service-list', () => listServices())
   ipcMain.handle('system:service-action', (_event, name, action) => serviceAction(name, action))
   ipcMain.handle('api:get-info', () => ({
+    enabled: Boolean(settings.localApiEnabled),
+    running: Boolean(apiServer),
     port: API_PORT,
     baseUrl: `http://127.0.0.1:${API_PORT}`,
     endpoints: API_ENDPOINTS
@@ -2865,10 +3638,21 @@ app.whenReady().then(async () => {
     defaultLayoutDir: getDefaultLayoutDir(),
     hotkeyRegistered,
     hotkeyError,
+    screenshotRegionHotkeyRegistered: Boolean(captureShortcutStatus.region),
+    screenshotCopyHotkeyRegistered: Boolean(captureShortcutStatus.copy),
+    screenshotPinHotkeyRegistered: Boolean(captureShortcutStatus.pin),
+    pageHotkeyStatus: { ...pageHotkeyStatus },
+    apiRunning: Boolean(apiServer),
     isAdmin: await checkAdmin()
   })
 
   ipcMain.handle('settings:get', getSettingsSnapshot)
+
+  ipcMain.handle('hotkeys:suspend', (_event, suspended) => {
+    hotkeysSuspended = Boolean(suspended)
+    registerGlobalShortcuts()
+    return { ok: true }
+  })
 
   ipcMain.handle('settings:update', async (_event, patch = {}) => {
     const { dataDir, moveFiles, ...rest } = patch || {}
@@ -2891,16 +3675,48 @@ app.whenReady().then(async () => {
     if (rest.monitorAlerts && typeof rest.monitorAlerts === 'object') {
       settings.monitorAlerts = { ...DEFAULT_MONITOR_ALERTS, ...rest.monitorAlerts }
     }
+    if (rest.screenshotRegionHotkey !== undefined) {
+      settings.screenshotRegionHotkey =
+        String(settings.screenshotRegionHotkey || '').trim() || SCREENSHOT_REGION_HOTKEY
+    }
+    if (rest.screenshotCopyHotkey !== undefined) {
+      settings.screenshotCopyHotkey =
+        String(settings.screenshotCopyHotkey || '').trim() || SCREENSHOT_COPY_HOTKEY
+    }
+    if (rest.screenshotPinHotkey !== undefined) {
+      settings.screenshotPinHotkey =
+        String(settings.screenshotPinHotkey || '').trim() || SCREENSHOT_PIN_HOTKEY
+    }
+    if (rest.pageHotkeys !== undefined) {
+      const nextPageHotkeys = {}
+      if (rest.pageHotkeys && typeof rest.pageHotkeys === 'object') {
+        for (const [route, value] of Object.entries(rest.pageHotkeys)) {
+          if (typeof route !== 'string' || !route.startsWith('/')) continue
+          const accelerator = String(value || '').trim()
+          if (accelerator) nextPageHotkeys[route] = accelerator
+        }
+      }
+      settings.pageHotkeys = nextPageHotkeys
+    }
     if (rest.autoStart !== undefined) applyAutoStart()
     if (rest.requireAdmin !== undefined) syncRunAsAdminFlag(Boolean(settings.requireAdmin))
     saveSettingsFile()
     if (
       rest.commandPanelEnabled !== undefined ||
-      rest.commandPanelHotkey !== undefined
+      rest.commandPanelHotkey !== undefined ||
+      rest.screenshotHotkeysEnabled !== undefined ||
+      rest.screenshotRegionHotkey !== undefined ||
+      rest.screenshotCopyHotkey !== undefined ||
+      rest.screenshotPinHotkey !== undefined ||
+      rest.pageHotkeys !== undefined
     ) {
       registerGlobalShortcuts()
     }
     if (rest.miniWidgetOpen !== undefined) toggleMiniWindow(Boolean(settings.miniWidgetOpen))
+    if (rest.localApiEnabled !== undefined) {
+      if (settings.localApiEnabled) await startApiServer()
+      else await stopApiServer()
+    }
     saveSettingsFile()
     return getSettingsSnapshot()
   })
@@ -2935,6 +3751,177 @@ app.whenReady().then(async () => {
     clipboardHistory = []
     writeSimpleList(CLIPBOARD_FILE_NAME, 'clipboard', [])
     return []
+  })
+
+  // ---------- 截图 / 贴图 / 文字提取 ----------
+  ipcMain.handle('capture:status', () => {
+    const hotkeys = getScreenshotHotkeys()
+    return {
+      enabled: settings.screenshotHotkeysEnabled !== false,
+      regionHotkey: formatHotkeyLabel(hotkeys.region),
+      copyHotkey: formatHotkeyLabel(hotkeys.copy),
+      pinHotkey: formatHotkeyLabel(hotkeys.pin),
+      regionRegistered: Boolean(captureShortcutStatus.region),
+      copyRegistered: Boolean(captureShortcutStatus.copy),
+      pinRegistered: Boolean(captureShortcutStatus.pin),
+      pinDoubleClickClose: settings.screenshotPinDoubleClickClose !== false,
+      active: Boolean(captureWindow && !captureWindow.isDestroyed())
+    }
+  })
+  ipcMain.handle('capture:start-region', () => startRegionCapture())
+  ipcMain.handle('capture:quick-copy', () => quickCaptureCopy())
+  ipcMain.handle('capture:quick-pin', () => quickCapturePin())
+  ipcMain.handle('capture:get-session', () => {
+    if (!captureSession) return null
+    return {
+      id: captureSession.id,
+      dataUrl: captureSession.dataUrl,
+      imageWidth: captureSession.imageWidth,
+      imageHeight: captureSession.imageHeight,
+      displayBounds: captureSession.displayBounds,
+      scaleFactor: captureSession.scaleFactor,
+      autoCopy: Boolean(captureSession.autoCopy),
+      autoPin: Boolean(captureSession.autoPin),
+      autoAction: captureSession.autoAction || (captureSession.autoCopy ? 'copy' : '')
+    }
+  })
+  ipcMain.handle('capture:finish', (_event, payload = {}) => {
+    const session = captureSession
+    if (session?.resolveComplete && !session.completed) {
+      session.completed = true
+      if (payload?.copied || payload?.pinned) {
+        session.resolveComplete({
+          ok: true,
+          action: payload.pinned ? 'pin' : 'copy',
+          copied: Boolean(payload.copied),
+          pinned: Boolean(payload.pinned),
+          width: Number(payload.width) || 0,
+          height: Number(payload.height) || 0
+        })
+      } else {
+        session.resolveComplete({ ok: false, canceled: true, error: '已取消操作' })
+      }
+    }
+    const win = captureWindow
+    if (win && !win.isDestroyed()) win.close()
+    return { ok: true }
+  })
+  ipcMain.handle('capture:copy-image', (_event, dataUrl) => {
+    try {
+      const buffer = parseImageDataUrl(dataUrl)
+      const size = writeImageBufferToClipboard(buffer)
+      if (captureSession?.autoCopy) {
+        showSystemNotification('截图已复制', `已复制选区截图 ${size.width} × ${size.height} 到剪贴板`)
+      }
+      return { ok: true, width: size.width, height: size.height }
+    } catch (error) {
+      return { ok: false, error: error?.message || '复制失败' }
+    }
+  })
+  ipcMain.handle('capture:pin-image', (_event, payload = {}) => createPinWindow(payload))
+  ipcMain.handle('capture:pin-data', (_event, id) => {
+    const data = pinImages.get(String(id || ''))
+    if (!data) return null
+    return {
+      ...data,
+      doubleClickClose: settings.screenshotPinDoubleClickClose !== false
+    }
+  })
+  ipcMain.handle('capture:pin-bounds', (_event, id) => {
+    const key = String(id || '')
+    const win = pinWindows.get(key)
+    const data = pinImages.get(key)
+    if (!win || win.isDestroyed() || !data) return null
+    // 使用主进程记录的尺寸，避免 Electron 22 在非整数缩放（如 125%）下
+    // 每次 setPosition 都把窗口宽高向上取整，导致拖动时窗口不断变大
+    return { x: data.x, y: data.y, width: data.width, height: data.height }
+  })
+  ipcMain.on('capture:pin-move', (_event, id, x, y) => {
+    const key = String(id || '')
+    const win = pinWindows.get(key)
+    const data = pinImages.get(key)
+    if (!win || win.isDestroyed() || !data) return
+    const nextX = Number(x)
+    const nextY = Number(y)
+    if (!Number.isFinite(nextX) || !Number.isFinite(nextY)) return
+    const targetX = Math.round(nextX)
+    const targetY = Math.round(nextY)
+    if (data.x === targetX && data.y === targetY) return
+    data.x = targetX
+    data.y = targetY
+    // 始终显式传入固定宽高，避免 setPosition 在缩放屏幕下造成尺寸累计漂移
+    win.setBounds({ x: targetX, y: targetY, width: data.width, height: data.height })
+  })
+  ipcMain.on('capture:pin-scale', (_event, id, factor) => {
+    const key = String(id || '')
+    const win = pinWindows.get(key)
+    const data = pinImages.get(key)
+    if (!win || win.isDestroyed() || !data) return
+    const parsedFactor = Number(factor)
+    if (!Number.isFinite(parsedFactor) || parsedFactor <= 0) return
+    const ratio = data.aspectRatio || (data.height > 0 ? data.width / data.height : 1)
+    const clampedFactor = Math.min(1.4, Math.max(0.7, parsedFactor))
+    const minSize = 40
+    const maxSize = 6000
+    let nextWidth = Math.round(data.width * clampedFactor)
+    nextWidth = Math.min(maxSize, Math.max(minSize, nextWidth))
+    let nextHeight = Math.round(nextWidth / ratio)
+    if (nextHeight < minSize) {
+      nextHeight = minSize
+      nextWidth = Math.round(nextHeight * ratio)
+    }
+    if (nextHeight > maxSize) {
+      nextHeight = maxSize
+      nextWidth = Math.round(nextHeight * ratio)
+    }
+    nextWidth = Math.max(1, nextWidth)
+    nextHeight = Math.max(1, nextHeight)
+    const centerX = data.x + data.width / 2
+    const centerY = data.y + data.height / 2
+    const nextX = Math.round(centerX - nextWidth / 2)
+    const nextY = Math.round(centerY - nextHeight / 2)
+    if (
+      data.x === nextX &&
+      data.y === nextY &&
+      data.width === nextWidth &&
+      data.height === nextHeight
+    ) {
+      return
+    }
+    data.x = nextX
+    data.y = nextY
+    data.width = nextWidth
+    data.height = nextHeight
+    win.setBounds({ x: nextX, y: nextY, width: nextWidth, height: nextHeight })
+  })
+  ipcMain.handle('capture:pin-close', (_event, id) => {
+    const win = pinWindows.get(String(id || ''))
+    if (win && !win.isDestroyed()) win.close()
+    return { ok: true }
+  })
+  ipcMain.handle('capture:save-image', async (event, payload = {}) => {
+    try {
+      const parent = BrowserWindow.fromWebContents(event.sender)
+      return await saveImageWithDialog(parent, payload)
+    } catch (error) {
+      return { ok: false, error: error?.message || '保存失败' }
+    }
+  })
+  ipcMain.handle('capture:ocr', async (_event, payload = {}) => {
+    try {
+      const dataUrl = typeof payload === 'string' ? payload : payload?.dataUrl
+      return await recognizeImageText(dataUrl)
+    } catch (error) {
+      return { ok: false, error: error?.message || '文字提取失败' }
+    }
+  })
+  ipcMain.handle('ocr-result:get', () => ({ ...ocrResultPayload }))
+  ipcMain.handle('ocr-result:show', (_event, payload = {}) =>
+    showOcrResultWindow(payload?.text || '', payload?.source || '截图')
+  )
+  ipcMain.handle('ocr-result:close', () => {
+    if (ocrResultWindow && !ocrResultWindow.isDestroyed()) ocrResultWindow.close()
+    return { ok: true }
   })
 
   // ---------- 便签 ----------
@@ -3231,7 +4218,10 @@ app.whenReady().then(async () => {
       loadEventsFile()
       loadBuildFile()
       loadHistoryFile()
+      applyAutoStart()
       registerGlobalShortcuts()
+      if (settings.localApiEnabled === false) await stopApiServer()
+      else await startApiServer()
       if (settings.miniWidgetOpen) toggleMiniWindow(true)
       broadcastEvents()
       return { ok: true, dataCount, layoutCount, dataDir, layoutDir }
@@ -3385,6 +4375,9 @@ app.whenReady().then(async () => {
 
   // 多标签终端：每个 sessionId 对应一条独立 SSH 连接
   const sshSessions = new Map()
+  // 正在建立中的连接，关闭标签时可以立即取消，避免连接完成后变成孤立会话
+  const pendingSshSessions = new Map()
+  getSshStats = () => ({ active: sshSessions.size, pending: pendingSshSessions.size })
 
   function makeServerId() {
     return `srv-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
@@ -3535,6 +4528,28 @@ app.whenReady().then(async () => {
         // 忽略关闭异常
       }
       if (item.sessionId) sshSessions.delete(item.sessionId)
+    }
+    const pendingTargets = sessionId
+      ? (pendingSshSessions.has(sessionId) ? [pendingSshSessions.get(sessionId)] : [])
+      : Array.from(pendingSshSessions.values())
+    for (const item of pendingTargets) {
+      item.closed = true
+      pendingSshSessions.delete(item.sessionId)
+      try {
+        item.finish?.({ ok: false, error: '连接已取消', sessionId: item.sessionId })
+      } catch {
+        // 忽略回调异常
+      }
+      try {
+        item.client?.end()
+      } catch {
+        // 忽略关闭异常
+      }
+      try {
+        item.client?.destroy?.()
+      } catch {
+        // 忽略关闭异常
+      }
     }
   }
 
@@ -4094,6 +5109,8 @@ app.whenReady().then(async () => {
         settled = true
         resolve(result)
       }
+      session.finish = finish
+      pendingSshSessions.set(sessionId, session)
       const notifyClosed = () => {
         if (session.closed) return
         session.closed = true
@@ -4110,8 +5127,30 @@ app.whenReady().then(async () => {
       }
 
       client.on('ready', () => {
+        if (session.closed) {
+          try {
+            client.end()
+          } catch {
+            // 忽略关闭异常
+          }
+          return
+        }
         // 打开持久 shell，保持 cd、环境变量等会话状态
         client.shell({ term: 'xterm-256color', cols: 120, rows: 32 }, (error, stream) => {
+          pendingSshSessions.delete(sessionId)
+          if (session.closed) {
+            try {
+              stream?.close?.()
+            } catch {
+              // 忽略关闭异常
+            }
+            try {
+              client.end()
+            } catch {
+              // 忽略关闭异常
+            }
+            return
+          }
           if (error) {
             finish({ ok: false, error: error.message })
             try {
@@ -4153,9 +5192,11 @@ app.whenReady().then(async () => {
         })
       })
       client.on('error', (error) => {
+        pendingSshSessions.delete(sessionId)
         finish({ ok: false, error: error.message, sessionId })
       })
       client.on('close', () => {
+        pendingSshSessions.delete(sessionId)
         if (sshSessions.get(sessionId) === session) {
           notifyClosed()
         }
@@ -4240,7 +5281,7 @@ app.whenReady().then(async () => {
   // 系统状态采样与本地接口
   sampleStatus()
   statusTimer = setInterval(sampleStatus, 2500)
-  startApiServer()
+  startApiServer().catch(() => {})
   collectHardwareInfo().catch(() => {})
   collectTelemetry()
   // CPU/GPU 频率与温度每 2.5 秒刷新一次

@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
-import { VERSION, HOME_SECTIONS, TOOLS, LATEST_HIGHLIGHTS } from '../data/site'
+import { siteRelease, HOME_SECTIONS, TOOLS } from '../data/site'
 
 const props = defineProps({
   open: { type: Boolean, default: false }
@@ -51,16 +51,17 @@ const groups = computed(() => {
     to: { path: '/', query: { page: '4', tool: tool.id } }
   }))
 
-  const logItems = LATEST_HIGHLIGHTS.filter((item) =>
-    match(`${item.text} ${VERSION} 更新 版本 亮点`)
-  ).map((item, index) => ({
-    key: `log-${index}`,
-    kind: 'log',
-    tag: item.type === 'fix' ? '修复' : '更新',
-    title: item.text,
-    desc: `版本 ${VERSION} 更新内容`,
-    to: { path: '/changelog', query: { version: VERSION } }
-  }))
+  const logItems = siteRelease.items
+    .slice(0, 8)
+    .filter((item) => match(`${item.text} ${siteRelease.version} 更新 版本 亮点`))
+    .map((item, index) => ({
+      key: `log-${index}`,
+      kind: 'log',
+      tag: item.type === 'fix' ? '修复' : '更新',
+      title: item.text,
+      desc: `版本 ${siteRelease.version} 更新内容`,
+      to: { path: '/changelog', query: { version: siteRelease.version } }
+    }))
 
   return [
     { label: '页面', items: pageItems },
@@ -170,7 +171,7 @@ function onKeydown(event) {
             <span><kbd>↑</kbd><kbd>↓</kbd> 选择</span>
             <span><kbd>Enter</kbd> 打开</span>
             <span><kbd>Esc</kbd> 关闭</span>
-            <span class="sp-footer-brand">ToAS工具箱 · {{ VERSION }}</span>
+            <span class="sp-footer-brand">ToAS工具箱 · {{ siteRelease.version }}</span>
           </div>
         </div>
       </div>

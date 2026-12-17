@@ -1,4 +1,192 @@
-; 覆盖安装前：检测旧客户端是否在运行，并备份用户数据
+; ToAS工具箱 自定义安装脚本
+; 目标：
+; 1. 全新安装只允许安装到空文件夹（或尚不存在的文件夹）
+; 2. 覆盖安装、卸载时只删除 ToAS 自身安装的已知程序文件，绝不误删其他项目或用户文件
+
+!include "LogicLib.nsh"
+
+!ifndef BUILD_UNINSTALLER
+  Var toasOldDirHklm
+  Var toasOldDirHkcu
+  Var toasBackupHklm
+  Var toasBackupHkcu
+!endif
+
+; 判断根目录下的文件是否属于 ToAS 程序本体
+!macro toasMarkAppRootFile NAME RESULT
+  StrCpy ${RESULT} "0"
+  ${If} "${NAME}" == "toas.exe"
+  ${OrIf} "${NAME}" == "chrome_100_percent.pak"
+  ${OrIf} "${NAME}" == "chrome_200_percent.pak"
+  ${OrIf} "${NAME}" == "d3dcompiler_47.dll"
+  ${OrIf} "${NAME}" == "ffmpeg.dll"
+  ${OrIf} "${NAME}" == "icudtl.dat"
+  ${OrIf} "${NAME}" == "libEGL.dll"
+  ${OrIf} "${NAME}" == "libGLESv2.dll"
+  ${OrIf} "${NAME}" == "LICENSE.electron.txt"
+  ${OrIf} "${NAME}" == "LICENSES.chromium.html"
+  ${OrIf} "${NAME}" == "resources.pak"
+  ${OrIf} "${NAME}" == "snapshot_blob.bin"
+  ${OrIf} "${NAME}" == "v8_context_snapshot.bin"
+  ${OrIf} "${NAME}" == "vk_swiftshader.dll"
+  ${OrIf} "${NAME}" == "vk_swiftshader_icd.json"
+  ${OrIf} "${NAME}" == "vulkan-1.dll"
+  ${OrIf} "${NAME}" == "uninstallerIcon.ico"
+  ${OrIf} "${NAME}" == "${UNINSTALL_FILENAME}"
+    StrCpy ${RESULT} "1"
+  ${EndIf}
+!macroend
+
+; 准备阶段：校验安装目录并备份旧安装目录中的非程序文件（防旧卸载器误删）
+; 该宏展开时 StrContains / LogicLib 已可用
+!macro toasPrepareInstall
+  ; 计算实际安装目录（与 electron-builder 的 instFilesPre 规则保持一致）
+  StrCpy $R7 "$INSTDIR"
+  ${StrContains} $R8 "${APP_FILENAME}" $INSTDIR
+  ${If} $R8 == ""
+    StrCpy $R7 "$INSTDIR\${APP_FILENAME}"
+  ${EndIf}
+
+  ; 判断目标目录是否已经存在 ToAS 安装（覆盖安装 / 修复安装）
+  StrCpy $R6 "0"
+  ${If} ${FileExists} "$R7\toas.exe"
+  ${AndIf} ${FileExists} "$R7\resources\app.asar"
+    StrCpy $R6 "1"
+  ${EndIf}
+  ${If} $R6 == "0"
+    ${If} ${FileExists} "$INSTDIR\toas.exe"
+    ${AndIf} ${FileExists} "$INSTDIR\resources\app.asar"
+      StrCpy $R6 "1"
+    ${EndIf}
+  ${EndIf}
+
+  ; 全新安装：所选文件夹或实际安装目录存在任意文件/子目录时拒绝安装
+  ${If} $R6 == "0"
+    StrCpy $R5 "0"
+    FindFirst $9 $8 "$INSTDIR\*.*"
+    ${DoWhile} $8 != ""
+      ${If} $8 != "."
+      ${AndIf} $8 != ".."
+        StrCpy $R5 "1"
+        ${ExitDo}
+      ${EndIf}
+      FindNext $9 $8
+    ${Loop}
+    FindClose $9
+    ${If} $R5 == "0"
+    ${AndIf} $R7 != $INSTDIR
+      FindFirst $9 $8 "$R7\*.*"
+      ${DoWhile} $8 != ""
+        ${If} $8 != "."
+        ${AndIf} $8 != ".."
+          StrCpy $R5 "1"
+          ${ExitDo}
+        ${EndIf}
+        FindNext $9 $8
+      ${Loop}
+      FindClose $9
+    ${EndIf}
+    ${If} $R5 != "0"
+      MessageBox MB_OK|MB_ICONSTOP "目标文件夹不为空，无法进行全新安装。$\r$\n请选择一个空文件夹，或清空该文件夹后重试。" /SD IDOK
+      SetErrorLevel 2
+      Quit
+    ${EndIf}
+  ${EndIf}
+
+  ; 覆盖安装保护：旧版本卸载程序可能删除非程序文件，安装前先备份旧目录中的非程序文件
+  ReadRegStr $toasOldDirHklm HKLM "${INSTALL_REGISTRY_KEY}" InstallLocation
+  ReadRegStr $toasOldDirHkcu HKCU "${INSTALL_REGISTRY_KEY}" InstallLocation
+  InitPluginsDir
+  StrCpy $toasBackupHklm "$PLUGINSDIR\toas-backup-allusers"
+  StrCpy $toasBackupHkcu "$PLUGINSDIR\toas-backup-currentuser"
+  RMDir /r "$toasBackupHklm"
+  RMDir /r "$toasBackupHkcu"
+  ${If} $toasOldDirHklm != ""
+    Push "$toasOldDirHklm"
+    Push "$toasBackupHklm"
+    Call toasBackupNonAppFiles
+  ${EndIf}
+  ${If} $toasOldDirHkcu != ""
+  ${AndIf} $toasOldDirHkcu != $toasOldDirHklm
+    Push "$toasOldDirHkcu"
+    Push "$toasBackupHkcu"
+    Call toasBackupNonAppFiles
+  ${EndIf}
+!macroend
+
+; 修改安装目录后、开始写入前执行校验与备份；校验页面本身不显示
+!macro customPageAfterChangeDir
+  Page custom toasValidateDirPageEnter toasValidateDirPageLeave
+
+  Function toasValidateDirPageEnter
+    !insertmacro toasPrepareInstall
+    Abort
+  FunctionEnd
+
+  Function toasValidateDirPageLeave
+  FunctionEnd
+
+  ; 备份旧安装目录中所有非 ToAS 程序文件（包括用户数据、其他项目文件与目录）
+  Function toasBackupNonAppFiles
+    Pop $0
+    Pop $1
+    ${If} "$1" == ""
+      Return
+    ${EndIf}
+    ${IfNot} ${FileExists} "$1\*.*"
+      Return
+    ${EndIf}
+    CreateDirectory "$0"
+    FindFirst $9 $8 "$1\*.*"
+    ${DoWhile} $8 != ""
+      ${If} $8 != "."
+      ${AndIf} $8 != ".."
+        StrCpy $2 "0"
+        !insertmacro toasMarkAppRootFile $8 $2
+        ${If} $2 == "0"
+          ${If} ${FileExists} "$1\$8\*.*"
+            ${If} $8 == "resources"
+              ; resources 目录内只排除 ToAS 自身的 app.asar / elevate.exe / app.asar.unpacked
+              nsExec::ExecToLog 'robocopy "$1\resources" "$0\resources" /E /XF app.asar elevate.exe /XD app.asar.unpacked /R:2 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP'
+              Pop $3
+            ${ElseIf} $8 == "locales"
+              ; locales 目录内只排除 Chromium 语言包 *.pak
+              nsExec::ExecToLog 'robocopy "$1\locales" "$0\locales" /E /XF *.pak /R:2 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP'
+              Pop $3
+            ${Else}
+              nsExec::ExecToLog 'robocopy "$1\$8" "$0\$8" /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP'
+              Pop $3
+            ${EndIf}
+          ${Else}
+            CopyFiles /SILENT "$1\$8" "$0"
+          ${EndIf}
+        ${EndIf}
+      ${EndIf}
+      ClearErrors
+      FindNext $9 $8
+    ${Loop}
+    FindClose $9
+  FunctionEnd
+
+  ; 安装完成后把备份的非程序文件还原到原位置
+  Function toasRestorePreservedFiles
+    Pop $0
+    Pop $1
+    ${If} "$0" == ""
+      Return
+    ${EndIf}
+    ${If} "$1" == ""
+      Return
+    ${EndIf}
+    ${IfNot} ${FileExists} "$0\*.*"
+      Return
+    ${EndIf}
+    CreateDirectory "$1"
+    nsExec::ExecToLog 'robocopy "$0" "$1" /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NC /NS /NP'
+    Pop $2
+  FunctionEnd
+!macroend
+
 !macro customInit
   ${Do}
     nsExec::ExecToLog 'cmd /c tasklist /FI "IMAGENAME eq toas.exe" /NH | find /I "toas.exe" >nul'
@@ -18,77 +206,51 @@
     toas_running_check_end:
   ${Loop}
 
-  ; 备份用户数据（ryiod/iolyt 文件、数据目录、布局目录及自定义目录），
-  ; 避免旧版本卸载程序在覆盖安装时误删。
-  ; 注意：只备份用户数据，绝不能把旧程序文件一并备份并在安装后还原，否则会覆盖新版本。
-  InitPluginsDir
-  CreateDirectory "$PLUGINSDIR\toas-backup"
-  FindFirst $R1 $R2 "$INSTDIR\*.*"
-  ${DoWhile} $R2 != ""
-    ; 跳过当前目录与上级目录，否则会整目录递归备份到程序文件
-    ${If} $R2 == "."
-    ${OrIf} $R2 == ".."
-      Goto toas_backup_next
-    ${EndIf}
-    StrCpy $R3 ""
-    FindFirst $R4 $R3 "$INSTDIR\$R2\*.*"
-    FindClose $R4
-    ${If} $R3 != ""
-      ; 目录：resources/locales 为程序目录，其余目录均视为用户数据（含嵌套布局/数据目录）
-      ${If} $R2 != "resources"
-      ${AndIf} $R2 != "locales"
-        nsExec::ExecToLog 'robocopy "$INSTDIR\$R2" "$PLUGINSDIR\toas-backup\$R2" /E /NFL /NDL /NJH /NJS /NC /NS /NP'
-        Pop $R0
-      ${EndIf}
-    ${Else}
-      ; 文件：只保留根部 ryiod/iolyt 数据文件
-      StrCpy $R3 $R2 6 -6
-      ${If} $R3 == ".ryiod"
-      ${OrIf} $R3 == ".iolyt"
-        CopyFiles /SILENT "$INSTDIR\$R2" "$PLUGINSDIR\toas-backup"
-      ${EndIf}
-    ${EndIf}
-    toas_backup_next:
-    FindNext $R1 $R2
-  ${Loop}
-  FindClose $R1
+  ; 静默安装不会经过目录选择页面，这里单独执行目录校验与备份
+  ${If} ${Silent}
+    !insertmacro toasPrepareInstall
+  ${EndIf}
 !macroend
 
-; 安装完成后把备份的用户数据还原回安装目录
+; 安装完成后还原备份的非程序文件（保留用户数据与其他项目文件）
 !macro customInstall
-  nsExec::ExecToLog 'robocopy "$PLUGINSDIR\toas-backup" "$INSTDIR" /E /NFL /NDL /NJH /NJS /NC /NS /NP'
-  Pop $R0
+  Push "$toasOldDirHklm"
+  Push "$toasBackupHklm"
+  Call toasRestorePreservedFiles
+  Push "$toasOldDirHkcu"
+  Push "$toasBackupHkcu"
+  Call toasRestorePreservedFiles
 !macroend
 
-; 卸载时只清理程序文件与程序目录，保留所有用户数据（ryiod/iolyt、data、layouts、diy-default 及自定义目录）
+; 卸载时只删除 ToAS 自身安装的已知程序文件，保留用户数据与其他项目文件
 !macro customRemoveFiles
-  FindFirst $0 $1 "$INSTDIR\*.*"
-  ${DoWhile} $1 != ""
-    ${If} $1 == "."
-    ${OrIf} $1 == ".."
-      Goto toas_remove_next
-    ${EndIf}
-    IfFileExists "$INSTDIR\$1\*.*" 0 toas_remove_file
+  Delete "$INSTDIR\toas.exe"
+  Delete "$INSTDIR\chrome_100_percent.pak"
+  Delete "$INSTDIR\chrome_200_percent.pak"
+  Delete "$INSTDIR\d3dcompiler_47.dll"
+  Delete "$INSTDIR\ffmpeg.dll"
+  Delete "$INSTDIR\icudtl.dat"
+  Delete "$INSTDIR\libEGL.dll"
+  Delete "$INSTDIR\libGLESv2.dll"
+  Delete "$INSTDIR\LICENSE.electron.txt"
+  Delete "$INSTDIR\LICENSES.chromium.html"
+  Delete "$INSTDIR\resources.pak"
+  Delete "$INSTDIR\snapshot_blob.bin"
+  Delete "$INSTDIR\v8_context_snapshot.bin"
+  Delete "$INSTDIR\vk_swiftshader.dll"
+  Delete "$INSTDIR\vk_swiftshader_icd.json"
+  Delete "$INSTDIR\vulkan-1.dll"
+  Delete "$INSTDIR\uninstallerIcon.ico"
+  Delete "$INSTDIR\${UNINSTALL_FILENAME}"
 
-    ; 目录：只删除程序目录，其余一律保留
-    ${If} $1 == "resources"
-    ${OrIf} $1 == "locales"
-      RMDir /r "$INSTDIR\$1"
-    ${EndIf}
-    Goto toas_remove_next
+  Delete "$INSTDIR\resources\app.asar"
+  Delete "$INSTDIR\resources\elevate.exe"
+  RMDir /r "$INSTDIR\resources\app.asar.unpacked"
 
-    toas_remove_file:
-      ; 根部 ryiod/iolyt 数据文件保留
-      StrCpy $2 $1 6 -6
-      ${If} $2 == ".ryiod"
-      ${OrIf} $2 == ".iolyt"
-        Goto toas_remove_next
-      ${EndIf}
-      Delete "$INSTDIR\$1"
-      Goto toas_remove_next
+  Delete "$INSTDIR\locales\*.pak"
 
-    toas_remove_next:
-    FindNext $0 $1
-  ${Loop}
-  FindClose $0
+  ; 仅在目录为空时删除，避免误删其他项目目录
+  RMDir "$INSTDIR\locales"
+  RMDir "$INSTDIR\resources"
+  RMDir "$INSTDIR"
 !macroend
