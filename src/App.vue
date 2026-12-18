@@ -6,6 +6,7 @@ import DayEventsModal from './components/DayEventsModal.vue'
 import SmtpModal from './components/SmtpModal.vue'
 import AboutModal from './components/AboutModal.vue'
 import CommandPaletteModal from './components/CommandPaletteModal.vue'
+import P2PAccessModal from './components/P2PAccessModal.vue'
 import { formatBytes, formatDuration, formatFrequencyMhz, formatTemperature, pad } from './utils/format'
 import { eventOccursOnDate, getEventActions } from './utils/events'
 import { normalizeAction } from './utils/action'
@@ -106,7 +107,7 @@ function todayKey(date = new Date()) {
 
 export default {
   name: 'App',
-  components: { TitleBar, HardwareInfoModal, EventFormModal, DayEventsModal, SmtpModal, AboutModal, CommandPaletteModal },
+  components: { TitleBar, HardwareInfoModal, EventFormModal, DayEventsModal, SmtpModal, AboutModal, CommandPaletteModal, P2PAccessModal },
   data() {
     return {
       count: 0,
@@ -1427,5 +1428,7 @@ export default {
       @confirm="handleDialogConfirm"
       @cancel="handleDialogCancel"
     />
+
+    <P2PAccessModal />
   </div>
 </template>

@@ -1,8 +1,9 @@
 <script>
 const QUALITY_PRESETS = {
-  smooth: { width: 960, quality: 55, delay: 70 },
-  balanced: { width: 1280, quality: 68, delay: 110 },
-  sharp: { width: 1600, quality: 78, delay: 50 }
+  smooth: { width: 1280, quality: 60, fps: 25, delay: 6 },
+  balanced: { width: 1600, quality: 72, fps: 22, delay: 6 },
+  sharp: { width: 1920, quality: 82, fps: 20, delay: 6 },
+  original: { width: 4096, quality: 85, fps: 15, delay: 6 }
 }
 
 function toBytes(value) {
@@ -25,6 +26,7 @@ export default {
       status: {
         deviceId: '',
         deviceName: '',
+        hasPassword: false,
         platform: '',
         version: '',
         httpPort: 0,
@@ -40,6 +42,15 @@ export default {
       },
       unsubscribeUpdated: null,
       unsubscribeProgress: null,
+      unsubscribeFullscreen: null,
+      configName: '',
+      configPassword: '',
+      configSaving: false,
+      isFullscreen: false,
+      fullscreenOwned: false,
+      connectTarget: null,
+      connectPassword: '',
+      connectError: '',
       activePeerId: '',
       activeTab: 'files',
       connectingId: '',
@@ -62,10 +73,15 @@ export default {
       // 远程桌面
       desktopQuality: 'balanced',
       desktopActive: false,
-      frameUrl: '',
+      streamId: '',
+      screenMode: '',
+      desktopGeneration: 0,
+      hasFrame: false,
       frameWidth: 0,
       frameHeight: 0,
       frameError: '',
+      inputWarning: '',
+      inputWarningTimer: null,
       frameFps: 0,
       frameCount: 0,
       pollStartedAt: 0,
@@ -75,14 +91,20 @@ export default {
       controlEnabled: false,
       viewerFocused: false,
       polling: false,
+      decoding: false,
+      queuedFrame: null,
       pollTimer: null,
       fpsTimer: null,
+      streamRetryTimer: null,
       moveTimer: null,
       lastMoveAt: 0,
       pendingMove: null,
       lastSentPoint: null,
       pressedButton: null,
-      lastRemotePoint: { x: 0, y: 0 }
+      lastRemotePoint: { x: 0, y: 0 },
+      unsubscribeFrame: null,
+      unsubscribeStreamEnded: null,
+      unsubscribeInputWarning: null
     }
   },
   computed: {
@@ -117,11 +139,20 @@ export default {
       if (this.status.cloudError) return this.status.cloudError
       if (this.status.cloudLastOk) return '云端发现已连接'
       return '正在连接…'
+    },
+    fullscreenMode() {
+      return this.isFullscreen && Boolean(this.activePeer) && this.activeTab === 'desktop'
+    },
+    desktopMode() {
+      return Boolean(this.activePeer) && this.activeTab === 'desktop'
     }
   },
   mounted() {
     this.api = window.electronAPI || null
+    this.pressedKeyCodes = new Set()
     this.refreshStatus()
+    this.loadConfig()
+    this.isFullscreen = Boolean(window.__TOAS_STATE__?.fullscreen)
     this.unsubscribeUpdated = this.api?.onP2PUpdated?.((snapshot) => {
       if (snapshot && snapshot.ok !== false) this.status = snapshot
     })
@@ -129,16 +160,74 @@ export default {
       if (!payload || payload.remotePath !== this.downloadingPath) return
       this.downloadProgress = payload
     })
+    this.unsubscribeFullscreen = this.api?.onFullscreenChange?.((value) => {
+      this.isFullscreen = Boolean(value)
+      if (!value) this.fullscreenOwned = false
+    })
+    this.unsubscribeFrame = this.api?.onP2PScreenFrame?.((payload) => this.onScreenFrame(payload))
+    this.unsubscribeStreamEnded = this.api?.onP2PScreenStreamEnded?.((payload) => this.onScreenStreamEnded(payload))
+    this.unsubscribeInputWarning = this.api?.onP2PInputWarning?.((payload) => {
+      if (!payload?.message) return
+      this.inputWarning = String(payload.message)
+      if (this.inputWarningTimer) clearTimeout(this.inputWarningTimer)
+      this.inputWarningTimer = setTimeout(() => {
+        this.inputWarningTimer = null
+        this.inputWarning = ''
+      }, 5000)
+    })
     window.addEventListener('mouseup', this.onWindowMouseUp)
+    window.addEventListener('keydown', this.onRemoteKeyDown, true)
+    window.addEventListener('keyup', this.onRemoteKeyUp, true)
+    window.addEventListener('blur', this.onWindowBlur)
     document.addEventListener('visibilitychange', this.onVisibilityChange)
   },
   beforeUnmount() {
     window.removeEventListener('mouseup', this.onWindowMouseUp)
+    window.removeEventListener('keydown', this.onRemoteKeyDown, true)
+    window.removeEventListener('keyup', this.onRemoteKeyUp, true)
+    window.removeEventListener('blur', this.onWindowBlur)
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
     if (this.copiedTimer) {
       clearTimeout(this.copiedTimer)
       this.copiedTimer = null
     }
+    if (this.unsubscribeFullscreen) {
+      try {
+        this.unsubscribeFullscreen()
+      } catch {
+        // 忽略取消订阅异常
+      }
+      this.unsubscribeFullscreen = null
+    }
+    if (this.unsubscribeFrame) {
+      try {
+        this.unsubscribeFrame()
+      } catch {
+        // 忽略取消订阅异常
+      }
+      this.unsubscribeFrame = null
+    }
+    if (this.unsubscribeStreamEnded) {
+      try {
+        this.unsubscribeStreamEnded()
+      } catch {
+        // 忽略取消订阅异常
+      }
+      this.unsubscribeStreamEnded = null
+    }
+    if (this.unsubscribeInputWarning) {
+      try {
+        this.unsubscribeInputWarning()
+      } catch {
+        // 忽略取消订阅异常
+      }
+      this.unsubscribeInputWarning = null
+    }
+    if (this.inputWarningTimer) {
+      clearTimeout(this.inputWarningTimer)
+      this.inputWarningTimer = null
+    }
+    if (this.fullscreenOwned) this.exitFullscreenByP2P()
     this.stopDesktop()
     if (this.unsubscribeUpdated) {
       try {
@@ -158,6 +247,66 @@ export default {
     }
   },
   methods: {
+    async loadConfig() {
+      if (!this.api?.p2pGetConfig) return
+      try {
+        const result = await this.api.p2pGetConfig()
+        if (result?.ok) {
+          this.configName = String(result.deviceName || '')
+          this.configPassword = String(result.accessPassword || '')
+        }
+      } catch {
+        // 忽略读取配置失败
+      }
+    },
+    async saveConfig() {
+      if (this.configSaving || !this.api?.p2pUpdateConfig) return
+      const name = this.configName.trim()
+      if (!name) {
+        this.actionError = '远程名称不能为空'
+        return
+      }
+      this.configSaving = true
+      this.actionError = ''
+      this.actionMessage = ''
+      try {
+        const result = await this.api.p2pUpdateConfig({
+          deviceName: name,
+          accessPassword: this.configPassword
+        })
+        if (result?.ok) {
+          this.configName = String(result.deviceName || name)
+          this.configPassword = String(result.accessPassword || '')
+          this.actionMessage = '远程设置已保存'
+          await this.refreshStatus()
+        } else {
+          this.actionError = result?.error || '保存远程设置失败'
+        }
+      } catch (error) {
+        this.actionError = error?.message || '保存远程设置失败'
+      } finally {
+        this.configSaving = false
+      }
+    },
+    enterFullscreenByP2P() {
+      if (this.isFullscreen) return
+      this.fullscreenOwned = true
+      this.isFullscreen = true
+      this.api?.enterFullscreen?.()
+    },
+    exitFullscreenByP2P() {
+      if (!this.isFullscreen && !this.fullscreenOwned) return
+      this.fullscreenOwned = false
+      this.isFullscreen = false
+      this.api?.exitFullscreen?.()
+    },
+    toggleFullscreenByP2P() {
+      if (this.isFullscreen) {
+        this.exitFullscreenByP2P()
+      } else {
+        this.enterFullscreenByP2P()
+      }
+    },
     async refreshStatus() {
       if (!this.api?.p2pGetStatus || this.refreshing) return
       this.refreshing = true
@@ -188,31 +337,56 @@ export default {
       if (size < 1024 * 1024 * 1024) return `${(size / 1024 / 1024).toFixed(1)} MB`
       return `${(size / 1024 / 1024 / 1024).toFixed(2)} GB`
     },
-    async connectPeer(peer) {
-      if (!this.api?.p2pConnect || this.connectingId) return false
+    async openPeer(peer, tab) {
+      if (this.isConnected(peer.id)) {
+        await this.activateWorkspace(peer, tab)
+        return
+      }
+      if (this.connectTarget || this.connectingId) return
       this.actionError = ''
       this.actionMessage = ''
+      this.connectTarget = { peer, tab }
+      this.connectPassword = ''
+      this.connectError = ''
+      this.$nextTick(() => this.$refs.connectPasswordInput?.focus?.())
+    },
+    cancelConnect() {
+      if (this.connectingId) return
+      this.connectTarget = null
+      this.connectPassword = ''
+      this.connectError = ''
+    },
+    async confirmConnect() {
+      const target = this.connectTarget
+      if (!target || this.connectingId || !this.api?.p2pConnect) return
+      const peer = target.peer
+      const tab = target.tab
       this.connectingId = peer.id
+      this.connectError = ''
+      this.actionError = ''
+      this.actionMessage = ''
       try {
-        const result = await this.api.p2pConnect(peer.id)
-        if (result?.ok) {
-          this.actionMessage = `已获得 ${peer.name} 的访问授权`
-          await this.refreshStatus()
-          return true
+        const result = await this.api.p2pConnect(peer.id, this.connectPassword)
+        if (!result?.ok) {
+          this.connectError = result?.error || '连接失败'
+          return
         }
-        this.actionError = result?.error || '连接失败'
-        return false
+        this.connectTarget = null
+        this.connectPassword = ''
+        this.actionMessage = result.autoApproved
+          ? `已通过连接密码获得 ${peer.name} 的访问授权`
+          : `已获得 ${peer.name} 的访问授权`
+        await this.refreshStatus()
+        await this.activateWorkspace(peer, tab)
       } catch (error) {
-        this.actionError = error?.message || '连接失败'
-        return false
+        this.connectError = error?.message || '连接失败'
       } finally {
         this.connectingId = ''
       }
     },
-    async openPeer(peer, tab) {
-      const connected = this.isConnected(peer.id) || (await this.connectPeer(peer))
-      if (!connected) return
+    async activateWorkspace(peer, tab) {
       this.stopDesktop()
+      if (this.fullscreenOwned) this.exitFullscreenByP2P()
       this.activePeerId = peer.id
       this.activeTab = tab
       this.filePath = ''
@@ -231,6 +405,9 @@ export default {
     },
     async switchTab(tab) {
       if (this.activeTab === tab) return
+      if (this.activeTab === 'desktop' && this.fullscreenOwned) {
+        this.exitFullscreenByP2P()
+      }
       this.stopDesktop()
       this.activeTab = tab
       this.actionError = ''
@@ -241,6 +418,7 @@ export default {
       }
     },
     closeWorkspace() {
+      if (this.fullscreenOwned) this.exitFullscreenByP2P()
       this.stopDesktop()
       this.activePeerId = ''
       this.activeTab = 'files'
@@ -396,6 +574,10 @@ export default {
         clearInterval(this.fpsTimer)
         this.fpsTimer = null
       }
+      if (this.streamRetryTimer) {
+        clearTimeout(this.streamRetryTimer)
+        this.streamRetryTimer = null
+      }
       if (this.moveTimer) {
         clearTimeout(this.moveTimer)
         this.moveTimer = null
@@ -404,39 +586,55 @@ export default {
       this.pendingMove = null
     },
     clearFrame() {
-      const old = this.frameUrl
-      this.frameUrl = ''
-      if (old) {
-        setTimeout(() => {
-          try {
-            URL.revokeObjectURL(old)
-          } catch {
-            // 忽略释放失败
-          }
-        }, 600)
+      this.hasFrame = false
+      this.decoding = false
+      this.queuedFrame = null
+      const canvas = this.$refs.screenCanvas
+      if (canvas) {
+        try {
+          const ctx = canvas.getContext('2d')
+          if (ctx && canvas.width && canvas.height) ctx.clearRect(0, 0, canvas.width, canvas.height)
+        } catch {
+          // 忽略清屏异常
+        }
       }
     },
-    renderFrame(jpeg) {
-      const bytes = toBytes(jpeg)
-      if (!bytes || !bytes.length) return false
-      const blob = new Blob([bytes], { type: 'image/jpeg' })
-      const url = URL.createObjectURL(blob)
-      const old = this.frameUrl
-      this.frameUrl = url
-      if (old) {
-        setTimeout(() => {
-          try {
-            URL.revokeObjectURL(old)
-          } catch {
-            // 忽略释放失败
-          }
-        }, 1500)
+    stopScreenTransport() {
+      this.desktopGeneration += 1
+      if (this.streamId) {
+        const id = this.streamId
+        this.streamId = ''
+        try {
+          Promise.resolve(this.api?.p2pStopScreenStream?.(id)).catch(() => {})
+        } catch {
+          // 忽略停止流异常
+        }
       }
-      return true
+      this.screenMode = ''
+      if (this.pollTimer) {
+        clearTimeout(this.pollTimer)
+        this.pollTimer = null
+      }
+      if (this.streamRetryTimer) {
+        clearTimeout(this.streamRetryTimer)
+        this.streamRetryTimer = null
+      }
+      this.polling = false
+      this.queuedFrame = null
+    },
+    releaseRemoteInputs() {
+      if (this.pressedKeyCodes) this.pressedKeyCodes.clear()
+      this.pressedButton = null
+      this.pendingMove = null
+      this.lastSentPoint = null
+      if (!this.activePeerId) return
+      this.sendInput({ type: 'reset' })
     },
     stopDesktop() {
-      this.desktopActive = false
+      if (this.controlEnabled) this.releaseRemoteInputs()
+      this.stopScreenTransport()
       this.stopDesktopTimers()
+      this.desktopActive = false
       this.clearFrame()
       this.frameError = ''
       this.frameWidth = 0
@@ -453,7 +651,7 @@ export default {
       this.lastRemotePoint = { x: 0, y: 0 }
     },
     startDesktop() {
-      if (!this.activePeerId || !this.api?.p2pCaptureScreen) return
+      if (!this.activePeerId || (!this.api?.p2pCaptureScreen && !this.api?.p2pStartScreenStream)) return
       if (!this.isConnected(this.activePeerId)) {
         this.frameError = '尚未获得对方访问授权，请重新连接'
         this.desktopActive = false
@@ -466,29 +664,225 @@ export default {
       this.pollStartedAt = Date.now()
       this.fpsTimer = setInterval(() => {
         const elapsed = (Date.now() - this.pollStartedAt) / 1000
-        if (elapsed < 0.8) return
+        if (elapsed < 0.6) return
         this.frameFps = Math.round((this.frameCount / elapsed) * 10) / 10
         this.frameCount = 0
         this.pollStartedAt = Date.now()
       }, 1000)
+      this.beginScreenTransport()
+    },
+    beginScreenTransport() {
+      if (!this.desktopActive || !this.activePeerId) return
+      const peerId = this.activePeerId
+      const generation = this.desktopGeneration
+      const preset = QUALITY_PRESETS[this.desktopQuality] || QUALITY_PRESETS.balanced
+      const params = { width: preset.width, quality: preset.quality, fps: preset.fps }
+      if (this.displayInitialized) params.display = this.displayIndex
+      const startStream = this.api?.p2pStartScreenStream
+      if (typeof startStream === 'function') {
+        this.screenMode = 'stream'
+        Promise.resolve()
+          .then(() => startStream.call(this.api, peerId, params))
+          .then((result) => {
+            if (generation !== this.desktopGeneration || !this.desktopActive) {
+              if (result?.streamId) {
+                try {
+                  Promise.resolve(this.api?.p2pStopScreenStream?.(result.streamId)).catch(() => {})
+                } catch {
+                  // 忽略
+                }
+              }
+              return
+            }
+            if (result?.ok && result.streamId) {
+              this.streamId = result.streamId
+              return
+            }
+            const message = result?.error || '无法启动远程画面'
+            if (/授权|未授权|失效|不在线|离线|拒绝/.test(message)) {
+              this.handleDesktopAuthError(message)
+              return
+            }
+            this.screenMode = 'poll'
+            this.pollScreen()
+          })
+          .catch(() => {
+            if (generation !== this.desktopGeneration || !this.desktopActive) return
+            this.screenMode = 'poll'
+            this.pollScreen()
+          })
+        return
+      }
+      this.screenMode = 'poll'
       this.pollScreen()
     },
+    restartScreenTransport() {
+      if (!this.desktopActive) return
+      if (this.controlEnabled) this.releaseRemoteInputs()
+      this.stopScreenTransport()
+      this.clearFrame()
+      this.frameError = ''
+      this.beginScreenTransport()
+    },
+    handleDesktopAuthError(message) {
+      this.frameError = message || '访问授权已失效'
+      this.desktopActive = false
+      this.stopScreenTransport()
+      this.stopDesktopTimers()
+      if (this.controlEnabled) this.releaseRemoteInputs()
+      this.controlEnabled = false
+      this.clearFrame()
+      if (this.fullscreenOwned) this.exitFullscreenByP2P()
+    },
     onVisibilityChange() {
-      if (document.hidden || !this.desktopActive || this.polling) return
-      if (this.pollTimer) {
-        clearTimeout(this.pollTimer)
-        this.pollTimer = null
+      if (document.hidden) {
+        if (this.desktopActive) {
+          if (this.controlEnabled) this.releaseRemoteInputs()
+          this.stopScreenTransport()
+          this.clearFrame()
+        }
+        return
       }
-      this.pollScreen()
+      if (this.desktopActive && this.screenMode === '') {
+        this.frameError = ''
+        this.beginScreenTransport()
+      }
     },
     onDisplayChange() {
       if (!this.desktopActive) return
       this.displayInitialized = true
-      this.frameError = ''
-      this.clearFrame()
+      this.restartScreenTransport()
+    },
+    onQualityChange() {
+      this.restartScreenTransport()
+    },
+    onScreenFrame(payload) {
+      if (!this.desktopActive || !payload) return
+      if (!this.streamId || payload.streamId !== this.streamId) return
+      this.enqueueFrame(payload)
+    },
+    onScreenStreamEnded(payload) {
+      if (!payload || !this.desktopActive) return
+      if (!this.streamId || payload.streamId !== this.streamId) return
+      const message = payload.error || '远程画面流已断开'
+      this.streamId = ''
+      if (/授权|未授权|失效|不在线|离线|拒绝/.test(message)) {
+        this.handleDesktopAuthError(message)
+        return
+      }
+      this.frameError = message
+      const generation = this.desktopGeneration
+      if (this.streamRetryTimer) clearTimeout(this.streamRetryTimer)
+      this.streamRetryTimer = setTimeout(() => {
+        this.streamRetryTimer = null
+        if (!this.desktopActive || generation !== this.desktopGeneration) return
+        this.frameError = ''
+        this.beginScreenTransport()
+      }, 800)
+    },
+    enqueueFrame(payload) {
+      this.queuedFrame = payload
+      if (!this.decoding) this.flushFrames()
+    },
+    async flushFrames() {
+      if (this.decoding) return
+      this.decoding = true
+      try {
+        while (this.desktopActive && this.queuedFrame) {
+          const payload = this.queuedFrame
+          this.queuedFrame = null
+          if (!payload) continue
+          const bytes = toBytes(payload.jpeg)
+          if (!bytes || !bytes.length) continue
+          let bitmap = null
+          try {
+            bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }))
+          } catch {
+            continue
+          }
+          const bw = bitmap.width
+          const bh = bitmap.height
+          const canvas = this.$refs.screenCanvas
+          if (!this.desktopActive || !canvas) {
+            try {
+              bitmap.close?.()
+            } catch {
+              // 忽略
+            }
+            if (!this.desktopActive) break
+            continue
+          }
+          try {
+            if (canvas.width !== bw || canvas.height !== bh) {
+              canvas.width = bw
+              canvas.height = bh
+            }
+            const ctx = canvas.getContext('2d')
+            if (ctx) {
+              ctx.drawImage(bitmap, 0, 0, bw, bh)
+              const cursorX = Number(payload.cursorX)
+              const cursorY = Number(payload.cursorY)
+              if (
+                Number.isFinite(cursorX) &&
+                Number.isFinite(cursorY) &&
+                cursorX >= 0 &&
+                cursorX <= 1 &&
+                cursorY >= 0 &&
+                cursorY <= 1
+              ) {
+                this.drawRemoteCursor(ctx, cursorX * bw, cursorY * bh, bw)
+              }
+              this.hasFrame = true
+              this.frameWidth = Number(payload.width) || bw
+              this.frameHeight = Number(payload.height) || bh
+              this.frameError = ''
+              this.frameCount += 1
+              const count = Math.max(1, Number(payload.displayCount) || 1)
+              const index = Number(payload.displayIndex) || 0
+              this.displayCount = count
+              if (!this.displayInitialized) {
+                this.displayIndex = index
+                this.displayInitialized = true
+              } else if (this.displayIndex >= count) {
+                this.displayIndex = Math.max(0, count - 1)
+              }
+            }
+          } finally {
+            try {
+              bitmap.close?.()
+            } catch {
+              // 忽略
+            }
+          }
+        }
+      } finally {
+        this.decoding = false
+        if (this.desktopActive && this.queuedFrame) this.flushFrames()
+      }
+    },
+    drawRemoteCursor(ctx, x, y, frameWidth) {
+      const scale = Math.max(0.8, Math.min(2.4, frameWidth / 1400))
+      const size = Math.round(21 * scale)
+      ctx.save()
+      ctx.translate(Math.round(x), Math.round(y))
+      ctx.beginPath()
+      ctx.moveTo(0, 0)
+      ctx.lineTo(0, size)
+      ctx.lineTo(size * 0.28, size * 0.76)
+      ctx.lineTo(size * 0.48, size * 1.16)
+      ctx.lineTo(size * 0.68, size * 1.06)
+      ctx.lineTo(size * 0.48, size * 0.68)
+      ctx.lineTo(size * 0.82, size * 0.66)
+      ctx.closePath()
+      ctx.fillStyle = '#ffffff'
+      ctx.strokeStyle = '#000000'
+      ctx.lineWidth = Math.max(1, Math.round(scale * 1.4))
+      ctx.fill()
+      ctx.stroke()
+      ctx.restore()
     },
     async pollScreen() {
-      if (!this.desktopActive || !this.activePeerId || this.polling) return
+      if (!this.desktopActive || !this.activePeerId || this.polling || this.screenMode !== 'poll') return
       if (document.hidden) {
         this.pollTimer = setTimeout(() => this.pollScreen(), 600)
         return
@@ -496,26 +890,26 @@ export default {
       this.polling = true
       let stopOnError = false
       const preset = QUALITY_PRESETS[this.desktopQuality] || QUALITY_PRESETS.balanced
+      const generation = this.desktopGeneration
       try {
         const params = { width: preset.width, quality: preset.quality }
         if (this.displayInitialized) params.display = this.displayIndex
         const result = await this.api.p2pCaptureScreen(this.activePeerId, params)
-        if (!this.desktopActive) return
+        if (!this.desktopActive || generation !== this.desktopGeneration) return
         if (result?.ok) {
-          if (this.renderFrame(result.jpeg)) {
-            this.frameWidth = Number(result.width) || 0
-            this.frameHeight = Number(result.height) || 0
+          const bytes = toBytes(result.jpeg)
+          if (bytes && bytes.length) {
             this.frameError = ''
-            this.frameCount += 1
-            const count = Math.max(1, Number(result.displayCount) || 1)
-            const index = Number(result.displayIndex) || 0
-            this.displayCount = count
-            if (!this.displayInitialized) {
-              this.displayIndex = index
-              this.displayInitialized = true
-            } else if (this.displayIndex >= count) {
-              this.displayIndex = Math.max(0, count - 1)
-            }
+            this.enqueueFrame({
+              streamId: this.streamId,
+              jpeg: bytes,
+              width: Number(result.width) || 0,
+              height: Number(result.height) || 0,
+              displayIndex: Number(result.displayIndex) || 0,
+              displayCount: Number(result.displayCount) || 1,
+              cursorX: Number(result.cursorX),
+              cursorY: Number(result.cursorY)
+            })
           } else {
             this.frameError = '远程画面数据无效'
           }
@@ -528,12 +922,9 @@ export default {
         this.frameError = error?.message || '无法获取远程画面'
       } finally {
         this.polling = false
-        if (!this.desktopActive) return
+        if (!this.desktopActive || generation !== this.desktopGeneration) return
         if (stopOnError) {
-          this.desktopActive = false
-          this.stopDesktopTimers()
-          this.controlEnabled = false
-          this.clearFrame()
+          this.handleDesktopAuthError(this.frameError)
           return
         }
         this.pollTimer = setTimeout(() => this.pollScreen(), this.frameError ? 900 : preset.delay)
@@ -544,14 +935,16 @@ export default {
       this.controlEnabled = !this.controlEnabled
       if (this.controlEnabled) {
         this.$nextTick(() => this.$refs.viewer?.focus?.())
+        this.enterFullscreenByP2P()
       } else {
-        this.pressedButton = null
+        this.releaseRemoteInputs()
+        if (this.fullscreenOwned) this.exitFullscreenByP2P()
       }
     },
     viewerPoint(event) {
-      const image = this.$refs.screenImg
-      if (!image) return null
-      const rect = image.getBoundingClientRect()
+      const canvas = this.$refs.screenCanvas
+      if (!canvas) return null
+      const rect = canvas.getBoundingClientRect()
       if (rect.width <= 0 || rect.height <= 0) return null
       const x = (event.clientX - rect.left) / rect.width
       const y = (event.clientY - rect.top) / rect.height
@@ -566,7 +959,7 @@ export default {
       this.pendingMove = point
       this.lastRemotePoint = point
       if (this.moveTimer) return
-      const wait = Math.max(0, 45 - (Date.now() - this.lastMoveAt))
+      const wait = Math.max(0, 16 - (Date.now() - this.lastMoveAt))
       this.moveTimer = setTimeout(() => {
         this.moveTimer = null
         this.lastMoveAt = Date.now()
@@ -575,8 +968,8 @@ export default {
         this.pendingMove = null
         if (
           this.lastSentPoint &&
-          Math.abs(target.x - this.lastSentPoint.x) < 0.0012 &&
-          Math.abs(target.y - this.lastSentPoint.y) < 0.0012
+          Math.abs(target.x - this.lastSentPoint.x) < 0.0008 &&
+          Math.abs(target.y - this.lastSentPoint.y) < 0.0008
         ) {
           return
         }
@@ -595,6 +988,10 @@ export default {
       if (!point) return
       event.preventDefault()
       this.$refs.viewer?.focus?.()
+      if (this.pressedButton !== null && this.pressedButton !== event.button) {
+        const previous = this.pressedButton
+        this.sendInput({ type: 'mouseUp', button: previous, x: point.x, y: point.y })
+      }
       this.pressedButton = event.button
       this.lastRemotePoint = point
       this.lastSentPoint = null
@@ -611,44 +1008,64 @@ export default {
     onViewerWheel(event) {
       if (!this.controlEnabled || !this.desktopActive) return
       event.preventDefault()
-      this.sendInput({ type: 'wheel', deltaY: event.deltaY })
+      let delta = Number(event.deltaY) || 0
+      if (event.deltaMode === 1) delta *= 40
+      else if (event.deltaMode === 2) delta *= 400
+      if (!delta) return
+      this.sendInput({ type: 'wheel', deltaY: delta })
     },
-    onViewerKeyDown(event) {
-      if (!this.controlEnabled || !this.desktopActive) return
-      event.preventDefault()
-      event.stopPropagation()
-      if (['Control', 'Shift', 'Alt', 'Meta'].includes(event.key)) return
-      this.sendInput({
-        type: 'keydown',
+    isEditableTarget(target) {
+      if (!target || !target.tagName) return false
+      const tag = String(target.tagName).toUpperCase()
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return true
+      return Boolean(target.isContentEditable)
+    },
+    shouldHandleRemoteKey(event) {
+      if (!this.controlEnabled || !this.desktopActive || !this.activePeerId) return false
+      if (event.isComposing) return false
+      if (this.isEditableTarget(event.target)) return false
+      if (document.querySelector('.modal-mask')) return false
+      return true
+    },
+    buildKeyPayload(type, event) {
+      return {
+        type,
         key: event.key,
         code: event.code,
         ctrlKey: event.ctrlKey,
         altKey: event.altKey,
         shiftKey: event.shiftKey,
         metaKey: event.metaKey
-      })
+      }
+    },
+    onRemoteKeyDown(event) {
+      if (!this.shouldHandleRemoteKey(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation?.()
+      const code = event.code || event.key
+      if (this.pressedKeyCodes) this.pressedKeyCodes.add(code)
+      this.sendInput(this.buildKeyPayload('keyDown', event))
+    },
+    onRemoteKeyUp(event) {
+      if (!this.shouldHandleRemoteKey(event)) return
+      event.preventDefault()
+      event.stopPropagation()
+      event.stopImmediatePropagation?.()
+      const code = event.code || event.key
+      if (this.pressedKeyCodes) this.pressedKeyCodes.delete(code)
+      this.sendInput(this.buildKeyPayload('keyUp', event))
+    },
+    onWindowBlur() {
+      if (this.controlEnabled) this.releaseRemoteInputs()
+      this.viewerFocused = false
     }
   }
 }
 </script>
 
 <template>
-  <div class="page p2p-page">
-    <div class="page-title">
-      <div>
-        <h2>P2P 远程</h2>
-        <div class="desc">局域网设备发现、文件访问与远程桌面控制</div>
-      </div>
-      <div class="btn-group">
-        <span class="badge" :class="status.httpPort ? 'success' : 'danger'">
-          {{ status.httpPort ? '本机服务运行中' : '本机服务未启动' }}
-        </span>
-        <button class="btn" type="button" :disabled="refreshing" @click="refreshStatus">
-          {{ refreshing ? '刷新中…' : '刷新状态' }}
-        </button>
-      </div>
-    </div>
-
+  <div class="page p2p-page" :class="{ 'fullscreen-mode': fullscreenMode, 'desktop-mode': desktopMode }">
     <div v-if="actionError" class="notice error p2p-notice">
       <span class="p2p-notice-text">{{ actionError }}</span>
       <button class="p2p-notice-close" type="button" @click="actionError = ''">关闭</button>
@@ -660,12 +1077,12 @@ export default {
 
     <div class="p2p-layout">
       <aside class="p2p-sidebar">
-        <section class="card">
+        <section class="card p2p-device-card p2p-discovered-card">
           <div class="card-header">
             <span class="card-title">发现的设备</span>
             <span class="badge">{{ (status.peers || []).length }}</span>
           </div>
-          <div class="card-body p2p-card-body">
+          <div class="card-body p2p-card-body p2p-device-body">
             <div v-if="!(status.peers || []).length" class="p2p-empty">
               <span>暂未发现其他 ToAS 设备</span>
               <span class="muted small">确认对方已打开 ToAS工具箱 并在同一网络，或使用下方手动连接</span>
@@ -684,6 +1101,7 @@ export default {
                       <strong class="truncate" :title="peer.name">{{ peer.name }}</strong>
                       <span v-if="peer.cloud" class="badge primary">跨网段</span>
                       <span v-if="peer.manual" class="badge">手动</span>
+                      <span v-if="peer.hasPassword" class="badge">已设密码</span>
                       <span v-if="isConnected(peer.id)" class="badge success">已授权</span>
                     </div>
                     <div class="peer-meta">
@@ -722,63 +1140,22 @@ export default {
           </div>
         </section>
 
-        <section class="card">
-          <div class="card-header">
-            <span class="card-title">本机信息</span>
-            <span class="badge" :class="status.httpPort ? 'success' : 'danger'">{{ status.httpPort ? '运行中' : '未启动' }}</span>
-          </div>
-          <div class="card-body p2p-card-body">
-            <div class="info-row">
-              <span>设备名称</span>
-              <strong class="truncate" :title="status.deviceName">{{ status.deviceName || '—' }}</strong>
-            </div>
-            <div class="info-row">
-              <span>设备 ID</span>
-              <strong class="mono">{{ shortId }}</strong>
-            </div>
-            <div class="info-row">
-              <span>本机地址</span>
-              <div class="address-list">
-                <span v-if="!localAddresses.length" class="muted">—</span>
-                <span v-for="address in localAddresses" :key="address" class="address-line">
-                  <span class="mono">{{ address }}</span>
-                  <button class="btn sm" type="button" @click="copyAddress(address)">{{ copiedAddress === address ? '已复制' : '复制' }}</button>
-                </span>
-              </div>
-            </div>
-            <div class="info-row">
-              <span>远程服务</span>
-              <strong class="mono">{{ status.httpPort ? `0.0.0.0:${status.httpPort}` : status.httpError || '—' }}</strong>
-            </div>
-            <div class="info-row">
-              <span>局域网发现</span>
-              <strong :class="{ 'danger-text': Boolean(status.discoveryError) }">
-                {{ status.discoveryError ? `异常：${status.discoveryError}` : `UDP ${status.discoveryPort} 监听中` }}
-              </strong>
-            </div>
-            <div class="info-row">
-              <span>跨网段发现</span>
-              <strong :class="{ 'danger-text': Boolean(status.cloudError) }">{{ cloudStatusText }}</strong>
-            </div>
-            <div class="muted small p2p-tip">
-              5G / 2.4G 不同网段时，会通过云端发现同公网 IP 的设备并尝试直连；如无法发现，请确认防火墙允许 ToAS工具箱 访问专用网络。
-            </div>
-          </div>
-        </section>
-
-        <section class="card">
+        <section class="card p2p-device-card p2p-authorized-card">
           <div class="card-header">
             <span class="card-title">已授权访问本机的设备</span>
             <span class="badge">{{ (status.authorized || []).length }}</span>
           </div>
-          <div class="card-body p2p-card-body">
+          <div class="card-body p2p-card-body p2p-device-body">
             <div v-if="!(status.authorized || []).length" class="muted small authorized-empty">
               暂无设备获得本机授权，对方发起连接时需要在本机弹窗确认
             </div>
             <div v-else class="auth-list">
               <div v-for="item in status.authorized" :key="item.token" class="auth-row">
                 <div class="auth-info">
-                  <strong class="truncate">{{ item.peerName }}</strong>
+                  <div class="auth-name-line">
+                    <strong class="truncate">{{ item.peerName }}</strong>
+                    <span v-if="item.autoApproved" class="badge">密码授权</span>
+                  </div>
                   <span class="muted small">{{ formatTime(item.grantedAt) }} 授权</span>
                 </div>
                 <button class="btn sm danger" type="button" @click="revokeIncoming(item)">解除授权</button>
@@ -789,6 +1166,57 @@ export default {
       </aside>
 
       <main class="p2p-main">
+        <section class="card remote-settings-card">
+          <div class="card-header remote-settings-head">
+            <div class="remote-settings-title">
+              <span class="card-title">远程设置</span>
+              <span class="badge" :class="status.httpPort ? 'success' : 'danger'">
+                {{ status.httpPort ? '本机服务运行中' : '本机服务未启动' }}
+              </span>
+            </div>
+            <div class="btn-group">
+              <button class="btn sm" type="button" :disabled="refreshing" @click="refreshStatus">
+                {{ refreshing ? '刷新中…' : '刷新状态' }}
+              </button>
+              <button class="btn sm primary" type="button" :disabled="configSaving" @click="saveConfig">
+                {{ configSaving ? '保存中…' : '保存设置' }}
+              </button>
+            </div>
+          </div>
+          <div class="card-body remote-settings-body">
+            <div class="settings-grid">
+              <div class="form-row">
+                <label class="form-label" for="p2p-config-name">远程名称</label>
+                <input
+                  id="p2p-config-name"
+                  v-model="configName"
+                  class="input"
+                  type="text"
+                  maxlength="40"
+                  placeholder="其他设备看到的本机名称"
+                  @keyup.enter="saveConfig"
+                />
+              </div>
+              <div class="form-row">
+                <label class="form-label" for="p2p-config-password">连接密码</label>
+                <input
+                  id="p2p-config-password"
+                  v-model="configPassword"
+                  class="input"
+                  type="password"
+                  maxlength="64"
+                  autocomplete="new-password"
+                  placeholder="默认为空"
+                  @keyup.enter="saveConfig"
+                />
+              </div>
+            </div>
+            <div class="muted small settings-tip">
+              连接密码默认为空：留空时对方访问必须由本机弹窗确认；设置密码后，对方输入正确密码即可直接访问，无需本机确认。
+            </div>
+          </div>
+        </section>
+
         <section v-if="activePeer" class="card workspace-card">
           <div class="card-header workspace-head">
             <div class="workspace-title">
@@ -874,16 +1302,19 @@ export default {
                 <div class="desktop-info">
                   <span v-if="frameWidth && frameHeight" class="badge">{{ frameWidth }} × {{ frameHeight }}</span>
                   <span v-if="desktopActive" class="badge success">{{ frameFps || 0 }} FPS</span>
-                  <span v-if="frameError && frameUrl" class="badge danger">{{ frameError }}</span>
+                  <span v-if="desktopActive && screenMode === 'poll'" class="badge">兼容模式（对端为旧版本）</span>
+                  <span v-if="frameError && hasFrame" class="badge danger">{{ frameError }}</span>
+                  <span v-if="inputWarning" class="badge danger">{{ inputWarning }}</span>
                   <span class="muted small">{{ controlEnabled ? '控制模式' : '仅查看' }}</span>
                 </div>
                 <div class="btn-group">
                   <label class="inline-select">
                     <span>画质</span>
-                    <select v-model="desktopQuality" class="select sm-select">
+                    <select v-model="desktopQuality" class="select sm-select" @change="onQualityChange">
                       <option value="smooth">流畅</option>
                       <option value="balanced">均衡</option>
                       <option value="sharp">高清</option>
+                      <option value="original">原画</option>
                     </select>
                   </label>
                   <label v-if="displayCount > 1" class="inline-select">
@@ -902,6 +1333,9 @@ export default {
                   >
                     {{ controlEnabled ? '关闭控制' : '开启控制' }}
                   </button>
+                  <button class="btn sm" type="button" :disabled="!desktopActive" @click="toggleFullscreenByP2P">
+                    {{ isFullscreen ? '退出全屏' : '全屏' }}
+                  </button>
                 </div>
               </div>
 
@@ -915,41 +1349,119 @@ export default {
                 @mousemove="onViewerMouseMove"
                 @mousedown="onViewerMouseDown"
                 @wheel="onViewerWheel"
-                @keydown="onViewerKeyDown"
                 @contextmenu.prevent
               >
-                <template v-if="frameUrl">
-                  <span class="viewer-badge" :class="{ live: controlEnabled }">{{ controlEnabled ? '控制中' : '仅查看' }}</span>
-                  <img
-                    ref="screenImg"
-                    class="screen-image"
-                    :src="frameUrl"
-                    alt="远程桌面画面"
-                    draggable="false"
-                  />
-                </template>
-                <div v-else class="screen-placeholder">
+                <span v-if="hasFrame" class="viewer-badge" :class="{ live: controlEnabled }">{{ controlEnabled ? '控制中' : '仅查看' }}</span>
+                <canvas
+                  ref="screenCanvas"
+                  class="screen-canvas"
+                  :class="{ hidden: !hasFrame }"
+                ></canvas>
+                <div v-if="!hasFrame" class="screen-placeholder">
                   <span v-if="frameError" class="screen-error">{{ frameError }}</span>
-                  <span v-else-if="desktopActive" class="muted">正在获取远程桌面画面…</span>
+                  <span v-else-if="desktopActive" class="muted">正在连接远程桌面画面…</span>
                   <span v-else class="muted">远程桌面未连接</span>
                   <button v-if="!desktopActive" class="btn primary sm" type="button" @click="startDesktop">开始远程桌面</button>
                 </div>
               </div>
               <div class="muted small desktop-tip">
-                开启控制后点击画面即可操作远程鼠标与键盘；仅查看模式下不会发送任何输入。
+                开启控制后点击画面即可操作远程鼠标与键盘；为免遮挡，被控端 ToAS 窗口会在远程点击或输入时自动最小化，退出后自动恢复。“原画”档位保留被控端原始分辨率，清晰度最高但占用带宽较大，建议在 5G / 有线局域网下使用。
               </div>
             </div>
           </div>
         </section>
 
-        <section v-else class="card">
-          <div class="empty workspace-empty">
-            <span>请选择设备开始远程协助</span>
-            <span class="muted small">在左侧选择设备并点击「文件访问」或「远程桌面」，对方确认授权后即可使用</span>
+        <section v-else class="card local-info-card">
+          <div class="card-header">
+            <span class="card-title">本机信息</span>
+            <span class="badge" :class="status.httpPort ? 'success' : 'danger'">{{ status.httpPort ? '运行中' : '未启动' }}</span>
+          </div>
+          <div class="card-body p2p-card-body">
+            <div class="empty workspace-empty local-empty-hint">
+              <span>请选择设备开始远程协助</span>
+              <span class="muted small">在左侧选择设备并点击「文件访问」或「远程桌面」，对方确认授权后即可使用</span>
+            </div>
+            <div class="info-row">
+              <span>设备名称</span>
+              <strong class="truncate" :title="status.deviceName">{{ status.deviceName || '—' }}</strong>
+            </div>
+            <div class="info-row">
+              <span>设备 ID</span>
+              <strong class="mono">{{ shortId }}</strong>
+            </div>
+            <div class="info-row">
+              <span>本机地址</span>
+              <div class="address-list">
+                <span v-if="!localAddresses.length" class="muted">—</span>
+                <span v-for="address in localAddresses" :key="address" class="address-line">
+                  <span class="mono">{{ address }}</span>
+                  <button class="btn sm" type="button" @click="copyAddress(address)">{{ copiedAddress === address ? '已复制' : '复制' }}</button>
+                </span>
+              </div>
+            </div>
+            <div class="info-row">
+              <span>远程服务</span>
+              <strong class="mono">{{ status.httpPort ? `0.0.0.0:${status.httpPort}` : status.httpError || '—' }}</strong>
+            </div>
+            <div class="info-row">
+              <span>局域网发现</span>
+              <strong :class="{ 'danger-text': Boolean(status.discoveryError) }">
+                {{ status.discoveryError ? `异常：${status.discoveryError}` : `UDP ${status.discoveryPort} 监听中` }}
+              </strong>
+            </div>
+            <div class="info-row">
+              <span>跨网段发现</span>
+              <strong :class="{ 'danger-text': Boolean(status.cloudError) }">{{ cloudStatusText }}</strong>
+            </div>
+            <div class="muted small p2p-tip">
+              5G / 2.4G 不同网段时，会通过云端发现同公网 IP 的设备并尝试直连；如无法发现，请确认防火墙允许 ToAS工具箱 访问专用网络。
+            </div>
           </div>
         </section>
       </main>
     </div>
+
+    <Teleport to="body">
+      <transition name="fade">
+        <div v-if="connectTarget" class="modal-mask" @click.self="cancelConnect">
+          <div class="modal connect-modal">
+            <div class="modal-header">
+              <span>连接到 {{ connectTarget.peer.name }}</span>
+            </div>
+            <div class="modal-body connect-body">
+              <div class="connect-target muted small mono">{{ connectTarget.peer.ip }}:{{ connectTarget.peer.port }}</div>
+              <label class="form-label" for="p2p-connect-password">连接密码</label>
+              <input
+                id="p2p-connect-password"
+                ref="connectPasswordInput"
+                v-model="connectPassword"
+                class="input"
+                type="password"
+                maxlength="64"
+                autocomplete="off"
+                placeholder="请输入连接密码（可选）"
+                @keyup.enter="confirmConnect"
+              />
+              <div class="muted small connect-hint">
+                <template v-if="connectTarget.peer.hasPassword">
+                  对方已设置连接密码，输入正确密码可直接访问，无需对方确认；留空将向对方发起确认请求。
+                </template>
+                <template v-else>
+                  对方未设置连接密码，发起后需要对方在弹窗中点击「允许」确认。
+                </template>
+              </div>
+              <div v-if="connectError" class="connect-error">{{ connectError }}</div>
+            </div>
+            <div class="modal-footer">
+              <button class="btn" type="button" :disabled="Boolean(connectingId)" @click="cancelConnect">取消</button>
+              <button class="btn primary" type="button" :disabled="Boolean(connectingId)" @click="confirmConnect">
+                {{ connectingId ? '连接中…' : '发起连接' }}
+              </button>
+            </div>
+          </div>
+        </div>
+      </transition>
+    </Teleport>
   </div>
 </template>
 
@@ -958,6 +1470,8 @@ export default {
   display: flex;
   flex-direction: column;
   gap: 14px;
+  width: 100%;
+  max-width: 100%;
 }
 
 .p2p-notice {
@@ -988,7 +1502,7 @@ export default {
 
 .p2p-layout {
   display: grid;
-  grid-template-columns: minmax(310px, 360px) minmax(0, 1fr);
+  grid-template-columns: minmax(0, 25fr) minmax(0, 75fr);
   gap: 14px;
   align-items: start;
 }
@@ -998,10 +1512,75 @@ export default {
   flex-direction: column;
   gap: 14px;
   min-width: 0;
+  height: calc(100vh - 110px);
+  min-height: 460px;
+}
+
+.p2p-device-card {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.p2p-discovered-card {
+  flex: 7 1 0;
+}
+
+.p2p-authorized-card {
+  flex: 3 1 0;
+}
+
+.p2p-device-card .card-header {
+  flex: 0 0 auto;
+}
+
+.p2p-device-body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.p2p-discovered-card .manual-box {
+  flex: 0 0 auto;
 }
 
 .p2p-main {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
   min-width: 0;
+}
+
+.remote-settings-head {
+  flex-wrap: wrap;
+}
+
+.remote-settings-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.remote-settings-body {
+  padding: 12px 16px;
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.settings-grid .form-row {
+  margin-bottom: 0;
+}
+
+.settings-tip {
+  margin-top: 9px;
+  line-height: 1.55;
 }
 
 .p2p-card-body {
@@ -1221,7 +1800,8 @@ export default {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  flex-wrap: wrap;
+  gap: 6px 10px;
   padding: 8px 0;
   border-bottom: 1px solid var(--border);
 }
@@ -1310,6 +1890,14 @@ export default {
 .workspace-empty {
   min-height: 420px;
   gap: 8px;
+}
+
+.local-info-card .local-empty-hint {
+  min-height: 0;
+  padding: 6px 0 16px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--border);
+  gap: 4px;
 }
 
 /* ---------- 文件面板 ---------- */
@@ -1558,12 +2146,16 @@ export default {
   color: #86efac;
 }
 
-.screen-image {
+.screen-canvas {
   display: block;
   max-width: 100%;
   height: auto;
   user-select: none;
   -webkit-user-drag: none;
+}
+
+.screen-canvas.hidden {
+  display: none;
 }
 
 .screen-placeholder {
@@ -1590,10 +2182,202 @@ export default {
   line-height: 1.5;
 }
 
+.form-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+
+.form-label {
+  font-size: 12px;
+  color: var(--text-2);
+  font-weight: 500;
+}
+
+.form-row .input {
+  height: 32px;
+  font-size: 12px;
+}
+
+.auth-name-line {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+/* ---------- 连接密码弹窗 ---------- */
+.connect-modal {
+  width: min(420px, 100%);
+}
+
+.connect-body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.connect-target {
+  margin-bottom: 2px;
+}
+
+.connect-body .input {
+  height: 34px;
+}
+
+.connect-hint {
+  margin-top: 2px;
+  line-height: 1.55;
+}
+
+.connect-error {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+/* ---------- 全屏远控模式 ---------- */
+.p2p-page.fullscreen-mode {
+  width: 100%;
+  max-width: none;
+  height: 100vh;
+  max-height: 100vh;
+  padding: 8px 10px;
+  gap: 0;
+  overflow: hidden;
+}
+
+.p2p-page.fullscreen-mode .p2p-hero,
+.p2p-page.fullscreen-mode .p2p-notice,
+.p2p-page.fullscreen-mode .p2p-sidebar,
+.p2p-page.fullscreen-mode .remote-settings-card,
+.p2p-page.fullscreen-mode .workspace-head,
+.p2p-page.fullscreen-mode .workspace-tabs,
+.p2p-page.fullscreen-mode .desktop-tip {
+  display: none;
+}
+
+.p2p-page.fullscreen-mode .p2p-layout {
+  display: flex;
+  height: 100%;
+  gap: 0;
+}
+
+.p2p-page.fullscreen-mode .p2p-main {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-width: 0;
+}
+
+.p2p-page.fullscreen-mode .workspace-card {
+  flex: 1;
+  height: 100%;
+  min-height: 0;
+}
+
+.p2p-page.fullscreen-mode .workspace-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  padding: 8px;
+}
+
+.p2p-page.fullscreen-mode .desktop-panel {
+  flex: 1;
+  min-height: 0;
+}
+
+.p2p-page.fullscreen-mode .screen-viewer {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+  height: auto;
+  padding: 6px;
+}
+
+.p2p-page.fullscreen-mode .screen-canvas {
+  max-height: 100%;
+  width: auto;
+  max-width: 100%;
+}
+
+/* ---------- 远程桌面专注布局 ---------- */
+.p2p-page.desktop-mode:not(.fullscreen-mode) .p2p-layout {
+  grid-template-columns: minmax(0, 22fr) minmax(0, 78fr);
+}
+
+.p2p-page.desktop-mode:not(.fullscreen-mode) .remote-settings-card {
+  display: none;
+}
+
+.p2p-page.desktop-mode:not(.fullscreen-mode) .workspace-card {
+  height: calc(100vh - 110px);
+  min-height: 460px;
+}
+
+.p2p-page.desktop-mode:not(.fullscreen-mode) .workspace-body {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.p2p-page.desktop-mode:not(.fullscreen-mode) .desktop-panel {
+  flex: 1;
+  min-height: 0;
+}
+
+.p2p-page.desktop-mode:not(.fullscreen-mode) .screen-viewer {
+  flex: 1;
+  min-height: 0;
+  max-height: none;
+}
+
+.p2p-page.desktop-mode:not(.fullscreen-mode) .screen-canvas {
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
+}
+
 /* ---------- 响应式 ---------- */
-@media (max-width: 1040px) {
+@media (max-width: 900px) {
+  .p2p-layout {
+    grid-template-columns: minmax(0, 25fr) minmax(0, 75fr);
+  }
+
+  .p2p-page.desktop-mode:not(.fullscreen-mode) .p2p-layout {
+    grid-template-columns: minmax(0, 22fr) minmax(0, 78fr);
+  }
+}
+
+@media (max-width: 720px) {
   .p2p-layout {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .p2p-sidebar {
+    height: 560px;
+  }
+
+  .p2p-page.desktop-mode:not(.fullscreen-mode) .p2p-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .p2p-page.desktop-mode:not(.fullscreen-mode) .p2p-sidebar {
+    height: 480px;
+  }
+
+  .p2p-page.desktop-mode:not(.fullscreen-mode) .workspace-card {
+    height: auto;
   }
 
   .workspace-card {
@@ -1603,9 +2387,10 @@ export default {
   .workspace-empty {
     min-height: 220px;
   }
-}
+  .settings-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
 
-@media (max-width: 720px) {
   .file-row {
     grid-template-columns: minmax(0, 1fr) 82px 74px;
   }

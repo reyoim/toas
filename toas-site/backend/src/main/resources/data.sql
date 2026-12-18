@@ -1,9 +1,19 @@
 -- ToAS 官网版本初始数据（由现有版本日志迁移，可重复执行）
 -- 版本信息、版本详细信息与下载地址均存储在 MySQL 中，可直接修改数据库维护
 
-INSERT IGNORE INTO site_config (config_key, config_value, description) VALUES ('show_version', 'v1.2.0a', '前端首页展示的版本名称，对应 site_release.version_name');
+INSERT IGNORE INTO site_config (config_key, config_value, description) VALUES ('show_version', 'v1.2.1a', '前端首页展示的版本名称，对应 site_release.version_name');
 
-INSERT IGNORE INTO site_release (id, version_name, version_title, release_date, status, summary, version_details, download_url, download_file_name, file_size, sha256, is_current, is_published) VALUES (14, 'v1.2.0a', 'ToAS工具箱 1.2.0a', '2026-12-19', 'Alpha测试版', '新增 P2P 远程协助功能，支持跨网段发现、远程文件访问与桌面控制', '本版本新增 P2P 远程功能：同一网络内自动发现已安装 ToAS工具箱 的设备，经本机弹窗确认授权后，可访问对方文件、查看远程桌面并控制鼠标键盘；支持流畅/均衡/高清画质调节与多显示器切换，同一路由器 5G 与 2.4G 不同网段时可通过云端发现同公网 IP 设备并尝试直连，也支持手动输入 IP:端口连接；远程文件访问支持目录浏览、筛选、下载进度显示与打开所在文件夹；同时修复退出时定时器与 SSH 会话清理作用域报错，并优化 P2P 远程页面为扁平化风格。', '/exe/toas-1.2.0-a-x64.exe', 'toas-1.2.0-a-x64.exe', '约 72 MB', '4cdea31fa9a99628192ac84441dcf0a025adba26cd507abf174b9723fa3dede4', 1, 1);
+INSERT IGNORE INTO site_release (id, version_name, version_title, release_date, status, summary, version_details, download_url, download_file_name, file_size, sha256, is_current, is_published) VALUES (15, 'v1.2.1a', 'ToAS工具箱 1.2.1a', '2026-12-19', 'Alpha测试版', '优化 P2P 远程画面帧率与清晰度，新增原画档位并完善远程控制与兼容性', '本版本重点优化 P2P 远程体验：新增 GDI 持久截屏与持续帧流传输，大幅提升远程画面帧率与响应速度；新增「原画」画质档位，并提升流畅/均衡/高清档位的分辨率与清晰度；新增远端鼠标指针叠加显示，修复高 DPI 缩放下鼠标坐标偏移问题；新增连接密码免确认访问与远程名称配置，远程访问确认弹窗升级为全局组件；优化 P2P 页面布局，已授权设备移至左栏发现设备下方并固定高度滚动，本机信息仅在未连接时显示于空工作区卡片中；修复远程鼠标键盘无法操作、输入乱序与按键卡键问题，支持窗口级键盘捕获、批量输入队列与退出时释放按键，被控端收到远程输入时自动最小化并在退出后恢复；同时新增能力探测与自动降级机制，兼容旧版本被控端。', '/exe/toas-1.2.1-a-x64.exe', 'toas-1.2.1-a-x64.exe', '约 72 MB', 'a03bda004b9090086f97aab7894fb583f73f6cacf93d5899ff594ba4c3dece53', 1, 1);
+INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (107, 15, 'feat', '新增 GDI 持久截屏与持续二进制帧流传输，P2P 远程画面帧率与响应速度大幅提升', 0);
+INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (108, 15, 'feat', '新增「原画」画质档位，提升流畅/均衡/高清档位分辨率与清晰度，切换画质或显示器自动重启画面流', 1);
+INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (109, 15, 'feat', '新增远端鼠标指针叠加显示，被控端随帧同步光标位置', 2);
+INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (110, 15, 'feat', '新增连接密码免确认访问与远程名称配置，远程访问确认弹窗升级为全局组件并支持 Enter/Esc 快捷处理', 3);
+INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (111, 15, 'feat', '优化 P2P 远程页面布局：已授权设备移至左栏发现设备下方并固定 7:3 高度滚动，本机信息仅在未连接时显示于空工作区卡片', 4);
+INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (112, 15, 'fix', '修复 P2P 远程鼠标键盘无法操作、输入乱序与按键卡键问题，支持窗口级键盘捕获、串行批量输入队列与释放按键重置', 5);
+INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (113, 15, 'fix', '修复高 DPI 缩放下远程鼠标坐标偏移，被控端收到远程输入时自动最小化窗口并在退出后恢复', 6);
+INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (114, 15, 'fix', '新增 P2P 能力探测与旧版本兼容模式自动降级，兼容旧版被控端画面与输入协议', 7);
+
+INSERT IGNORE INTO site_release (id, version_name, version_title, release_date, status, summary, version_details, download_url, download_file_name, file_size, sha256, is_current, is_published) VALUES (14, 'v1.2.0a', 'ToAS工具箱 1.2.0a', '2026-12-19', 'Alpha测试版', '新增 P2P 远程协助功能，支持跨网段发现、远程文件访问与桌面控制', '本版本新增 P2P 远程功能：同一网络内自动发现已安装 ToAS工具箱 的设备，经本机弹窗确认授权后，可访问对方文件、查看远程桌面并控制鼠标键盘；支持流畅/均衡/高清画质调节与多显示器切换，同一路由器 5G 与 2.4G 不同网段时可通过云端发现同公网 IP 设备并尝试直连，也支持手动输入 IP:端口连接；远程文件访问支持目录浏览、筛选、下载进度显示与打开所在文件夹；同时修复退出时定时器与 SSH 会话清理作用域报错，并优化 P2P 远程页面为扁平化风格。', '/exe/toas-1.2.0-a-x64.exe', 'toas-1.2.0-a-x64.exe', '约 72 MB', '4cdea31fa9a99628192ac84441dcf0a025adba26cd507abf174b9723fa3dede4', 0, 1);
 INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (101, 14, 'feat', '新增 P2P 远程功能：同一网络内自动发现已安装 ToAS 的设备，经本机确认授权后访问远程文件', 0);
 INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (102, 14, 'feat', '支持远程桌面查看与远程鼠标键盘控制，可切换流畅/均衡/高清画质并支持多显示器画面切换', 1);
 INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (103, 14, 'feat', '支持同一路由器 5G/2.4G 跨网段云端发现与直连探测，并提供手动输入 IP:端口连接', 2);

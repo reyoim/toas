@@ -148,7 +148,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // ---------- P2P 远程 ----------
   p2pGetStatus: () => ipcRenderer.invoke('p2p:get-status'),
-  p2pConnect: (peerId) => ipcRenderer.invoke('p2p:connect', peerId),
+  p2pGetConfig: () => ipcRenderer.invoke('p2p:get-config'),
+  p2pUpdateConfig: (payload) => ipcRenderer.invoke('p2p:update-config', payload),
+  p2pConnect: (peerId, password = '') => ipcRenderer.invoke('p2p:connect', peerId, password),
   p2pDisconnect: (peerId) => ipcRenderer.invoke('p2p:disconnect', peerId),
   p2pFilesList: (peerId, remotePath = '') => ipcRenderer.invoke('p2p:files-list', peerId, remotePath),
   p2pDownloadFile: (peerId, remotePath) => ipcRenderer.invoke('p2p:file-download', peerId, remotePath),
@@ -156,9 +158,17 @@ contextBridge.exposeInMainWorld('electronAPI', {
   p2pAddManualPeer: (address) => ipcRenderer.invoke('p2p:add-manual-peer', address),
   p2pRemoveManualPeer: (peerId) => ipcRenderer.invoke('p2p:remove-manual-peer', peerId),
   p2pCaptureScreen: (peerId, params) => ipcRenderer.invoke('p2p:screen-capture', peerId, params),
+  p2pStartScreenStream: (peerId, params) => ipcRenderer.invoke('p2p:screen-stream-start', peerId, params),
+  p2pStopScreenStream: (streamId) => ipcRenderer.invoke('p2p:screen-stream-stop', streamId),
   p2pRemoteInput: (peerId, event) => ipcRenderer.send('p2p:remote-input', peerId, event),
+  onP2PScreenFrame: (handler) => subscribe('p2p:screen-frame', handler),
+  onP2PScreenStreamEnded: (handler) => subscribe('p2p:screen-stream-ended', handler),
+  onP2PInputWarning: (handler) => subscribe('p2p:input-warning', handler),
   p2pRevokeIncoming: (token) => ipcRenderer.invoke('p2p:revoke-incoming', token),
+  p2pRespondAccess: (requestId, allow) => ipcRenderer.invoke('p2p:respond-access', requestId, allow),
   p2pCopyText: (text) => ipcRenderer.invoke('p2p:copy-text', text),
   onP2PUpdated: (handler) => subscribe('p2p:updated', handler),
-  onP2PDownloadProgress: (handler) => subscribe('p2p:download-progress', handler)
+  onP2PDownloadProgress: (handler) => subscribe('p2p:download-progress', handler),
+  onP2PAccessRequest: (handler) => subscribe('p2p:access-request', handler),
+  onP2PAccessCancel: (handler) => subscribe('p2p:access-cancel', handler)
 })
