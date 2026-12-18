@@ -292,7 +292,8 @@ export default {
       captureBusy: false,
       captureCopyBusy: false,
       capturePinBusy: false,
-      captureMessage: ''
+      captureMessage: '',
+      captureMessageTimer: null
     }
   },
   computed: {
@@ -495,6 +496,17 @@ export default {
     },
     '$route.query.tool'(value) {
       this.applyRouteTool(value)
+    },
+    captureMessage(value) {
+      if (this.captureMessageTimer) {
+        clearTimeout(this.captureMessageTimer)
+        this.captureMessageTimer = null
+      }
+      if (!value) return
+      this.captureMessageTimer = setTimeout(() => {
+        this.captureMessageTimer = null
+        this.captureMessage = ''
+      }, 3000)
     }
   },
   mounted() {
@@ -512,8 +524,13 @@ export default {
   },
   beforeUnmount() {
     clearInterval(this.clipboardTimer)
+    if (this.captureMessageTimer) {
+      clearTimeout(this.captureMessageTimer)
+      this.captureMessageTimer = null
+    }
     if (this.noteSaveTimer) {
       clearTimeout(this.noteSaveTimer)
+      this.noteSaveTimer = null
       this.saveNotesNow()
     }
   },
@@ -1044,7 +1061,16 @@ export default {
     </div>
 
     <div v-else class="tools-grid">
-      <article v-for="tool in pagedTools" :key="tool.id" class="card hoverable tool-card" @click="openTool(tool)">
+      <article
+        v-for="tool in pagedTools"
+        :key="tool.id"
+        class="card hoverable tool-card"
+        role="button"
+        tabindex="0"
+        @click="openTool(tool)"
+        @keydown.enter.prevent="openTool(tool)"
+        @keydown.space.prevent="openTool(tool)"
+      >
         <div class="tool-badge">{{ tool.badge }}</div>
         <div class="tool-info">
           <div class="tool-name">{{ tool.name }}</div>
@@ -1090,7 +1116,13 @@ export default {
                   </button>
                 </div>
               </div>
-              <div v-if="captureMessage" class="notice">{{ captureMessage }}</div>
+              <transition name="toast-fade">
+                <div v-if="captureMessage" class="app-top-toast" role="status" aria-live="polite">
+                  <span class="app-top-toast-dot" aria-hidden="true"></span>
+                  <span class="app-top-toast-text">{{ captureMessage }}</span>
+                  <button class="app-top-toast-close" type="button" @click="captureMessage = ''">关闭</button>
+                </div>
+              </transition>
               <div class="shot-grid">
                 <div class="shot-item">
                   <div class="shot-item-head">
@@ -1673,6 +1705,11 @@ export default {
   cursor: pointer;
   min-height: 92px;
   transition: transform 240ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1), border-color 240ms ease;
+}
+
+.tool-card:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .tool-card:hover {

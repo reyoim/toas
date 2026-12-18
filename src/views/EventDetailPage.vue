@@ -132,7 +132,11 @@ export default {
               class="log-item clickable"
               :class="{ failed: log.failed }"
               title="查看运行状态记录"
+              role="button"
+              tabindex="0"
               @click="openLogDetail(log)"
+              @keydown.enter.prevent="openLogDetail(log)"
+              @keydown.space.prevent="openLogDetail(log)"
             >
               <div class="log-row">
                 <span class="log-dot" :class="[log.source === 'click' ? 'manual' : log.source === 'condition' ? 'condition' : '', log.failed ? 'failed' : '']"></span>
@@ -172,6 +176,11 @@ export default {
 .log-item.clickable:hover {
   border-color: rgba(47, 111, 237, 0.35);
   box-shadow: 0 4px 14px -10px rgba(47, 111, 237, 0.6);
+}
+
+.log-item.clickable:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .detail-grid {

@@ -48,7 +48,11 @@ export default {
         :key="event.id"
         class="card hoverable event-card"
         :class="{ disabled: !event.enabled }"
+        role="button"
+        tabindex="0"
         @click="$emit('open-detail', event)"
+        @keydown.enter.self.prevent="$emit('open-detail', event)"
+        @keydown.space.self.prevent="$emit('open-detail', event)"
       >
         <div class="event-top">
           <div class="event-title-wrap">
@@ -116,6 +120,11 @@ export default {
   transform: scaleY(0);
   transform-origin: top;
   transition: transform 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.event-card:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
 }
 
 .event-card:hover::before {

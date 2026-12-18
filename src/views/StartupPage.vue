@@ -179,7 +179,7 @@ export default {
         <h2>启动与服务</h2>
         <div class="desc">查看并管理 Windows 开机启动项与系统服务</div>
       </div>
-      <button class="btn" type="button" :disabled="loading" @click="refresh">{{ loading ? '读取中…' : '刷新' }}</button>
+      <button class="btn" type="button" :disabled="loading || Boolean(busyKey)" @click="refresh">{{ loading ? '读取中…' : busyKey ? '处理中…' : '刷新' }}</button>
     </div>
 
     <div class="startup-toolbar">
@@ -200,7 +200,7 @@ export default {
       <input v-model="search" class="input startup-search" :placeholder="activeTab === 'startup' ? '搜索启动项名称或命令' : '搜索服务名称或显示名称'" />
     </div>
 
-    <div v-if="error" class="notice danger">{{ error }}</div>
+    <div v-if="error" class="notice error">{{ error }}</div>
 
     <section v-if="activeTab === 'startup'" class="card startup-card">
       <div class="startup-head">
@@ -222,8 +222,8 @@ export default {
           <button
             class="btn sm danger"
             type="button"
-            :disabled="!item.canRemove || busyKey === `startup-${item.name}`"
-            :title="item.canRemove ? '从系统中移除该启动项' : '该位置暂不支持移除'"
+            :disabled="!item.canRemove || Boolean(busyKey)"
+            :title="!item.canRemove ? '该位置暂不支持移除' : busyKey ? '正在处理其他操作，请稍候' : '从系统中移除该启动项'"
             @click="removeStartup(item)"
           >移除</button>
         </span>
@@ -254,31 +254,31 @@ export default {
           <button
             class="btn sm"
             type="button"
-            :disabled="busyKey === `service-${service.name}` || service.state === 'Running'"
+            :disabled="Boolean(busyKey) || service.state === 'Running'"
             @click="serviceAction(service, 'start')"
           >启动</button>
           <button
             class="btn sm"
             type="button"
-            :disabled="busyKey === `service-${service.name}` || service.state === 'Stopped'"
+            :disabled="Boolean(busyKey) || service.state === 'Stopped'"
             @click="serviceAction(service, 'stop')"
           >停止</button>
           <button
             class="btn sm"
             type="button"
-            :disabled="busyKey === `service-${service.name}`"
+            :disabled="Boolean(busyKey)"
             @click="serviceAction(service, 'restart')"
           >重启</button>
           <button
             class="btn sm"
             type="button"
-            :disabled="busyKey === `service-${service.name}` || service.startMode === 'Auto'"
+            :disabled="Boolean(busyKey) || service.startMode === 'Auto'"
             @click="serviceAction(service, 'auto')"
           >自动</button>
           <button
             class="btn sm danger"
             type="button"
-            :disabled="busyKey === `service-${service.name}` || service.startMode === 'Disabled'"
+            :disabled="Boolean(busyKey) || service.startMode === 'Disabled'"
             @click="serviceAction(service, 'disabled')"
           >禁用</button>
         </span>

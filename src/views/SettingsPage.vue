@@ -29,7 +29,8 @@ export default {
     'reset-layout-dir',
     'backup-config',
     'restore-config',
-    'show-about'
+    'show-about',
+    'dismiss-message'
   ],
   data() {
     return {
@@ -253,7 +254,13 @@ export default {
 <template>
   <div class="page">
 
-    <div v-if="message" class="notice setting-message">{{ message }}</div>
+    <transition name="toast-fade">
+      <div v-if="message" class="app-top-toast" role="status" aria-live="polite">
+        <span class="app-top-toast-dot" aria-hidden="true"></span>
+        <span class="app-top-toast-text">{{ message }}</span>
+        <button class="app-top-toast-close" type="button" @click="$emit('dismiss-message')">关闭</button>
+      </div>
+    </transition>
 
     <section class="card setting-card">
       <div class="card-header"><span class="card-title">基本设置</span></div>
@@ -673,7 +680,7 @@ export default {
 
         <div class="about-row">
           <div class="muted small">
-            ToAS工具箱 v{{ info?.appVersion || '1.2.1a' }} · Electron {{ info?.electron || '—' }} · Chromium {{ info?.chrome || '—' }}
+            ToAS工具箱 v{{ info?.appVersion || '1.2.2a' }} · Electron {{ info?.electron || '—' }} · Chromium {{ info?.chrome || '—' }}
           </div>
           <button class="btn" type="button" @click="$emit('show-about')">关于</button>
         </div>
@@ -682,7 +689,7 @@ export default {
   </div>
 
   <Teleport to="body">
-    <div v-if="pageHotkeyModalOpen" class="hotkey-modal-mask" @click.self="closePageHotkeyModal">
+    <div v-if="pageHotkeyModalOpen" class="hotkey-modal-mask">
       <div class="hotkey-modal" role="dialog" aria-modal="true" aria-label="页面快捷键配置">
         <div class="hotkey-modal-head">
           <div>
@@ -743,7 +750,7 @@ export default {
 
 <style scoped>
 .setting-message {
-  margin-bottom: 16px;
+  margin-bottom: 0;
 }
 
 .setting-card {

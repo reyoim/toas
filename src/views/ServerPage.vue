@@ -2006,14 +2006,27 @@ export default {
   bottom: 42px;
   transform: translateX(-50%);
   z-index: 1200;
-  padding: 9px 18px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.9);
-  color: #fff;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid rgba(22, 163, 74, 0.28);
+  background: linear-gradient(180deg, var(--panel), var(--panel-soft));
+  color: var(--text);
   font-size: 13px;
-  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.25);
+  box-shadow: var(--shadow-lg);
   pointer-events: none;
   animation: server-copy-toast-in 180ms ease-out;
+}
+
+.server-copy-toast::before {
+  content: '';
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--success);
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.12);
 }
 
 @keyframes server-copy-toast-in {

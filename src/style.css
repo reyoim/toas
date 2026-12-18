@@ -946,6 +946,91 @@ textarea {
   }
 }
 
+/* ---------------- 顶部轻提示 ---------------- */
+.app-top-toast {
+  position: fixed;
+  top: calc(var(--titlebar-height) + 14px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1300;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: max-content;
+  max-width: min(640px, calc(100vw - 32px));
+  padding: 9px 10px 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, var(--panel), var(--panel-soft));
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  font-size: 13px;
+  line-height: 1.45;
+  pointer-events: none;
+}
+
+.app-top-toast-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.app-top-toast.error {
+  border-color: rgba(220, 38, 38, 0.28);
+}
+
+.app-top-toast.error .app-top-toast-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+
+.app-top-toast.success {
+  border-color: rgba(22, 163, 74, 0.28);
+}
+
+.app-top-toast.success .app-top-toast-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.12);
+}
+
+.app-top-toast-text {
+  flex: 1;
+  min-width: 0;
+  word-break: break-word;
+}
+
+.app-top-toast-close {
+  flex: none;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-2);
+  cursor: pointer;
+  font-size: 12px;
+  padding: 3px 6px;
+  transition: background var(--transition), color var(--transition);
+  pointer-events: auto;
+}
+
+.app-top-toast-close:hover {
+  background: var(--bg-soft);
+  color: var(--text);
+}
+
+.toast-fade-enter-active,
+.toast-fade-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.toast-fade-enter-from,
+.toast-fade-leave-to {
+  opacity: 0;
+  transform: translate(-50%, -8px);
+}
+
 /* ---------------- 减少动画偏好 ---------------- */
 @media (prefers-reduced-motion: reduce) {
   *,

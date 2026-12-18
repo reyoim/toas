@@ -451,7 +451,8 @@ export default {
           'reset-layout-dir': this.resetLayoutDir,
           'backup-config': this.backupConfig,
           'restore-config': this.restoreConfig,
-          'show-about': () => { this.aboutOpen = true }
+          'show-about': () => { this.aboutOpen = true },
+          'dismiss-message': () => { this.settingsMessage = '' }
         }
       }
       return {}
@@ -521,6 +522,17 @@ export default {
       },
       deep: true,
       immediate: true
+    },
+    settingsMessage(value) {
+      if (this.settingsMessageTimer) {
+        clearTimeout(this.settingsMessageTimer)
+        this.settingsMessageTimer = null
+      }
+      if (!value) return
+      this.settingsMessageTimer = setTimeout(() => {
+        this.settingsMessageTimer = null
+        this.settingsMessage = ''
+      }, 3000)
     }
   },
   created() {
@@ -531,6 +543,7 @@ export default {
     this.clockTimer = null
     this.statusTimer = null
     this.cursorTimer = null
+    this.settingsMessageTimer = null
   },
   async mounted() {
     if (this.isMini) return
@@ -623,6 +636,10 @@ export default {
     this.stopEventsListener?.()
     this.stopEventSoundListener?.()
     this.stopMonitorAlertListener?.()
+    if (this.settingsMessageTimer) {
+      clearTimeout(this.settingsMessageTimer)
+      this.settingsMessageTimer = null
+    }
     this.stopCommandPanelListener?.()
     this.stopNavigateListener?.()
     this.stopRequestFullscreenListener?.()

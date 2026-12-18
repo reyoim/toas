@@ -1,9 +1,9 @@
 <script>
 const QUALITY_PRESETS = {
-  smooth: { width: 1280, quality: 60, fps: 25, delay: 6 },
-  balanced: { width: 1600, quality: 72, fps: 22, delay: 6 },
-  sharp: { width: 1920, quality: 82, fps: 20, delay: 6 },
-  original: { width: 4096, quality: 85, fps: 15, delay: 6 }
+  smooth: { width: 1280, quality: 55, fps: 60, delay: 6 },
+  balanced: { width: 1600, quality: 65, fps: 60, delay: 6 },
+  sharp: { width: 1920, quality: 78, fps: 60, delay: 6 },
+  original: { width: 4096, quality: 85, fps: 30, delay: 6 }
 }
 
 function toBytes(value) {
@@ -54,6 +54,7 @@ export default {
       activePeerId: '',
       activeTab: 'files',
       connectingId: '',
+      connectSeq: 0,
       actionError: '',
       actionMessage: '',
       manualAddress: '',
@@ -81,8 +82,8 @@ export default {
       frameHeight: 0,
       frameError: '',
       inputWarning: '',
-      inputWarningTimer: null,
       frameFps: 0,
+      remoteCursorVisible: false,
       frameCount: 0,
       pollStartedAt: 0,
       displayIndex: 0,
@@ -104,7 +105,19 @@ export default {
       lastRemotePoint: { x: 0, y: 0 },
       unsubscribeFrame: null,
       unsubscribeStreamEnded: null,
-      unsubscribeInputWarning: null
+      unsubscribeInputWarning: null,
+      unsubscribeSessionRevoked: null
+    }
+  },
+  watch: {
+    actionError(value) {
+      if (value) this.armNoticeDismiss('actionError')
+    },
+    actionMessage(value) {
+      if (value) this.armNoticeDismiss('actionMessage')
+    },
+    inputWarning(value) {
+      if (value) this.armNoticeDismiss('inputWarning')
     }
   },
   computed: {
@@ -145,16 +158,27 @@ export default {
     },
     desktopMode() {
       return Boolean(this.activePeer) && this.activeTab === 'desktop'
+    },
+    toastNotice() {
+      if (this.actionError) return { type: 'error', text: this.actionError }
+      if (this.inputWarning) return { type: 'error', text: this.inputWarning }
+      if (this.actionMessage) return { type: 'success', text: this.actionMessage }
+      return null
     }
   },
   mounted() {
     this.api = window.electronAPI || null
     this.pressedKeyCodes = new Set()
+    this.noticeTimers = {}
     this.refreshStatus()
     this.loadConfig()
     this.isFullscreen = Boolean(window.__TOAS_STATE__?.fullscreen)
     this.unsubscribeUpdated = this.api?.onP2PUpdated?.((snapshot) => {
-      if (snapshot && snapshot.ok !== false) this.status = snapshot
+      if (!snapshot || snapshot.ok === false) return
+      this.status = snapshot
+      if (this.activePeerId && !(snapshot.connectedPeers || []).includes(this.activePeerId)) {
+        this.handleSessionLost(this.activePeerId, '访问授权已失效或对方已离线，请重新连接')
+      }
     })
     this.unsubscribeProgress = this.api?.onP2PDownloadProgress?.((payload) => {
       if (!payload || payload.remotePath !== this.downloadingPath) return
@@ -169,11 +193,10 @@ export default {
     this.unsubscribeInputWarning = this.api?.onP2PInputWarning?.((payload) => {
       if (!payload?.message) return
       this.inputWarning = String(payload.message)
-      if (this.inputWarningTimer) clearTimeout(this.inputWarningTimer)
-      this.inputWarningTimer = setTimeout(() => {
-        this.inputWarningTimer = null
-        this.inputWarning = ''
-      }, 5000)
+    })
+    this.unsubscribeSessionRevoked = this.api?.onP2PSessionRevoked?.((payload) => {
+      if (!payload?.peerId) return
+      this.handleSessionLost(payload.peerId, payload.message || '访问授权已失效，请重新连接')
     })
     window.addEventListener('mouseup', this.onWindowMouseUp)
     window.addEventListener('keydown', this.onRemoteKeyDown, true)
@@ -223,9 +246,28 @@ export default {
       }
       this.unsubscribeInputWarning = null
     }
-    if (this.inputWarningTimer) {
-      clearTimeout(this.inputWarningTimer)
-      this.inputWarningTimer = null
+    if (this.unsubscribeSessionRevoked) {
+      try {
+        this.unsubscribeSessionRevoked()
+      } catch {
+        // 忽略取消订阅异常
+      }
+      this.unsubscribeSessionRevoked = null
+    }
+    for (const key of Object.keys(this.noticeTimers || {})) {
+      const timer = this.noticeTimers[key]
+      if (timer) clearTimeout(timer)
+    }
+    this.noticeTimers = {}
+    const connecting = this.connectingId
+    this.connectSeq += 1
+    this.connectingId = ''
+    if (connecting) {
+      try {
+        Promise.resolve(this.api?.p2pCancelConnect?.(connecting)).catch(() => {})
+      } catch {
+        // 忽略取消连接异常
+      }
     }
     if (this.fullscreenOwned) this.exitFullscreenByP2P()
     this.stopDesktop()
@@ -247,6 +289,24 @@ export default {
     }
   },
   methods: {
+    armNoticeDismiss(field) {
+      if (!this.noticeTimers) this.noticeTimers = {}
+      if (this.noticeTimers[field]) clearTimeout(this.noticeTimers[field])
+      this.noticeTimers[field] = setTimeout(() => {
+        this.noticeTimers[field] = null
+        if (this[field]) this[field] = ''
+      }, 3000)
+    },
+    dismissNotice() {
+      for (const key of Object.keys(this.noticeTimers || {})) {
+        const timer = this.noticeTimers[key]
+        if (timer) clearTimeout(timer)
+        this.noticeTimers[key] = null
+      }
+      this.actionError = ''
+      this.actionMessage = ''
+      this.inputWarning = ''
+    },
     async loadConfig() {
       if (!this.api?.p2pGetConfig) return
       try {
@@ -351,37 +411,60 @@ export default {
       this.$nextTick(() => this.$refs.connectPasswordInput?.focus?.())
     },
     cancelConnect() {
-      if (this.connectingId) return
+      const connectingPeerId = this.connectingId
+      this.connectSeq += 1
+      this.connectingId = ''
       this.connectTarget = null
       this.connectPassword = ''
       this.connectError = ''
+      if (connectingPeerId) {
+        try {
+          Promise.resolve(this.api?.p2pCancelConnect?.(connectingPeerId)).catch(() => {})
+        } catch {
+          // 忽略取消失败
+        }
+      }
     },
     async confirmConnect() {
       const target = this.connectTarget
       if (!target || this.connectingId || !this.api?.p2pConnect) return
       const peer = target.peer
       const tab = target.tab
+      const seq = ++this.connectSeq
       this.connectingId = peer.id
       this.connectError = ''
       this.actionError = ''
       this.actionMessage = ''
       try {
         const result = await this.api.p2pConnect(peer.id, this.connectPassword)
+        if (seq !== this.connectSeq) {
+          if (result?.ok) {
+            try {
+              await this.api?.p2pDisconnect?.(peer.id)
+            } catch {
+              // 忽略清理连接异常
+            }
+          }
+          return
+        }
         if (!result?.ok) {
           this.connectError = result?.error || '连接失败'
           return
         }
         this.connectTarget = null
         this.connectPassword = ''
+        this.connectingId = ''
         this.actionMessage = result.autoApproved
           ? `已通过连接密码获得 ${peer.name} 的访问授权`
           : `已获得 ${peer.name} 的访问授权`
         await this.refreshStatus()
+        if (seq !== this.connectSeq) return
         await this.activateWorkspace(peer, tab)
       } catch (error) {
+        if (seq !== this.connectSeq) return
         this.connectError = error?.message || '连接失败'
       } finally {
-        this.connectingId = ''
+        if (seq === this.connectSeq && this.connectingId === peer.id) this.connectingId = ''
       }
     },
     async activateWorkspace(peer, tab) {
@@ -641,6 +724,7 @@ export default {
       this.frameHeight = 0
       this.frameFps = 0
       this.frameCount = 0
+      this.remoteCursorVisible = false
       this.displayIndex = 0
       this.displayCount = 1
       this.displayInitialized = false
@@ -699,7 +783,7 @@ export default {
               return
             }
             const message = result?.error || '无法启动远程画面'
-            if (/授权|未授权|失效|不在线|离线|拒绝/.test(message)) {
+            if (/授权|未授权|失效|不在线|离线|拒绝|撤销/.test(message)) {
               this.handleDesktopAuthError(message)
               return
             }
@@ -725,14 +809,15 @@ export default {
       this.beginScreenTransport()
     },
     handleDesktopAuthError(message) {
-      this.frameError = message || '访问授权已失效'
-      this.desktopActive = false
-      this.stopScreenTransport()
-      this.stopDesktopTimers()
-      if (this.controlEnabled) this.releaseRemoteInputs()
-      this.controlEnabled = false
-      this.clearFrame()
-      if (this.fullscreenOwned) this.exitFullscreenByP2P()
+      const text = message || '访问授权已失效，请重新连接'
+      this.closeWorkspace()
+      this.actionError = text
+    },
+    handleSessionLost(peerId, message) {
+      if (!peerId || this.activePeerId !== peerId) return
+      const text = message || '访问授权已失效，请重新连接'
+      this.closeWorkspace()
+      this.actionError = text
     },
     onVisibilityChange() {
       if (document.hidden) {
@@ -766,7 +851,7 @@ export default {
       if (!this.streamId || payload.streamId !== this.streamId) return
       const message = payload.error || '远程画面流已断开'
       this.streamId = ''
-      if (/授权|未授权|失效|不在线|离线|拒绝/.test(message)) {
+      if (/授权|未授权|失效|不在线|离线|拒绝|撤销/.test(message)) {
         this.handleDesktopAuthError(message)
         return
       }
@@ -822,14 +907,15 @@ export default {
               ctx.drawImage(bitmap, 0, 0, bw, bh)
               const cursorX = Number(payload.cursorX)
               const cursorY = Number(payload.cursorY)
-              if (
+              const cursorValid =
                 Number.isFinite(cursorX) &&
                 Number.isFinite(cursorY) &&
                 cursorX >= 0 &&
                 cursorX <= 1 &&
                 cursorY >= 0 &&
                 cursorY <= 1
-              ) {
+              this.remoteCursorVisible = cursorValid
+              if (cursorValid) {
                 this.drawRemoteCursor(ctx, cursorX * bw, cursorY * bh, bw)
               }
               this.hasFrame = true
@@ -861,23 +947,40 @@ export default {
       }
     },
     drawRemoteCursor(ctx, x, y, frameWidth) {
-      const scale = Math.max(0.8, Math.min(2.4, frameWidth / 1400))
-      const size = Math.round(21 * scale)
+      const scale = Math.max(0.85, Math.min(2.1, frameWidth / 1600))
+      const size = Math.round(24 * scale)
+      const lineWidth = Math.max(1, Math.round(scale * 1.4))
       ctx.save()
       ctx.translate(Math.round(x), Math.round(y))
       ctx.beginPath()
       ctx.moveTo(0, 0)
       ctx.lineTo(0, size)
-      ctx.lineTo(size * 0.28, size * 0.76)
-      ctx.lineTo(size * 0.48, size * 1.16)
-      ctx.lineTo(size * 0.68, size * 1.06)
-      ctx.lineTo(size * 0.48, size * 0.68)
-      ctx.lineTo(size * 0.82, size * 0.66)
+      ctx.lineTo(size * 0.26, size * 0.75)
+      ctx.lineTo(size * 0.44, size * 1.12)
+      ctx.lineTo(size * 0.6, size * 1.05)
+      ctx.lineTo(size * 0.42, size * 0.68)
+      ctx.lineTo(size * 0.7, size * 0.66)
       ctx.closePath()
+      ctx.lineJoin = 'round'
+      // 柔和投影让光标在浅色/深色画面上都清晰可见
+      ctx.shadowColor = 'rgba(15, 23, 42, 0.45)'
+      ctx.shadowBlur = Math.max(1.5, scale * 3.5)
+      ctx.shadowOffsetX = 0
+      ctx.shadowOffsetY = Math.max(1, scale * 1.5)
       ctx.fillStyle = '#ffffff'
-      ctx.strokeStyle = '#000000'
-      ctx.lineWidth = Math.max(1, Math.round(scale * 1.4))
       ctx.fill()
+      ctx.shadowColor = 'transparent'
+      ctx.shadowBlur = 0
+      ctx.shadowOffsetY = 0
+      // 深色描边 + 内侧高光，轮廓更锐利
+      ctx.strokeStyle = 'rgba(15, 23, 42, 0.92)'
+      ctx.lineWidth = lineWidth
+      ctx.stroke()
+      ctx.beginPath()
+      ctx.moveTo(lineWidth * 0.65, size * 0.12)
+      ctx.lineTo(lineWidth * 0.65, size * 0.7)
+      ctx.strokeStyle = 'rgba(148, 163, 184, 0.35)'
+      ctx.lineWidth = Math.max(0.8, lineWidth * 0.55)
       ctx.stroke()
       ctx.restore()
     },
@@ -916,7 +1019,7 @@ export default {
         } else {
           const message = result?.error || '无法获取远程画面'
           this.frameError = message
-          if (/授权|未授权|失效|不在线|离线|拒绝/.test(message)) stopOnError = true
+          if (/授权|未授权|失效|不在线|离线|拒绝|撤销/.test(message)) stopOnError = true
         }
       } catch (error) {
         this.frameError = error?.message || '无法获取远程画面'
@@ -1066,14 +1169,13 @@ export default {
 
 <template>
   <div class="page p2p-page" :class="{ 'fullscreen-mode': fullscreenMode, 'desktop-mode': desktopMode }">
-    <div v-if="actionError" class="notice error p2p-notice">
-      <span class="p2p-notice-text">{{ actionError }}</span>
-      <button class="p2p-notice-close" type="button" @click="actionError = ''">关闭</button>
-    </div>
-    <div v-if="actionMessage" class="notice p2p-notice">
-      <span class="p2p-notice-text">{{ actionMessage }}</span>
-      <button class="p2p-notice-close" type="button" @click="actionMessage = ''">关闭</button>
-    </div>
+    <transition name="toast-fade">
+      <div v-if="toastNotice" class="p2p-toast" :class="toastNotice.type" role="status" aria-live="polite">
+        <span class="p2p-toast-dot" aria-hidden="true"></span>
+        <span class="p2p-toast-text">{{ toastNotice.text }}</span>
+        <button class="p2p-toast-close" type="button" @click="dismissNotice">关闭</button>
+      </div>
+    </transition>
 
     <div class="p2p-layout">
       <aside class="p2p-sidebar">
@@ -1304,7 +1406,6 @@ export default {
                   <span v-if="desktopActive" class="badge success">{{ frameFps || 0 }} FPS</span>
                   <span v-if="desktopActive && screenMode === 'poll'" class="badge">兼容模式（对端为旧版本）</span>
                   <span v-if="frameError && hasFrame" class="badge danger">{{ frameError }}</span>
-                  <span v-if="inputWarning" class="badge danger">{{ inputWarning }}</span>
                   <span class="muted small">{{ controlEnabled ? '控制模式' : '仅查看' }}</span>
                 </div>
                 <div class="btn-group">
@@ -1333,16 +1434,17 @@ export default {
                   >
                     {{ controlEnabled ? '关闭控制' : '开启控制' }}
                   </button>
-                  <button class="btn sm" type="button" :disabled="!desktopActive" @click="toggleFullscreenByP2P">
+                  <button class="btn sm" type="button" @click="toggleFullscreenByP2P">
                     {{ isFullscreen ? '退出全屏' : '全屏' }}
                   </button>
+                  <button v-if="fullscreenMode" class="btn sm" type="button" @click="closeWorkspace">关闭访问</button>
                 </div>
               </div>
 
               <div
                 ref="viewer"
                 class="screen-viewer"
-                :class="{ controlling: controlEnabled, focused: viewerFocused }"
+                :class="{ controlling: controlEnabled, focused: viewerFocused, 'hide-local-cursor': controlEnabled && remoteCursorVisible }"
                 tabindex="0"
                 @focus="viewerFocused = true"
                 @blur="viewerFocused = false"
@@ -1423,7 +1525,7 @@ export default {
 
     <Teleport to="body">
       <transition name="fade">
-        <div v-if="connectTarget" class="modal-mask" @click.self="cancelConnect">
+        <div v-if="connectTarget" class="modal-mask">
           <div class="modal connect-modal">
             <div class="modal-header">
               <span>连接到 {{ connectTarget.peer.name }}</span>
@@ -1453,7 +1555,7 @@ export default {
               <div v-if="connectError" class="connect-error">{{ connectError }}</div>
             </div>
             <div class="modal-footer">
-              <button class="btn" type="button" :disabled="Boolean(connectingId)" @click="cancelConnect">取消</button>
+              <button class="btn" type="button" @click="cancelConnect">取消</button>
               <button class="btn primary" type="button" :disabled="Boolean(connectingId)" @click="confirmConnect">
                 {{ connectingId ? '连接中…' : '发起连接' }}
               </button>
@@ -1474,30 +1576,89 @@ export default {
   max-width: 100%;
 }
 
-.p2p-notice {
+.p2p-toast {
+  position: fixed;
+  top: calc(var(--titlebar-height) + 14px);
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 1300;
+  display: flex;
+  align-items: center;
   justify-content: space-between;
   gap: 10px;
+  width: max-content;
+  max-width: min(640px, calc(100vw - 32px));
+  padding: 9px 10px 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: linear-gradient(180deg, var(--panel), var(--panel-soft));
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  font-size: 13px;
+  line-height: 1.45;
+  pointer-events: none;
 }
 
-.p2p-notice-text {
+.p2p-toast-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--primary);
+  box-shadow: 0 0 0 3px var(--primary-soft);
+}
+
+.p2p-toast.error {
+  border-color: rgba(220, 38, 38, 0.28);
+}
+
+.p2p-toast.error .p2p-toast-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 3px var(--danger-soft);
+}
+
+.p2p-toast.success {
+  border-color: rgba(22, 163, 74, 0.28);
+}
+
+.p2p-toast.success .p2p-toast-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.12);
+}
+
+.p2p-toast-text {
   flex: 1;
   min-width: 0;
-  line-height: 1.5;
+  word-break: break-word;
 }
 
-.p2p-notice-close {
+.p2p-toast-close {
   flex: none;
   border: none;
+  border-radius: 6px;
   background: transparent;
-  color: inherit;
+  color: var(--text-2);
   cursor: pointer;
   font-size: 12px;
-  padding: 2px 4px;
-  opacity: 0.75;
+  padding: 3px 6px;
+  transition: background var(--transition), color var(--transition);
+  pointer-events: auto;
 }
 
-.p2p-notice-close:hover {
-  opacity: 1;
+.p2p-toast-close:hover {
+  background: var(--bg-soft);
+  color: var(--text);
+}
+
+.toast-fade-enter-active,
+.toast-fade-leave-active {
+  transition: opacity 0.18s ease, transform 0.18s ease;
+}
+
+.toast-fade-enter-from,
+.toast-fade-leave-to {
+  opacity: 0;
+  transform: translate(-50%, -8px);
 }
 
 .p2p-layout {
@@ -2121,7 +2282,11 @@ export default {
 }
 
 .screen-viewer.controlling {
-  cursor: crosshair;
+  cursor: default;
+}
+
+.screen-viewer.hide-local-cursor {
+  cursor: none;
 }
 
 .screen-viewer.focused {
@@ -2252,8 +2417,11 @@ export default {
   overflow: hidden;
 }
 
+.p2p-page.fullscreen-mode .p2p-toast {
+  top: 14px;
+}
+
 .p2p-page.fullscreen-mode .p2p-hero,
-.p2p-page.fullscreen-mode .p2p-notice,
 .p2p-page.fullscreen-mode .p2p-sidebar,
 .p2p-page.fullscreen-mode .remote-settings-card,
 .p2p-page.fullscreen-mode .workspace-head,

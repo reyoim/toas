@@ -98,6 +98,7 @@ export default {
       activeTab: 'cpu',
       parts: { cpu: [], gpu: [], motherboard: [], ram: [], rom: [], power: [], cooling: [] },
       loading: true,
+      hardwareError: '',
       page: 1,
       pageSize: 100,
       brand: '',
@@ -196,19 +197,24 @@ export default {
     }
   },
   async mounted() {
-    if (window.electronAPI?.getDiyParts) {
-      const data = await window.electronAPI.getDiyParts()
-      this.parts = {
-        cpu: data?.cpu || [],
-        gpu: data?.gpu || [],
-        motherboard: data?.motherboard || [],
-        ram: data?.ram || [],
-        rom: data?.rom || [],
-        power: data?.power || [],
-        cooling: data?.cooling || []
+    try {
+      if (window.electronAPI?.getDiyParts) {
+        const data = await window.electronAPI.getDiyParts()
+        this.parts = {
+          cpu: data?.cpu || [],
+          gpu: data?.gpu || [],
+          motherboard: data?.motherboard || [],
+          ram: data?.ram || [],
+          rom: data?.rom || [],
+          power: data?.power || [],
+          cooling: data?.cooling || []
+        }
       }
+    } catch (error) {
+      this.hardwareError = error?.message || '读取硬件数据失败，请稍后重试'
+    } finally {
+      this.loading = false
     }
-    this.loading = false
   },
   methods: {
     cellValue(row, column) {
@@ -239,6 +245,8 @@ export default {
       </div>
       <span class="badge primary">{{ filteredParts.length }} 条记录</span>
     </div>
+
+    <div v-if="hardwareError" class="notice error">{{ hardwareError }}</div>
 
     <div class="hardware-toolbar">
       <div class="tabs">
