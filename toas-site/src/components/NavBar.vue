@@ -13,6 +13,7 @@ const menuOpen = ref(false)
 const isHome = computed(() => route.name === 'home')
 const links = [
   { to: '/', label: '首页', name: 'home' },
+  { to: '/tech', label: '技术实现', name: 'tech' },
   { to: '/changelog', label: '版本日志', name: 'changelog' },
   { to: '/about', label: '关于', name: 'about' }
 ]

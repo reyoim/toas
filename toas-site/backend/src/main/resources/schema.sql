@@ -38,3 +38,21 @@ CREATE TABLE IF NOT EXISTS site_release_item (
     KEY idx_site_release_item_release (release_id, sort_order),
     CONSTRAINT fk_site_release_item_release FOREIGN KEY (release_id) REFERENCES site_release (id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='版本更新明细';
+
+CREATE TABLE IF NOT EXISTS site_feature_tech (
+    id BIGINT NOT NULL AUTO_INCREMENT COMMENT '主键',
+    feature_key VARCHAR(64) NOT NULL COMMENT '功能标识',
+    feature_name VARCHAR(100) NOT NULL COMMENT '功能名称',
+    tagline VARCHAR(255) NOT NULL DEFAULT '' COMMENT '功能一句话简介',
+    description TEXT COMMENT '功能概述',
+    tech_stack LONGTEXT COMMENT '技术栈 JSON 数组',
+    flow_steps LONGTEXT COMMENT '实现流程 JSON 数组，元素包含 title 与 description',
+    implementation_details LONGTEXT COMMENT '补充实现细节',
+    sort_order INT NOT NULL DEFAULT 0 COMMENT '排序',
+    is_published TINYINT(1) NOT NULL DEFAULT 1 COMMENT '是否在官网展示',
+    created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
+    PRIMARY KEY (id),
+    UNIQUE KEY uk_site_feature_tech_key (feature_key),
+    KEY idx_site_feature_tech_sort (is_published, sort_order)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='官网功能技术实现说明';

@@ -5,13 +5,14 @@ import { fetchReleases, fetchSiteConfig } from '../api/site'
 export const HOME_SECTIONS = [
   { index: 0, label: '首页', desc: '总体介绍与功能预览' },
   { index: 1, label: 'IOnly 监测', desc: '全屏硬件监控与自定义卡片' },
-  { index: 2, label: '服务器', desc: '多标签 SSH、SFTP 与服务器监控' },
-  { index: 3, label: '事件', desc: '定时、条件触发与多步骤动作' },
-  { index: 4, label: '实用工具', desc: '13 项内置开发与文件工具' },
-  { index: 5, label: '一键截图', desc: '区域截图、贴图、文字提取与全局快捷键' },
-  { index: 6, label: '装机评测', desc: '硬件信息库、装机兼容性与 CPU 测试' },
-  { index: 7, label: '纯本地', desc: '本地存储、备份恢复与隐私安全' },
-  { index: 8, label: '下载', desc: '获取最新版本安装包' }
+  { index: 2, label: '远程', desc: 'P2P 远程桌面、键鼠控制与文件访问' },
+  { index: 3, label: '服务器', desc: '多标签 SSH、SFTP 与服务器监控' },
+  { index: 4, label: '事件', desc: '定时、条件触发与多步骤动作' },
+  { index: 5, label: '实用工具', desc: '13 项内置开发与文件工具' },
+  { index: 6, label: '一键截图', desc: '区域截图、贴图、文字提取与全局快捷键' },
+  { index: 7, label: '装机评测', desc: '硬件信息库、装机兼容性与 CPU 测试' },
+  { index: 8, label: '纯本地', desc: '本地存储、备份恢复与隐私安全' },
+  { index: 9, label: '下载', desc: '获取最新版本安装包' }
 ]
 
 export const TOOLS = [

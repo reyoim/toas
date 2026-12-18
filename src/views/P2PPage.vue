@@ -3,7 +3,7 @@ const QUALITY_PRESETS = {
   smooth: { width: 1280, quality: 55, fps: 60, delay: 6 },
   balanced: { width: 1600, quality: 65, fps: 60, delay: 6 },
   sharp: { width: 1920, quality: 78, fps: 60, delay: 6 },
-  original: { width: 4096, quality: 85, fps: 30, delay: 6 }
+  original: { width: 4096, quality: 85, fps: 60, delay: 6 }
 }
 
 function toBytes(value) {
@@ -170,6 +170,16 @@ export default {
     this.api = window.electronAPI || null
     this.pressedKeyCodes = new Set()
     this.noticeTimers = {}
+    this.videoDecoder = null
+    this.videoDecoderWidth = 0
+    this.videoDecoderHeight = 0
+    this.videoLastSeq = 0
+    this.videoWaitingKeyframe = true
+    this.videoTimestamp = 0
+    this.videoCursor = null
+    this.lastScreenFrameAt = 0
+    this.keyframeRequestAt = 0
+    this.streamRetryAttempt = 0
     this.refreshStatus()
     this.loadConfig()
     this.isFullscreen = Boolean(window.__TOAS_STATE__?.fullscreen)
@@ -672,6 +682,8 @@ export default {
       this.hasFrame = false
       this.decoding = false
       this.queuedFrame = null
+      this.resetVideoDecoder()
+      this.videoCursor = null
       const canvas = this.$refs.screenCanvas
       if (canvas) {
         try {
@@ -684,6 +696,7 @@ export default {
     },
     stopScreenTransport() {
       this.desktopGeneration += 1
+      this.resetVideoDecoder()
       if (this.streamId) {
         const id = this.streamId
         this.streamId = ''
@@ -725,6 +738,9 @@ export default {
       this.frameFps = 0
       this.frameCount = 0
       this.remoteCursorVisible = false
+      this.lastScreenFrameAt = 0
+      this.keyframeRequestAt = 0
+      this.streamRetryAttempt = 0
       this.displayIndex = 0
       this.displayCount = 1
       this.displayInitialized = false
@@ -745,13 +761,28 @@ export default {
       this.desktopActive = true
       this.frameError = ''
       this.frameCount = 0
+      this.lastScreenFrameAt = 0
+      this.keyframeRequestAt = 0
+      this.streamRetryAttempt = 0
       this.pollStartedAt = Date.now()
       this.fpsTimer = setInterval(() => {
-        const elapsed = (Date.now() - this.pollStartedAt) / 1000
-        if (elapsed < 0.6) return
-        this.frameFps = Math.round((this.frameCount / elapsed) * 10) / 10
-        this.frameCount = 0
-        this.pollStartedAt = Date.now()
+        const now = Date.now()
+        const elapsed = (now - this.pollStartedAt) / 1000
+        if (elapsed >= 0.6) {
+          this.frameFps = Math.round((this.frameCount / elapsed) * 10) / 10
+          this.frameCount = 0
+          this.pollStartedAt = now
+        }
+        // 画面流长时间无新帧时自动重建连接，避免假死
+        if (
+          this.desktopActive &&
+          this.screenMode === 'stream' &&
+          this.lastScreenFrameAt &&
+          now - this.lastScreenFrameAt > 4000
+        ) {
+          this.restartScreenTransport()
+          this.frameError = '画面响应超时，正在重新连接…'
+        }
       }, 1000)
       this.beginScreenTransport()
     },
@@ -761,7 +792,13 @@ export default {
       const generation = this.desktopGeneration
       const preset = QUALITY_PRESETS[this.desktopQuality] || QUALITY_PRESETS.balanced
       const params = { width: preset.width, quality: preset.quality, fps: preset.fps }
+      if (typeof VideoDecoder !== 'undefined' && typeof VideoEncoder !== 'undefined') {
+        params.codec = 'vp8'
+      }
       if (this.displayInitialized) params.display = this.displayIndex
+      this.resetVideoDecoder()
+      this.lastScreenFrameAt = Date.now()
+      this.keyframeRequestAt = 0
       const startStream = this.api?.p2pStartScreenStream
       if (typeof startStream === 'function') {
         this.screenMode = 'stream'
@@ -841,29 +878,202 @@ export default {
     onQualityChange() {
       this.restartScreenTransport()
     },
+    requestRemoteKeyframe() {
+      if (this.screenMode !== 'stream' || !this.streamId) return
+      if (typeof this.api?.p2pRequestScreenKeyframe !== 'function') return
+      const now = Date.now()
+      if (now - (this.keyframeRequestAt || 0) < 350) return
+      this.keyframeRequestAt = now
+      Promise.resolve(this.api.p2pRequestScreenKeyframe(this.streamId)).catch(() => {})
+    },
     onScreenFrame(payload) {
       if (!this.desktopActive || !payload) return
       if (!this.streamId || payload.streamId !== this.streamId) return
+      this.lastScreenFrameAt = Date.now()
+      this.streamRetryAttempt = 0
+      if (payload.codec === 'vp8') {
+        this.handleVideoChunk(payload)
+        return
+      }
+      this.resetVideoDecoder()
       this.enqueueFrame(payload)
+    },
+    resetVideoDecoder() {
+      if (this.videoDecoder) {
+        try {
+          this.videoDecoder.close()
+        } catch {
+          // 忽略
+        }
+        this.videoDecoder = null
+      }
+      this.videoDecoderWidth = 0
+      this.videoDecoderHeight = 0
+      this.videoLastSeq = 0
+      this.videoWaitingKeyframe = true
+      this.videoTimestamp = 0
+    },
+    createVideoDecoder(width, height) {
+      if (typeof VideoDecoder === 'undefined') {
+        this.frameError = '当前环境不支持视频解码'
+        return null
+      }
+      let decoder = null
+      decoder = new VideoDecoder({
+        output: (frame) => {
+          try {
+            if (!this.desktopActive || this.videoDecoder !== decoder) return
+            const canvas = this.$refs.screenCanvas
+            if (!canvas) return
+            const fw = frame.displayWidth || width
+            const fh = frame.displayHeight || height
+            if (!fw || !fh) return
+            if (canvas.width !== fw || canvas.height !== fh) {
+              canvas.width = fw
+              canvas.height = fh
+            }
+            const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
+            if (!ctx) return
+            ctx.drawImage(frame, 0, 0)
+            const cursor = this.videoCursor
+            const cursorValid = Boolean(cursor && cursor.valid)
+            if (this.remoteCursorVisible !== cursorValid) this.remoteCursorVisible = cursorValid
+            if (cursorValid) {
+              this.drawRemoteCursor(ctx, cursor.x * fw, cursor.y * fh, fw)
+            }
+            if (!this.hasFrame) this.hasFrame = true
+            if (this.frameWidth !== fw) this.frameWidth = fw
+            if (this.frameHeight !== fh) this.frameHeight = fh
+            if (this.frameError) this.frameError = ''
+            this.frameCount += 1
+          } catch {
+            // 忽略单帧绘制异常
+          } finally {
+            try {
+              frame.close()
+            } catch {
+              // 忽略
+            }
+          }
+        },
+        error: () => {
+          if (this.videoDecoder !== decoder) return
+          this.videoWaitingKeyframe = true
+          this.resetVideoDecoder()
+          this.frameError = '画面解码异常，正在恢复关键帧…'
+          this.requestRemoteKeyframe()
+        }
+      })
+      try {
+        decoder.configure({
+          codec: 'vp8',
+          codedWidth: width || 1280,
+          codedHeight: height || 720,
+          optimizeForLatency: true
+        })
+      } catch {
+        try {
+          decoder.close()
+        } catch {
+          // 忽略
+        }
+        this.frameError = '无法初始化解码器'
+        return null
+      }
+      this.videoDecoder = decoder
+      this.videoDecoderWidth = width
+      this.videoDecoderHeight = height
+      return decoder
+    },
+    handleVideoChunk(payload) {
+      const bytes = toBytes(payload.data)
+      if (!bytes || !bytes.length) return
+      const seq = Number(payload.seq) || 0
+      const key = Boolean(payload.key)
+      const width = Number(payload.width) || 0
+      const height = Number(payload.height) || 0
+      const cursorX = Number(payload.cursorX)
+      const cursorY = Number(payload.cursorY)
+      this.videoCursor = {
+        valid:
+          Number.isFinite(cursorX) &&
+          Number.isFinite(cursorY) &&
+          cursorX >= 0 &&
+          cursorX <= 1 &&
+          cursorY >= 0 &&
+          cursorY <= 1,
+        x: Number.isFinite(cursorX) ? cursorX : -1,
+        y: Number.isFinite(cursorY) ? cursorY : -1
+      }
+      const count = Math.max(1, Number(payload.displayCount) || 1)
+      const index = Number(payload.displayIndex) || 0
+      if (this.displayCount !== count) this.displayCount = count
+      if (!this.displayInitialized) {
+        this.displayIndex = index
+        this.displayInitialized = true
+      } else if (this.displayIndex >= count) {
+        this.displayIndex = Math.max(0, count - 1)
+      }
+      const hasGap = this.videoLastSeq && seq !== this.videoLastSeq + 1
+      const needFreshDecoder =
+        !this.videoDecoder || hasGap || this.videoDecoderWidth !== width || this.videoDecoderHeight !== height
+      if (needFreshDecoder && !key) {
+        this.videoWaitingKeyframe = true
+        if (this.videoDecoder && (hasGap || this.videoDecoderWidth !== width || this.videoDecoderHeight !== height)) {
+          this.resetVideoDecoder()
+        }
+        this.frameError = '正在同步画面…'
+        this.requestRemoteKeyframe()
+        return
+      }
+      if (needFreshDecoder) {
+        this.resetVideoDecoder()
+        if (!this.createVideoDecoder(width, height)) return
+      }
+      if (this.videoWaitingKeyframe) {
+        if (!key) return
+        this.videoWaitingKeyframe = false
+      }
+      let timestamp = Number(payload.timestamp) || 0
+      if (!timestamp || timestamp <= this.videoTimestamp) {
+        timestamp = this.videoTimestamp + Math.round(1000000 / 60)
+      }
+      this.videoTimestamp = timestamp
+      try {
+        const chunk = new EncodedVideoChunk({
+          type: key ? 'key' : 'delta',
+          timestamp,
+          duration: Math.round(1000000 / 60),
+          data: bytes
+        })
+        this.videoLastSeq = seq
+        this.videoDecoder.decode(chunk)
+      } catch {
+        this.videoWaitingKeyframe = true
+        this.resetVideoDecoder()
+        this.requestRemoteKeyframe()
+      }
     },
     onScreenStreamEnded(payload) {
       if (!payload || !this.desktopActive) return
       if (!this.streamId || payload.streamId !== this.streamId) return
+      this.resetVideoDecoder()
       const message = payload.error || '远程画面流已断开'
       this.streamId = ''
       if (/授权|未授权|失效|不在线|离线|拒绝|撤销/.test(message)) {
         this.handleDesktopAuthError(message)
         return
       }
-      this.frameError = message
+      this.streamRetryAttempt = Math.min((this.streamRetryAttempt || 0) + 1, 5)
+      const retryDelay = Math.min(800 * Math.pow(1.6, this.streamRetryAttempt - 1), 5000)
+      this.frameError = `画面流已断开，正在重新连接（${this.streamRetryAttempt}/5）…`
       const generation = this.desktopGeneration
       if (this.streamRetryTimer) clearTimeout(this.streamRetryTimer)
       this.streamRetryTimer = setTimeout(() => {
         this.streamRetryTimer = null
         if (!this.desktopActive || generation !== this.desktopGeneration) return
-        this.frameError = ''
         this.beginScreenTransport()
-      }, 800)
+      }, retryDelay)
     },
     enqueueFrame(payload) {
       this.queuedFrame = payload
@@ -902,7 +1112,7 @@ export default {
               canvas.width = bw
               canvas.height = bh
             }
-            const ctx = canvas.getContext('2d')
+            const ctx = canvas.getContext('2d', { alpha: false, desynchronized: true })
             if (ctx) {
               ctx.drawImage(bitmap, 0, 0, bw, bh)
               const cursorX = Number(payload.cursorX)
@@ -1464,6 +1674,7 @@ export default {
                   <span v-else-if="desktopActive" class="muted">正在连接远程桌面画面…</span>
                   <span v-else class="muted">远程桌面未连接</span>
                   <button v-if="!desktopActive" class="btn primary sm" type="button" @click="startDesktop">开始远程桌面</button>
+                  <button v-else-if="frameError" class="btn sm" type="button" @click="startDesktop">立即重试</button>
                 </div>
               </div>
               <div class="muted small desktop-tip">

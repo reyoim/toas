@@ -29,10 +29,9 @@
         const canvas = document.getElementById('canvas')
         let session = null
         let timer = null
-        let encoding = false
+        let generation = 0
         let lastVideoTime = -1
         let lastEncodeAt = 0
-        let generation = 0
 
         function stopCurrent() {
           generation += 1
@@ -42,8 +41,13 @@
           }
           const current = session
           session = null
-          encoding = false
-          lastVideoTime = -1
+          if (current?.encoder) {
+            try {
+              current.encoder.close()
+            } catch {
+              // 忽略
+            }
+          }
           if (current?.stream) {
             try {
               current.stream.getTracks().forEach((track) => track.stop())
@@ -83,6 +87,229 @@
           })
         }
 
+        async function startVideoEncoder({ captureId, stream, fps, bitrate, currentGeneration }) {
+          if (typeof VideoEncoder === 'undefined') {
+            throw new Error('VIDEO_CODEC_UNAVAILABLE')
+          }
+          const rawWidth = Number(video.videoWidth) || 1280
+          const rawHeight = Number(video.videoHeight) || 720
+          const width = Math.max(2, rawWidth - (rawWidth % 2))
+          const height = Math.max(2, rawHeight - (rawHeight % 2))
+          const targetFps = Math.max(1, Math.min(60, Math.round(fps || 60)))
+          const config = {
+            codec: 'vp8',
+            width,
+            height,
+            bitrate: Math.max(500000, Math.round(Number(bitrate) || 4000000)),
+            framerate: targetFps,
+            latencyMode: 'realtime',
+            hardwareAcceleration: 'no-preference'
+          }
+          let supported = false
+          try {
+            const result = await VideoEncoder.isConfigSupported(config)
+            supported = Boolean(result?.supported)
+          } catch {
+            supported = false
+          }
+          if (!supported) throw new Error('VIDEO_CODEC_UNAVAILABLE')
+          if (currentGeneration !== generation) {
+            try {
+              stream.getTracks().forEach((track) => track.stop())
+            } catch {
+              // 忽略
+            }
+            return
+          }
+          const current = {
+            captureId,
+            mode: 'video',
+            stream,
+            width,
+            height,
+            fps: targetFps,
+            forceKeyframe: true,
+            frameIndex: 0,
+            encoder: null
+          }
+          const encoder = new VideoEncoder({
+            output: (chunk) => {
+              if (session !== current) return
+              try {
+                const data = new Uint8Array(chunk.byteLength)
+                chunk.copyTo(data)
+                bridge.sendChunk({
+                  captureId,
+                  codec: 'vp8',
+                  key: chunk.type === 'key',
+                  timestamp: Number(chunk.timestamp) || Date.now() * 1000,
+                  width: video.videoWidth || width,
+                  height: video.videoHeight || height,
+                  data
+                })
+              } catch {
+                // 忽略
+              }
+            },
+            error: (error) => {
+              if (session !== current) return
+              try {
+                bridge.sendError(captureId, 'VIDEO_ENCODER_ERROR:' + String(error?.message || 'encoder error'))
+              } catch {
+                // 忽略
+              }
+            }
+          })
+          try {
+            encoder.configure(config)
+          } catch (error) {
+            try {
+              encoder.close()
+            } catch {
+              // 忽略
+            }
+            throw new Error('VIDEO_CODEC_UNAVAILABLE')
+          }
+          current.encoder = encoder
+          session = current
+          lastVideoTime = -1
+          lastEncodeAt = 0
+          const minInterval = targetFps >= 55 ? 0 : Math.max(0, Math.floor(1000 / targetFps) - 2)
+          timer = setInterval(() => {
+            if (session !== current) return
+            if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return
+            if (encoder.encodeQueueSize > 4) return
+            const now = performance.now()
+            const currentTime = video.currentTime
+            if (currentTime === lastVideoTime) return
+            lastVideoTime = currentTime
+            if (minInterval > 0 && now - lastEncodeAt < minInterval) return
+            lastEncodeAt = now
+            let frame = null
+            try {
+              frame = new VideoFrame(video, {
+                timestamp: Math.round(now * 1000),
+                duration: Math.round(1000000 / targetFps)
+              })
+              const forceKey = current.forceKeyframe || current.frameIndex === 0 || current.frameIndex % 120 === 0
+              current.forceKeyframe = false
+              encoder.encode(frame, { keyFrame: forceKey })
+              current.frameIndex += 1
+            } catch (error) {
+              try {
+                bridge.sendError(captureId, 'VIDEO_ENCODE_FAILED:' + String(error?.message || 'encode error'))
+              } catch {
+                // 忽略
+              }
+            } finally {
+              try {
+                frame?.close()
+              } catch {
+                // 忽略
+              }
+            }
+          }, 1)
+        }
+
+        async function startJpegEncoder({ captureId, stream, width, height, fps, quality, currentGeneration }) {
+          const useOffscreen = typeof OffscreenCanvas === 'function'
+          const target = useOffscreen ? new OffscreenCanvas(width, height) : canvas
+          if (!useOffscreen) {
+            canvas.width = width
+            canvas.height = height
+          }
+          const ctx = target.getContext('2d', { alpha: false, desynchronized: true })
+          const encodeBlob = () => {
+            if (useOffscreen) {
+              return target.convertToBlob({ type: 'image/jpeg', quality })
+            }
+            return new Promise((resolve) => {
+              target.toBlob((blob) => resolve(blob), 'image/jpeg', quality)
+            })
+          }
+          if (currentGeneration !== generation) {
+            try {
+              stream.getTracks().forEach((track) => track.stop())
+            } catch {
+              // 忽略
+            }
+            return
+          }
+          // 预热一次编码管线，避免页面隐藏时首帧编码长时间卡顿
+          try {
+            ctx.drawImage(video, 0, 0, width, height)
+            await encodeBlob()
+          } catch {
+            // 忽略预热失败
+          }
+          if (currentGeneration !== generation) {
+            try {
+              stream.getTracks().forEach((track) => track.stop())
+            } catch {
+              // 忽略
+            }
+            return
+          }
+          const current = {
+            captureId,
+            mode: 'jpeg',
+            stream,
+            width,
+            height,
+            encoding: false,
+            minInterval: fps >= 55 ? 0 : Math.max(0, Math.floor(1000 / fps) - 2),
+            ctx,
+            encodeBlob
+          }
+          session = current
+          lastVideoTime = -1
+          lastEncodeAt = 0
+          timer = setInterval(() => {
+            if (session !== current || current.encoding) return
+            if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return
+            const now = performance.now()
+            const currentTime = video.currentTime
+            if (currentTime === lastVideoTime) return
+            lastVideoTime = currentTime
+            if (current.minInterval > 0 && now - lastEncodeAt < current.minInterval) return
+            lastEncodeAt = now
+            current.encoding = true
+            try {
+              current.ctx.drawImage(video, 0, 0, width, height)
+            } catch {
+              current.encoding = false
+              return
+            }
+            current
+              .encodeBlob()
+              .then((blob) => {
+                if (session !== current) {
+                  current.encoding = false
+                  return
+                }
+                // 当前帧已固化为不可变 Blob，可立即开始绘制下一帧
+                current.encoding = false
+                if (!blob || !blob.size) return
+                blob
+                  .arrayBuffer()
+                  .then((buffer) => {
+                    if (session !== current) return
+                    bridge.sendFrame({
+                      captureId,
+                      jpeg: new Uint8Array(buffer),
+                      width,
+                      height,
+                      timestamp: Date.now()
+                    })
+                  })
+                  .catch(() => {})
+              })
+              .catch(() => {
+                current.encoding = false
+              })
+          }, 1)
+        }
+
         async function start(payload) {
           stopCurrent()
           const currentGeneration = generation
@@ -94,8 +321,10 @@
           const targetHeight = Math.max(1, Math.round(Number(cfg.height) || 720))
           const fps = Math.max(1, Math.min(60, Math.round(Number(cfg.fps) || 60)))
           const quality = Math.min(0.95, Math.max(0.2, (Number(cfg.quality) || 60) / 100))
+          const mode = cfg.mode === 'video' ? 'video' : 'jpeg'
+          let stream = null
           try {
-            const stream = await navigator.mediaDevices.getUserMedia({
+            stream = await navigator.mediaDevices.getUserMedia({
               audio: false,
               video: {
                 mandatory: {
@@ -134,106 +363,39 @@
               }
               return
             }
+            if (mode === 'video') {
+              await startVideoEncoder({
+                captureId,
+                stream,
+                fps,
+                bitrate: Number(cfg.bitrate) || 0,
+                currentGeneration
+              })
+              return
+            }
             const width = Math.max(1, Math.round(Number(cfg.width) || video.videoWidth || targetWidth))
             const height = Math.max(1, Math.round(Number(cfg.height) || video.videoHeight || targetHeight))
-            const useOffscreen = typeof OffscreenCanvas === 'function'
-            const target = useOffscreen ? new OffscreenCanvas(width, height) : canvas
-            if (!useOffscreen) {
-              canvas.width = width
-              canvas.height = height
-            }
-            const ctx = target.getContext('2d', { alpha: false, desynchronized: true })
-            const encodeBlob = () => {
-              if (useOffscreen) {
-                return target.convertToBlob({ type: 'image/jpeg', quality })
-              }
-              return new Promise((resolve) => {
-                target.toBlob((blob) => resolve(blob), 'image/jpeg', quality)
-              })
-            }
-            if (currentGeneration !== generation) {
-              try {
-                stream.getTracks().forEach((track) => track.stop())
-              } catch {
-                // 忽略
-              }
-              return
-            }
-            // 预热一次编码管线，避免页面隐藏时首帧编码长时间卡顿
-            try {
-              ctx.drawImage(video, 0, 0, width, height)
-              await encodeBlob()
-            } catch {
-              // 忽略预热失败
-            }
-            if (currentGeneration !== generation) {
-              try {
-                stream.getTracks().forEach((track) => track.stop())
-              } catch {
-                // 忽略
-              }
-              return
-            }
-            const current = {
+            await startJpegEncoder({
               captureId,
               stream,
               width,
               height,
+              fps,
               quality,
-              minInterval: fps >= 55 ? 0 : Math.max(0, Math.floor(1000 / fps) - 2),
-              ctx,
-              encodeBlob
-            }
-            session = current
-            encoding = false
-            lastVideoTime = -1
-            lastEncodeAt = 0
-            timer = setInterval(() => {
-              if (session !== current || encoding) return
-              if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return
-              const now = performance.now()
-              const currentTime = video.currentTime
-              if (currentTime === lastVideoTime) return
-              lastVideoTime = currentTime
-              if (current.minInterval > 0 && now - lastEncodeAt < current.minInterval) return
-              lastEncodeAt = now
-              encoding = true
-              try {
-                current.ctx.drawImage(video, 0, 0, width, height)
-              } catch {
-                encoding = false
-                return
-              }
-              current
-                .encodeBlob()
-                .then((blob) => {
-                  if (session !== current) {
-                    encoding = false
-                    return
-                  }
-                  // 当前帧已固化为不可变 Blob，可立即开始绘制下一帧
-                  encoding = false
-                  if (!blob || !blob.size) return
-                  blob
-                    .arrayBuffer()
-                    .then((buffer) => {
-                      if (session !== current) return
-                      bridge.sendFrame({
-                        captureId,
-                        jpeg: new Uint8Array(buffer),
-                        width,
-                        height,
-                        timestamp: Date.now()
-                      })
-                    })
-                    .catch(() => {})
-                })
-                .catch(() => {
-                  encoding = false
-                })
-            }, 1)
+              currentGeneration
+            })
           } catch (error) {
             if (currentGeneration !== generation) return
+            try {
+              stream?.getTracks().forEach((track) => track.stop())
+            } catch {
+              // 忽略
+            }
+            try {
+              video.srcObject = null
+            } catch {
+              // 忽略
+            }
             try {
               bridge.sendError(captureId, String(error?.message || '无法启动屏幕采集'))
             } catch {
@@ -248,6 +410,10 @@
         bridge.onStop((captureId) => {
           if (!session) return
           if (!captureId || captureId === session.captureId) stopCurrent()
+        })
+        bridge.onKeyframeRequest((captureId) => {
+          if (!session || session.mode !== 'video') return
+          if (!captureId || captureId === session.captureId) session.forceKeyframe = true
         })
       })()
     </script>

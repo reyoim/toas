@@ -8,6 +8,7 @@ defineProps({
 
 const slides = [
   { key: 'monitor', label: 'IOnly 监测' },
+  { key: 'remote', label: 'P2P 远程' },
   { key: 'server', label: '服务器' },
   { key: 'event', label: '事件' },
   { key: 'tools', label: '实用工具' },
@@ -66,7 +67,7 @@ onBeforeUnmount(() => {
         </h1>
 
         <p class="hero-lead reveal">
-          面向 Windows 7 / 10 / 11，包含 IOnly 硬件监测、多标签 SSH 与 SFTP、事件提醒和常用小工具。数据保存在本机，打开即可使用。
+          面向 Windows 7 / 10 / 11，包含 IOnly 硬件监测、P2P 远程协助、多标签 SSH 与 SFTP、事件提醒和常用小工具。数据保存在本机，打开即可使用。
         </p>
 
         <div class="btn-group reveal">
@@ -134,8 +135,45 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
+            <!-- P2P 远程 -->
+            <div v-else-if="current === 1" key="remote" class="carousel-panel remote-panel">
+              <div class="remote-panel-top">
+                <span class="rp-device"><i></i>DESKTOP-REMOTE · 已授权</span>
+                <span class="rp-fps mono">VP8 · 60 FPS</span>
+              </div>
+              <div class="rp-screen">
+                <div class="rp-side">
+                  <span class="rp-line active"></span>
+                  <span class="rp-line"></span>
+                  <span class="rp-line"></span>
+                  <span class="rp-line short"></span>
+                </div>
+                <div class="rp-main">
+                  <div class="rp-tile-row">
+                    <span class="rp-tile blue"></span>
+                    <span class="rp-tile green"></span>
+                    <span class="rp-tile amber"></span>
+                  </div>
+                  <div class="rp-tile-row">
+                    <span class="rp-tile purple"></span>
+                    <span class="rp-tile slate"></span>
+                    <span class="rp-tile blue"></span>
+                  </div>
+                  <svg class="rp-cursor" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M5 3l14 9-6.2 1.3L10.5 19z" fill="#111827" stroke="#ffffff" stroke-width="1.6" stroke-linejoin="round" />
+                  </svg>
+                </div>
+              </div>
+              <div class="remote-panel-tags">
+                <span>自动发现</span>
+                <span>授权确认</span>
+                <span>键鼠控制</span>
+                <span>远程文件</span>
+              </div>
+            </div>
+
             <!-- 服务器 -->
-            <div v-else-if="current === 1" key="server" class="carousel-panel terminal">
+            <div v-else-if="current === 2" key="server" class="carousel-panel terminal">
               <div class="term-subtabs">
                 <span class="on">prod-01</span>
                 <span>backup</span>
@@ -154,7 +192,7 @@ onBeforeUnmount(() => {
             </div>
 
             <!-- 事件 -->
-            <div v-else-if="current === 2" key="event" class="carousel-panel">
+            <div v-else-if="current === 3" key="event" class="carousel-panel">
               <div class="event-top">
                 <span class="event-name">事件提醒 · 学校签到</span>
                 <span class="event-state">已启用</span>
@@ -168,7 +206,7 @@ onBeforeUnmount(() => {
             </div>
 
             <!-- 实用工具 -->
-            <div v-else-if="current === 3" key="tools" class="carousel-panel">
+            <div v-else-if="current === 4" key="tools" class="carousel-panel">
               <div class="mini-tool-head">
                 <span class="mini-tool-title">内置工具箱</span>
                 <span class="mini-tool-count">13 项工具</span>
@@ -182,7 +220,7 @@ onBeforeUnmount(() => {
             </div>
 
             <!-- 桌面效率 -->
-            <div v-else-if="current === 4" key="efficiency" class="carousel-panel">
+            <div v-else-if="current === 5" key="efficiency" class="carousel-panel">
               <div class="eff-layout">
                 <div class="eff-palette">
                   <div class="eff-search mono">
@@ -1112,6 +1150,135 @@ onBeforeUnmount(() => {
 .active .reveal:nth-child(4) { transition-delay: 220ms; }
 .active .reveal:nth-child(5) { transition-delay: 280ms; }
 .active .reveal:nth-child(6) { transition-delay: 340ms; }
+
+/* P2P 远程预览 */
+.remote-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.remote-panel-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rp-device {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.rp-device i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+
+.rp-fps {
+  padding: 1px 7px;
+  border-radius: 5px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.rp-screen {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 9px;
+  background: #111827;
+}
+
+.rp-side {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 10px;
+  background: #0f172a;
+}
+
+.rp-line {
+  display: block;
+  height: 7px;
+  border-radius: 4px;
+  background: rgba(148, 163, 184, 0.32);
+}
+
+.rp-line.active {
+  background: rgba(96, 165, 250, 0.85);
+}
+
+.rp-line.short {
+  width: 62%;
+}
+
+.rp-main {
+  position: relative;
+  padding: 12px;
+  background: linear-gradient(160deg, #1e293b 0%, #0f172a 100%);
+}
+
+.rp-tile-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.rp-tile-row + .rp-tile-row {
+  margin-top: 6px;
+}
+
+.rp-tile {
+  height: 34px;
+  border-radius: 5px;
+  opacity: 0.85;
+}
+
+.rp-tile.blue { background: #3b82f6; }
+.rp-tile.green { background: #22c55e; }
+.rp-tile.amber { background: #f59e0b; }
+.rp-tile.purple { background: #8b5cf6; }
+.rp-tile.slate { background: #64748b; }
+
+.rp-cursor {
+  position: absolute;
+  right: 26%;
+  bottom: 22%;
+  width: 20px;
+  height: 20px;
+  filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.45));
+  animation: rp-cursor-float 3.2s ease-in-out infinite;
+}
+
+@keyframes rp-cursor-float {
+  0%, 100% { transform: translate(0, 0); }
+  50% { transform: translate(-12px, -9px); }
+}
+
+.remote-panel-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.remote-panel-tags span {
+  padding: 3px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-soft);
+  color: var(--text-2);
+  font-size: 11px;
+}
 
 @media (max-width: 960px) {
   .hero-stats {

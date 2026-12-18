@@ -17,6 +17,7 @@ const listRef = ref(null)
 const pages = [
   { title: '首页', desc: '产品总览与功能预览', tag: '页面', to: '/' },
   { title: '下载中心', desc: '获取最新 Windows 安装包', tag: '页面', to: '/download' },
+  { title: '技术实现', desc: '各功能使用的技术与实现流程', tag: '页面', to: '/tech' },
   { title: '版本日志', desc: '查看全部版本更新记录', tag: '页面', to: '/changelog' },
   { title: '关于项目', desc: '运行环境、技术栈与开源许可', tag: '页面', to: '/about' }
 ]
@@ -48,7 +49,7 @@ const groups = computed(() => {
     tag: '实用工具',
     title: tool.name,
     desc: tool.desc,
-    to: { path: '/', query: { page: '4', tool: tool.id } }
+    to: { path: '/', query: { page: '5', tool: tool.id } }
   }))
 
   const logItems = siteRelease.items

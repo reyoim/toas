@@ -64,6 +64,16 @@ let statusCache = null
 let captureWindow = null
 let captureSession = null
 let captureBusy = false
+let capturePrewarmWindow = null
+let capturePrewarmPromise = null
+let pendingCaptureReady = null
+let screenshotProcess = null
+let screenshotStdoutRest = ''
+let screenshotReady = false
+let screenshotReadyPromise = null
+let screenshotReadyResolve = null
+let pendingScreenshotJob = null
+let screenshotChain = Promise.resolve()
 let captureShortcutStatus = { region: false, copy: false, pin: false }
 let pageHotkeyStatus = {}
 const pinWindows = new Map()
@@ -2089,11 +2099,222 @@ async function buildServicePayload(page, includeWindowsServices = false) {
   return payload
 }
 
+function getScreenshotHelperPath() {
+  if (process.platform !== 'win32') return ''
+  if (app.isPackaged && process.resourcesPath) {
+    const unpacked = path.join(process.resourcesPath, 'app.asar.unpacked', 'electron', 'screenshot-helper.ps1')
+    if (fs.existsSync(unpacked)) return unpacked
+  }
+  return path.join(__dirname, 'screenshot-helper.ps1')
+}
+
+function failPendingScreenshotJob(message) {
+  const job = pendingScreenshotJob
+  pendingScreenshotJob = null
+  if (!job) return
+  clearTimeout(job.timer)
+  job.reject(new Error(message || '截图失败'))
+}
+
+function handleScreenshotStdout(chunk) {
+  screenshotStdoutRest += chunk.toString('utf8')
+  let index = screenshotStdoutRest.indexOf('\n')
+  while (index >= 0) {
+    const line = screenshotStdoutRest.slice(0, index).trim()
+    screenshotStdoutRest = screenshotStdoutRest.slice(index + 1)
+    if (line) {
+      if (line === 'ready') {
+        screenshotReady = true
+        if (screenshotReadyResolve) {
+          screenshotReadyResolve(true)
+          screenshotReadyResolve = null
+        }
+      } else if (pendingScreenshotJob) {
+        const job = pendingScreenshotJob
+        pendingScreenshotJob = null
+        clearTimeout(job.timer)
+        if (line.startsWith('ok ')) {
+          try {
+            job.resolve(Buffer.from(line.slice(3), 'base64'))
+          } catch (error) {
+            job.reject(error)
+          }
+        } else if (line.startsWith('err ')) {
+          job.reject(new Error(line.slice(4) || '截图失败'))
+        } else {
+          job.reject(new Error('截图助手返回异常'))
+        }
+      }
+    }
+    index = screenshotStdoutRest.indexOf('\n')
+  }
+}
+
+function getScreenshotProcess() {
+  if (screenshotProcess && !screenshotProcess.killed && screenshotProcess.exitCode === null) {
+    return screenshotProcess
+  }
+  if (process.platform !== 'win32' || isQuitting) return null
+  const scriptPath = getScreenshotHelperPath()
+  if (!scriptPath || !fs.existsSync(scriptPath)) return null
+  screenshotStdoutRest = ''
+  screenshotReady = false
+  screenshotReadyPromise = new Promise((resolve) => {
+    screenshotReadyResolve = resolve
+  })
+  try {
+    const child = spawn(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath],
+      { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }
+    )
+    screenshotProcess = child
+    child.stdout.on('data', handleScreenshotStdout)
+    const reset = () => {
+      if (screenshotProcess !== child) return
+      screenshotProcess = null
+      screenshotReady = false
+      screenshotStdoutRest = ''
+      screenshotReadyPromise = null
+      if (screenshotReadyResolve) {
+        screenshotReadyResolve(false)
+        screenshotReadyResolve = null
+      }
+      failPendingScreenshotJob('截图助手已退出')
+    }
+    child.on('exit', reset)
+    child.on('error', reset)
+    return child
+  } catch {
+    screenshotProcess = null
+    screenshotReadyPromise = null
+    screenshotReadyResolve = null
+    return null
+  }
+}
+
+function stopScreenshotProcess() {
+  const child = screenshotProcess
+  screenshotProcess = null
+  screenshotReady = false
+  screenshotStdoutRest = ''
+  if (screenshotReadyResolve) {
+    screenshotReadyResolve(false)
+    screenshotReadyResolve = null
+  }
+  screenshotReadyPromise = null
+  failPendingScreenshotJob('截图已停止')
+  if (child) {
+    try {
+      child.kill()
+    } catch {
+      // 忽略
+    }
+  }
+}
+
+function prewarmScreenshotHelper() {
+  if (process.platform !== 'win32' || isQuitting) return
+  try {
+    getScreenshotProcess()
+  } catch {
+    // 忽略预热失败，后续会回退到 desktopCapturer
+  }
+}
+
+async function waitScreenshotHelperReady(timeout = 450) {
+  if (screenshotReady) return true
+  prewarmScreenshotHelper()
+  const readyPromise = screenshotReadyPromise
+  if (!readyPromise) return false
+  const ready = await Promise.race([
+    readyPromise,
+    new Promise((resolve) => setTimeout(() => resolve(false), timeout))
+  ])
+  return Boolean(ready)
+}
+
+function captureScreenGdi(rect) {
+  const run = async () => {
+    if (!screenshotReady) {
+      prewarmScreenshotHelper()
+      throw new Error('截图助手未就绪')
+    }
+    const child = screenshotProcess
+    if (!child || child.killed || !child.stdin || child.stdin.destroyed) {
+      throw new Error('截图助手不可用')
+    }
+    const line = `capture ${Math.round(rect.x)} ${Math.round(rect.y)} ${Math.max(1, Math.round(rect.width))} ${Math.max(1, Math.round(rect.height))}`
+    return await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        if (pendingScreenshotJob && pendingScreenshotJob.timer === timer) {
+          pendingScreenshotJob = null
+          try {
+            child.kill()
+          } catch {
+            // 忽略
+          }
+          reject(new Error('屏幕截图超时'))
+        }
+      }, 1500)
+      pendingScreenshotJob = { resolve, reject, timer }
+      try {
+        child.stdin.write(`${line}\n`)
+      } catch {
+        clearTimeout(timer)
+        pendingScreenshotJob = null
+        reject(new Error('截图助手写入失败'))
+      }
+    })
+  }
+  const result = screenshotChain.then(run, run)
+  screenshotChain = result.catch(() => {})
+  return result
+}
+
 async function captureScreen(displayIndex = 0) {
   const displays = screen.getAllDisplays()
   if (!displays.length) throw new Error('未检测到显示器')
   const index = Math.min(Math.max(0, displayIndex), displays.length - 1)
   const display = displays[index]
+  const bounds = display.bounds || { x: 0, y: 0, width: display.size.width, height: display.size.height }
+  let rect = null
+  try {
+    if (typeof screen.dipToScreenRect === 'function') {
+      rect = screen.dipToScreenRect(null, bounds)
+    }
+  } catch {
+    rect = null
+  }
+  if (!rect || !(rect.width > 0) || !(rect.height > 0)) {
+    const scale = Number(display.scaleFactor) || 1
+    rect = {
+      x: Math.round(bounds.x * scale),
+      y: Math.round(bounds.y * scale),
+      width: Math.max(1, Math.round(bounds.width * scale)),
+      height: Math.max(1, Math.round(bounds.height * scale))
+    }
+  }
+  if (process.platform === 'win32') {
+    const helperReady = await waitScreenshotHelperReady(screenshotReady ? 0 : 450)
+    if (helperReady) {
+      try {
+        const png = await captureScreenGdi(rect)
+        if (png && png.length) {
+          return {
+            png,
+            width: Math.max(1, Math.round(rect.width)),
+            height: Math.max(1, Math.round(rect.height)),
+            displayIndex: index,
+            displayId: String(display.id),
+            displayCount: displays.length
+          }
+        }
+      } catch {
+        prewarmScreenshotHelper()
+      }
+    }
+  }
   const width = Math.max(1, Math.round(display.size.width * display.scaleFactor))
   const height = Math.max(1, Math.round(display.size.height * display.scaleFactor))
   const sources = await desktopCapturer.getSources({
@@ -2155,17 +2376,145 @@ function writeImageBufferToClipboard(buffer) {
 async function hideMainForCapture() {
   if (!mainWindow || mainWindow.isDestroyed()) return false
   if (!mainWindow.isVisible() || mainWindow.isMinimized()) return false
+  // 先立即设为完全透明，再隐藏窗口；避免 Windows 隐藏动画期间截到半透明工具箱
+  try {
+    mainWindow.setOpacity(0)
+  } catch {
+    // 忽略
+  }
   mainWindow.hide()
-  // 等待窗口隐藏完成，避免把工具箱自身截进画面
-  await captureDelay(180)
+  // 等待一帧以上的桌面合成刷新，确保窗口内容完全从屏幕移除
+  await captureDelay(70)
   return true
 }
 
 function restoreMainAfterCapture(shouldRestore) {
   if (!shouldRestore || isQuitting) return
   if (!mainWindow || mainWindow.isDestroyed()) return
+  try {
+    mainWindow.setOpacity(1)
+  } catch {
+    // 忽略
+  }
   mainWindow.show()
   mainWindow.focus()
+}
+
+function buildCaptureSessionDto(session) {
+  if (!session) return null
+  return {
+    id: session.id,
+    dataUrl: session.dataUrl,
+    imageWidth: session.imageWidth,
+    imageHeight: session.imageHeight,
+    displayBounds: session.displayBounds,
+    scaleFactor: session.scaleFactor,
+    autoCopy: Boolean(session.autoCopy),
+    autoPin: Boolean(session.autoPin),
+    autoAction: session.autoAction || (session.autoCopy ? 'copy' : '')
+  }
+}
+
+function createCaptureOverlayWindow(bounds) {
+  const win = new BrowserWindow({
+    x: bounds?.x,
+    y: bounds?.y,
+    width: bounds?.width || 640,
+    height: bounds?.height || 360,
+    frame: false,
+    transparent: false,
+    resizable: false,
+    movable: false,
+    minimizable: false,
+    maximizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    hasShadow: false,
+    show: false,
+    backgroundColor: '#000000',
+    title: '区域截图',
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      backgroundThrottling: false
+    }
+  })
+  win.setAlwaysOnTop(true, 'screen-saver')
+  win.on('closed', () => {
+    if (capturePrewarmWindow === win) {
+      capturePrewarmWindow = null
+      capturePrewarmPromise = null
+    }
+    if (captureWindow !== win) return
+    captureWindow = null
+    const session = captureSession
+    captureSession = null
+    captureBusy = false
+    restoreMainAfterCapture(Boolean(session?.restoreMain))
+    if (session?.resolveComplete && !session.completed) {
+      session.completed = true
+      session.resolveComplete({ ok: false, canceled: true, error: '已取消截图' })
+    }
+  })
+  return win
+}
+
+function prewarmCaptureOverlay() {
+  if (isQuitting) return
+  if (captureWindow) return
+  if (capturePrewarmWindow && !capturePrewarmWindow.isDestroyed()) return
+  try {
+    const win = createCaptureOverlayWindow(null)
+    capturePrewarmWindow = win
+    capturePrewarmPromise = win.loadFile(path.join(__dirname, 'capture.html'))
+      .then(() => true)
+      .catch(() => {
+        if (capturePrewarmWindow === win) {
+          capturePrewarmWindow = null
+          capturePrewarmPromise = null
+        }
+        try {
+          win.destroy()
+        } catch {
+          // 忽略
+        }
+        return false
+      })
+  } catch {
+    capturePrewarmWindow = null
+    capturePrewarmPromise = null
+  }
+}
+
+function waitCaptureReady(win, sessionId, timeout = 900) {
+  return new Promise((resolve) => {
+    if (pendingCaptureReady) {
+      clearTimeout(pendingCaptureReady.timer)
+      pendingCaptureReady.resolve(false)
+      pendingCaptureReady = null
+    }
+    const timer = setTimeout(() => {
+      if (pendingCaptureReady && pendingCaptureReady.sessionId === sessionId) {
+        pendingCaptureReady = null
+        resolve(false)
+      }
+    }, timeout)
+    pendingCaptureReady = { win, sessionId, resolve, timer }
+  })
+}
+
+function handleCaptureReady(event, payload = {}) {
+  const win = captureWindow
+  if (!win || win.isDestroyed() || event.sender !== win.webContents) return
+  const sessionId = String(payload?.id || captureSession?.id || '')
+  if (!captureSession || !sessionId || sessionId !== captureSession.id) return
+  if (!pendingCaptureReady || pendingCaptureReady.sessionId !== sessionId) return
+  const pending = pendingCaptureReady
+  pendingCaptureReady = null
+  clearTimeout(pending.timer)
+  pending.resolve(true)
 }
 
 async function startRegionCapture(options = {}) {
@@ -2181,12 +2530,14 @@ async function startRegionCapture(options = {}) {
   let restoreMain = false
   let resolveComplete = null
   const completion = autoAction ? new Promise((resolve) => { resolveComplete = resolve }) : null
+  let win = null
   try {
     const cursor = screen.getCursorScreenPoint()
     const display = screen.getDisplayNearestPoint(cursor) || screen.getPrimaryDisplay()
     const displays = screen.getAllDisplays()
     let index = displays.findIndex((item) => String(item.id) === String(display.id))
     if (index < 0) index = 0
+    // 提前开始获取截图，同时隐藏主窗口
     restoreMain = await hideMainForCapture()
     const shot = await captureScreen(index)
     const bounds = {
@@ -2209,63 +2560,59 @@ async function startRegionCapture(options = {}) {
       resolveComplete,
       completed: false
     }
-    const win = new BrowserWindow({
-      x: bounds.x,
-      y: bounds.y,
-      width: bounds.width,
-      height: bounds.height,
-      frame: false,
-      transparent: false,
-      resizable: false,
-      movable: false,
-      minimizable: false,
-      maximizable: false,
-      fullscreenable: false,
-      skipTaskbar: true,
-      alwaysOnTop: true,
-      hasShadow: false,
-      show: false,
-      backgroundColor: '#000000',
-      title: autoAction === 'pin' ? '一键贴图' : autoCopy ? '截图并复制' : '区域截图',
-      webPreferences: {
-        preload: path.join(__dirname, 'preload.js'),
-        contextIsolation: true,
-        nodeIntegration: false
-      }
-    })
-    captureWindow = win
-    win.setAlwaysOnTop(true, 'screen-saver')
-    win.setBounds(bounds)
-    win.once('ready-to-show', () => {
-      if (win.isDestroyed()) return
+    const sessionId = captureSession.id
+    let reused = false
+    if (capturePrewarmWindow && !capturePrewarmWindow.isDestroyed()) {
+      win = capturePrewarmWindow
+      capturePrewarmWindow = null
+      capturePrewarmPromise = null
+      reused = true
       win.setBounds(bounds)
-      win.setAlwaysOnTop(true, 'screen-saver')
-      win.show()
-      win.focus()
-      win.moveTop()
-    })
-    win.on('closed', () => {
-      if (captureWindow !== win) return
-      captureWindow = null
-      const session = captureSession
-      captureSession = null
-      captureBusy = false
-      restoreMainAfterCapture(Boolean(session?.restoreMain))
-      if (session?.resolveComplete && !session.completed) {
-        session.completed = true
-        session.resolveComplete({ ok: false, canceled: true, error: '已取消截图' })
-      }
-    })
-    await win.loadFile(path.join(__dirname, 'capture.html'))
+    } else {
+      win = createCaptureOverlayWindow(bounds)
+      win.setBounds(bounds)
+    }
+    captureWindow = win
+    try {
+      win.setTitle(autoAction === 'pin' ? '一键贴图' : autoCopy ? '截图并复制' : '区域截图')
+    } catch {
+      // 忽略
+    }
+    const readyPromise = waitCaptureReady(win, sessionId, reused ? 900 : 1800)
+    if (reused) {
+      win.webContents.send('capture:session', buildCaptureSessionDto(captureSession))
+    } else {
+      await win.loadFile(path.join(__dirname, 'capture.html'))
+    }
+    await readyPromise
+    if (win.isDestroyed() || captureWindow !== win || captureSession?.id !== sessionId) {
+      return { ok: false, canceled: true, error: '已取消截图' }
+    }
+    win.setBounds(bounds)
+    win.setAlwaysOnTop(true, 'screen-saver')
+    win.show()
+    win.focus()
+    win.moveTop()
     if (autoAction) return await completion
     return { ok: true }
   } catch (error) {
     captureBusy = false
-    const win = captureWindow
+    if (pendingCaptureReady) {
+      clearTimeout(pendingCaptureReady.timer)
+      pendingCaptureReady.resolve(false)
+      pendingCaptureReady = null
+    }
+    const activeWin = captureWindow || win
     captureWindow = null
     const session = captureSession
     captureSession = null
-    if (win && !win.isDestroyed()) win.destroy()
+    if (activeWin && !activeWin.isDestroyed()) {
+      try {
+        activeWin.destroy()
+      } catch {
+        // 忽略
+      }
+    }
     restoreMainAfterCapture(Boolean(session?.restoreMain ?? restoreMain))
     const result = { ok: false, error: error?.message || '启动截图失败' }
     if (resolveComplete) resolveComplete(result)
@@ -2440,7 +2787,8 @@ function showOcrResultWindow(text, source = '截图') {
 function createPinWindow(payload = {}) {
   if (!captureSession) return { ok: false, error: '截图会话已结束' }
   try {
-    const buffer = parseImageDataUrl(payload.dataUrl)
+    const dataUrl = String(payload.dataUrl || '')
+    parseImageDataUrl(dataUrl)
     const bounds = captureSession.displayBounds
     const width = Math.max(20, Math.round(Number(payload.width) || 0))
     const height = Math.max(20, Math.round(Number(payload.height) || 0))
@@ -2448,7 +2796,7 @@ function createPinWindow(payload = {}) {
     const y = bounds.y + Math.round(Number(payload.y) || 0)
     const id = `pin-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
     pinImages.set(id, {
-      dataUrl: `data:image/png;base64,${buffer.toString('base64')}`,
+      dataUrl,
       aspectRatio: width / height,
       x,
       y,
@@ -3776,20 +4124,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('capture:start-region', () => startRegionCapture())
   ipcMain.handle('capture:quick-copy', () => quickCaptureCopy())
   ipcMain.handle('capture:quick-pin', () => quickCapturePin())
-  ipcMain.handle('capture:get-session', () => {
-    if (!captureSession) return null
-    return {
-      id: captureSession.id,
-      dataUrl: captureSession.dataUrl,
-      imageWidth: captureSession.imageWidth,
-      imageHeight: captureSession.imageHeight,
-      displayBounds: captureSession.displayBounds,
-      scaleFactor: captureSession.scaleFactor,
-      autoCopy: Boolean(captureSession.autoCopy),
-      autoPin: Boolean(captureSession.autoPin),
-      autoAction: captureSession.autoAction || (captureSession.autoCopy ? 'copy' : '')
-    }
-  })
+  ipcMain.handle('capture:get-session', () => buildCaptureSessionDto(captureSession))
+  ipcMain.on('capture:ready', handleCaptureReady)
   ipcMain.handle('capture:finish', (_event, payload = {}) => {
     const session = captureSession
     if (session?.resolveComplete && !session.completed) {
@@ -3808,7 +4144,37 @@ app.whenReady().then(async () => {
       }
     }
     const win = captureWindow
-    if (win && !win.isDestroyed()) win.close()
+    captureWindow = null
+    captureSession = null
+    captureBusy = false
+    if (pendingCaptureReady) {
+      clearTimeout(pendingCaptureReady.timer)
+      pendingCaptureReady.resolve(false)
+      pendingCaptureReady = null
+    }
+    if (win && !win.isDestroyed()) {
+      try {
+        win.webContents.send('capture:reset')
+      } catch {
+        // 忽略
+      }
+      try {
+        win.hide()
+      } catch {
+        // 忽略
+      }
+      if (!isQuitting && !capturePrewarmWindow) {
+        capturePrewarmWindow = win
+        capturePrewarmPromise = Promise.resolve(true)
+      } else {
+        try {
+          win.destroy()
+        } catch {
+          // 忽略
+        }
+      }
+    }
+    restoreMainAfterCapture(Boolean(session?.restoreMain))
     return { ok: true }
   })
   ipcMain.handle('capture:copy-image', (_event, dataUrl) => {
@@ -5320,6 +5686,13 @@ app.whenReady().then(async () => {
   startClipboardWatcher()
   ensureMiniWindow()
   if (settings.miniWidgetOpen) toggleMiniWindow(true)
+  if (settings.screenshotHotkeysEnabled !== false) {
+    setTimeout(() => {
+      if (isQuitting) return
+      prewarmScreenshotHelper()
+      prewarmCaptureOverlay()
+    }, 400)
+  }
   refreshServerMonitor().catch(() => {})
   serverMonitorTimer = setInterval(() => {
     refreshServerMonitor().catch(() => {})
@@ -5346,6 +5719,14 @@ app.on('will-quit', () => {
   if (storeTimer) clearInterval(storeTimer)
   if (serverMonitorTimer) clearInterval(serverMonitorTimer)
   globalShortcut.unregisterAll()
+  stopScreenshotProcess()
+  if (capturePrewarmWindow && !capturePrewarmWindow.isDestroyed()) {
+    try {
+      capturePrewarmWindow.destroy()
+    } catch {
+      // 忽略
+    }
+  }
   closeAllSshSessions()
   try {
     p2pService?.stop()

@@ -324,7 +324,7 @@
       clearTimeout(autoCopyTimer)
       autoCopyTimer = setTimeout(() => {
         if (autoAction && rect && !busy) handleAction(autoAction)
-      }, 50)
+      }, 16)
     }
 
     function positionToolbar() {
@@ -344,8 +344,10 @@
     }
 
     function cropSelection() {
-      const scaleX = imageWidth / Math.max(1, window.innerWidth)
-      const scaleY = imageHeight / Math.max(1, window.innerHeight)
+      const viewWidth = Math.max(1, Number(session?.displayBounds?.width) || window.innerWidth)
+      const viewHeight = Math.max(1, Number(session?.displayBounds?.height) || window.innerHeight)
+      const scaleX = imageWidth / viewWidth
+      const scaleY = imageHeight / viewHeight
       const sx = clamp(Math.round(rect.x * scaleX), 0, Math.max(0, imageWidth - 1))
       const sy = clamp(Math.round(rect.y * scaleY), 0, Math.max(0, imageHeight - 1))
       const sw = Math.max(1, Math.min(imageWidth - sx, Math.round(rect.w * scaleX)))
@@ -655,27 +657,78 @@
       renderRect()
     })
 
-    async function init() {
+    let sessionLoadToken = 0
+    const DEFAULT_HINT = '拖动鼠标框选区域 · 双击或 Enter 复制 · Esc 取消'
+
+    function resetInteraction() {
+      clearTimeout(autoCopyTimer)
+      rect = null
+      drag = null
+      autoAction = ''
+      setBusy(false)
+      hideToast()
+      ocrPanel.classList.add('hidden')
+      selectionEl.classList.add('hidden')
+      toolbar.classList.add('hidden')
+      hintEl.textContent = DEFAULT_HINT
+    }
+
+    async function loadSession(nextSession) {
+      const token = ++sessionLoadToken
+      resetInteraction()
+      session = nextSession || null
+      if (!session?.dataUrl) {
+        shotEl.removeAttribute('src')
+        return
+      }
+      autoAction = session.autoAction || (session.autoPin ? 'pin' : session.autoCopy ? 'copy' : '')
+      if (autoAction === 'copy') {
+        hintEl.textContent = '拖动鼠标框选区域，松开后自动复制到剪贴板 · Esc / 右键取消'
+      } else if (autoAction === 'pin') {
+        hintEl.textContent = '拖动鼠标框选区域，松开后自动贴图到桌面 · Esc / 右键取消'
+      }
       try {
-        session = await api.getCaptureSession()
-        if (!session?.dataUrl) {
-          await api.finishCapture({ canceled: true })
-          return
-        }
-        autoAction = session.autoAction || (session.autoPin ? 'pin' : session.autoCopy ? 'copy' : '')
-        if (autoAction === 'copy') {
-          hintEl.textContent = '拖动鼠标框选区域，松开后自动复制到剪贴板 · Esc / 右键取消'
-        } else if (autoAction === 'pin') {
-          hintEl.textContent = '拖动鼠标框选区域，松开后自动贴图到桌面 · Esc / 右键取消'
-        }
         await new Promise((resolve, reject) => {
           shotEl.onload = resolve
           shotEl.onerror = () => reject(new Error('屏幕截图加载失败'))
           shotEl.src = session.dataUrl
         })
+        if (token !== sessionLoadToken) return
         imageWidth = shotEl.naturalWidth || session.imageWidth || window.innerWidth
         imageHeight = shotEl.naturalHeight || session.imageHeight || window.innerHeight
         renderRect()
+        api.captureReady?.({ id: session.id })
+      } catch (error) {
+        if (token !== sessionLoadToken) return
+        showToast(error?.message || '截图加载失败', true)
+        setTimeout(() => api.finishCapture({ canceled: true }), 1200)
+      }
+    }
+
+    function resetSession() {
+      sessionLoadToken += 1
+      resetInteraction()
+      session = null
+      imageWidth = 0
+      imageHeight = 0
+      shotEl.removeAttribute('src')
+    }
+
+    api.onCaptureSession?.((nextSession) => {
+      loadSession(nextSession)
+    })
+    api.onCaptureReset?.(() => {
+      resetSession()
+    })
+
+    async function init() {
+      try {
+        const initial = await api.getCaptureSession()
+        if (initial?.dataUrl) {
+          await loadSession(initial)
+          return
+        }
+        api.captureReady?.({ id: '' })
       } catch (error) {
         showToast(error?.message || '截图加载失败', true)
         setTimeout(() => api.finishCapture({ canceled: true }), 1200)

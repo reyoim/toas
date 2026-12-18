@@ -34,14 +34,19 @@ const modules = [
     link: { path: '/', query: { page: '1' }, label: '查看 IOnly 监测' }
   },
   {
+    title: 'P2P 远程协助',
+    desc: '局域网自动发现或跨网段直连，经授权后查看远程桌面、控制鼠标键盘并访问文件，支持多画质档位与多显示器切换。',
+    link: { path: '/', query: { page: '2' }, label: '查看远程功能' }
+  },
+  {
     title: '服务器与 SSH',
     desc: '支持多标签 SSH 终端、SFTP 文件管理、密钥登录、端口转发、命令片段、多服务器批量执行与连接保活。',
-    link: { path: '/', query: { page: '2' }, label: '查看服务器功能' }
+    link: { path: '/', query: { page: '3' }, label: '查看服务器功能' }
   },
   {
     title: '事件与工具',
     desc: '事件可按时间或条件触发，执行通知、命令、HTTP 请求、写文件等动作；另有 13 项常用小工具和命令面板、悬浮窗等桌面功能。',
-    link: { path: '/', query: { page: '4' }, label: '查看实用工具' }
+    link: { path: '/', query: { page: '5' }, label: '查看实用工具' }
   }
 ]
 </script>
@@ -101,6 +106,7 @@ const modules = [
 
     <div class="about-links">
       <router-link to="/download" class="btn primary">下载 Windows 版</router-link>
+      <router-link to="/tech" class="btn">查看技术实现</router-link>
       <router-link to="/changelog" class="btn">查看更新日志</router-link>
     </div>
 
@@ -265,7 +271,7 @@ const modules = [
 
 .module-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 16px;
 }
 

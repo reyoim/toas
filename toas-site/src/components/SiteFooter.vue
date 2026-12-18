@@ -13,6 +13,7 @@ import { siteRelease } from '../data/site'
       <nav class="footer-links" aria-label="页脚导航">
         <router-link to="/">首页</router-link>
         <router-link to="/download">下载</router-link>
+        <router-link to="/tech">技术实现</router-link>
         <router-link to="/changelog">版本日志</router-link>
         <router-link to="/about">关于</router-link>
       </nav>
