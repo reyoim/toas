@@ -1,29 +1,7 @@
 <script>
 import { TOOLS } from '../utils/tools'
-
-const PAGES = [
-  { id: 'ionly', title: '首页 / IOnly', sub: '信息面板与布局卡片', action: 'openHome', badge: '首页' },
-  { id: 'events', title: '事件', sub: '定时、条件触发与动作', action: 'openEvents', badge: '事件' },
-  { id: 'server', title: '服务器', sub: 'SSH 终端、SFTP、批量执行与监控', action: 'openServer', badge: 'SSH' },
-  { id: 'p2p', title: 'P2P远程', sub: '局域网发现设备、访问文件与远程桌面控制', action: 'openP2P', badge: 'P2P' },
-  { id: 'cpu', title: '性能测试', sub: 'CPU 单核与多核跑分', action: 'openCpuTest', badge: 'CPU' },
-  { id: 'build', title: '电脑组装', sub: '配件清单、兼容性与功耗估算', action: 'openBuild', badge: '装机' },
-  { id: 'hardware', title: '硬件信息', sub: '处理器、内存、显卡与存储', action: 'openHardware', badge: '硬件' },
-  { id: 'tools', title: '实用工具', sub: 'JSON、编码、对比、哈希、文件工具', action: 'openTools', badge: '工具' },
-  { id: 'startup', title: '启动与服务', sub: '管理开机启动项与系统服务', action: 'openStartup', badge: '启动' },
-  { id: 'settings', title: '设置', sub: '启动、连接、告警与备份恢复', action: 'openSettings', badge: '设置' }
-]
-
-const ACTIONS = [
-  { id: 'act-screenshot', title: '区域截图', sub: '框选区域后贴图、复制、保存或提取文字', action: 'paletteScreenshot', badge: '截图' },
-  { id: 'act-screenshot-copy', title: '一键截图并复制', sub: '框选区域并直接复制到剪贴板', action: 'paletteScreenshotCopy', badge: '截图' },
-  { id: 'act-screenshot-pin', title: '一键贴图', sub: '框选区域并直接贴图到桌面', action: 'paletteScreenshotPin', badge: '截图' },
-  { id: 'act-mini', title: '显示 / 隐藏桌面悬浮窗', sub: '关键指标迷你悬浮窗', action: 'paletteToggleMini', badge: '悬浮' },
-  { id: 'act-fullscreen', title: '切换全屏 IOnly', sub: '进入首页并全屏展示信息面板', action: 'paletteFullscreen', badge: '全屏' },
-  { id: 'act-new-event', title: '新建事件', sub: '定时、点击或条件触发', action: 'paletteNewEvent', badge: '新建' },
-  { id: 'act-hardware', title: '打开完整硬件信息', sub: '查看系统与硬件详情', action: 'paletteHardware', badge: '硬件' },
-  { id: 'act-smtp', title: '配置事件邮件提醒', sub: 'SMTP 服务器设置', action: 'paletteSmtp', badge: '邮件' }
-]
+import { NAV_PAGES, QUICK_ACTIONS } from '../utils/navigation'
+import { filterSearchItems } from '../utils/search'
 
 export default {
   name: 'CommandPaletteModal',
@@ -41,16 +19,25 @@ export default {
   },
   computed: {
     groups() {
-      const tokens = String(this.query || '').toLowerCase().split(/\s+/).filter(Boolean)
-      const match = (text) => !tokens.length || tokens.every((token) => text.toLowerCase().includes(token))
-      const pages = PAGES.filter((item) => match(`${item.title} ${item.sub} ${item.badge} 页面`)).map((item) => ({
+      const query = this.query
+      const pages = filterSearchItems(NAV_PAGES, query, (item) => [
+        { text: item.title, weight: 3 },
+        { text: item.sub, weight: 1.5 },
+        { text: item.badge, weight: 1 },
+        { text: item.keywords, weight: 2.2 },
+        { text: '页面 功能', weight: 0.4 }
+      ]).map((item) => ({
         ...item,
         type: 'page',
         key: `page-${item.id}`
       }))
-      const tools = TOOLS.filter((tool) =>
-        match(`${tool.name} ${tool.desc} ${tool.keywords.join(' ')} 工具`)
-      ).map((tool) => ({
+      const tools = filterSearchItems(TOOLS, query, (tool) => [
+        { text: tool.name, weight: 3 },
+        { text: tool.desc, weight: 1.5 },
+        { text: tool.badge, weight: 1 },
+        { text: Array.isArray(tool.keywords) ? tool.keywords.join(' ') : tool.keywords, weight: 2.2 },
+        { text: '工具 实用工具', weight: 0.4 }
+      ]).map((tool) => ({
         key: `tool-${tool.id}`,
         id: tool.id,
         title: tool.name,
@@ -60,13 +47,22 @@ export default {
         toolQuery: { tool: tool.id },
         type: 'tool'
       }))
-      const actions = ACTIONS.filter((item) => match(`${item.title} ${item.sub} 快捷动作`)).map((item) => ({
+      const actions = filterSearchItems(QUICK_ACTIONS, query, (item) => [
+        { text: item.title, weight: 3 },
+        { text: item.sub, weight: 1.5 },
+        { text: item.badge, weight: 1 },
+        { text: item.keywords, weight: 2.2 },
+        { text: '快捷动作 动作', weight: 0.4 }
+      ]).map((item) => ({
         ...item,
         type: 'action',
         key: `action-${item.id}`
       }))
-      const eventItems = this.events
-        .filter((event) => match(`${event.title || ''} 事件 ${event.time || ''}`))
+      const eventItems = filterSearchItems(this.events, query, (event) => [
+        { text: event.title || '未命名事件', weight: 3 },
+        { text: `${event.time || ''} ${event.frequency || 'daily'}`, weight: 1.2 },
+        { text: '事件', weight: 0.4 }
+      ])
         .slice(0, 20)
         .map((event) => ({
           key: `event-${event.id}`,

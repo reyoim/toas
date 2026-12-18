@@ -162,8 +162,34 @@ export default {
 }
 
 .action-input.stacked {
-  flex-wrap: nowrap;
-  gap: 6px;
+  display: grid;
+  grid-template-columns: 112px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.action-input.stacked .action-type-wrap {
+  grid-column: 1;
+  min-width: 0;
+}
+
+.action-input.stacked .action-type {
+  flex: 1;
+  width: 100%;
+  min-width: 0;
+}
+
+.action-input.stacked .action-value {
+  grid-column: 2;
+}
+
+.action-input.stacked .action-keep {
+  grid-column: 3;
+  justify-self: end;
+}
+
+.action-input.stacked .action-extra {
+  grid-column: 1 / -1;
 }
 
 .action-type-wrap {
@@ -261,12 +287,7 @@ export default {
   gap: 6px;
 }
 
-.action-input.stacked .action-type {
-  width: 96px;
-}
-
 .action-input.stacked .action-value {
-  flex: 1;
   min-width: 60px;
 }
 

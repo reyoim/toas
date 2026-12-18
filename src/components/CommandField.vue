@@ -7,13 +7,25 @@ export default {
     disabled: { type: Boolean, default: false },
     plain: { type: Boolean, default: false }
   },
-  emits: ['update:modelValue'],
+  emits: ['update:modelValue', 'input'],
   methods: {
     focus() {
       this.$refs.input?.focus()
     },
+    focusAt(position) {
+      const input = this.$refs.input
+      if (!input) return
+      input.focus()
+      const pos = Number.isInteger(position) ? Math.max(0, Math.min(input.value.length, position)) : input.value.length
+      try {
+        input.setSelectionRange(pos, pos)
+      } catch {
+        // 输入框未挂载或类型不支持选区时忽略
+      }
+    },
     onInput(event) {
       this.$emit('update:modelValue', event.target.value)
+      this.$emit('input', event)
     }
   }
 }

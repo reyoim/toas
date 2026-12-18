@@ -2,6 +2,7 @@
 import { serverSession, setServerConnected } from '../utils/serverSession'
 import { showDialog } from '../utils/dialog'
 import CommandField from '../components/CommandField.vue'
+import { applyCompletionLine, completionBadge, prefetchSshCompletion, requestSshCompletion } from '../utils/sshCompletion'
 
 function emptyServer() {
   return {
@@ -37,6 +38,15 @@ export default {
       monitorTimer: null,
       snippets: [],
       snippetNameInput: '',
+      serverFilter: '',
+      snippetFilter: '',
+      completionOpen: false,
+      completionItems: [],
+      completionIndex: 0,
+      completionBase: '',
+      completionStart: 0,
+      completionEnd: 0,
+      completionPrefetchTimer: null,
       formOpen: false,
       editing: false,
       form: emptyServer(),
@@ -92,6 +102,24 @@ export default {
         monitor: map[server.id] || null
       }))
     },
+    filteredServers() {
+      const tokens = String(this.serverFilter || '').toLowerCase().split(/\s+/).filter(Boolean)
+      if (!tokens.length) return this.servers
+      return this.servers.filter((server) => {
+        const text = [server.name, server.host, server.username, server.port, server.authType === 'key' ? '密钥' : '密码']
+          .join(' ')
+          .toLowerCase()
+        return tokens.every((token) => text.includes(token))
+      })
+    },
+    filteredSnippets() {
+      const tokens = String(this.snippetFilter || '').toLowerCase().split(/\s+/).filter(Boolean)
+      if (!tokens.length) return this.snippets
+      return this.snippets.filter((snippet) => {
+        const text = `${snippet.name || ''} ${snippet.command || ''}`.toLowerCase()
+        return tokens.every((token) => text.includes(token))
+      })
+    },
     activeForwards() {
       return this.activeTab?.forwards || []
     }
@@ -101,6 +129,7 @@ export default {
       this.scrollTerminal()
     },
     activeTabId() {
+      this.closeCompletion()
       this.scrollTerminal()
     }
   },
@@ -150,6 +179,10 @@ export default {
     clearInterval(this.monitorTimer)
     clearTimeout(this.copiedTimer)
     clearTimeout(this.terminalCopiedTimer)
+    if (this.completionPrefetchTimer) {
+      clearTimeout(this.completionPrefetchTimer)
+      this.completionPrefetchTimer = null
+    }
     // 离开服务器页面时释放所有标签会话，避免主进程残留连接占用端口转发
     for (const tab of this.tabs) {
       if (tab.connected || tab.connecting) this.api?.sshDisconnect?.(tab.id)
@@ -362,6 +395,7 @@ export default {
         this.appendTerminal(tab, '[尚未连接服务器]\n')
         return
       }
+      this.closeCompletion()
       const result = await this.api?.sshExec?.(tab.id, command)
       if (!result?.ok) {
         this.appendTerminal(tab, `[发送失败] ${result?.error || '未知错误'}\n`)
@@ -420,11 +454,146 @@ export default {
       const list = await this.api?.getCommandHistory?.()
       return Array.isArray(list) ? list : []
     },
+    closeCompletion() {
+      this.completionOpen = false
+      this.completionItems = []
+      this.completionIndex = 0
+      this.completionBase = ''
+      this.completionStart = 0
+      this.completionEnd = 0
+      if (this.completionPrefetchTimer) {
+        clearTimeout(this.completionPrefetchTimer)
+        this.completionPrefetchTimer = null
+      }
+    },
+    focusCommand(position) {
+      this.$nextTick(() => {
+        this.$refs.commandInput?.focusAt?.(position)
+      })
+    },
+    onCommandInput() {
+      if (this.completionOpen) this.closeCompletion()
+      this.scheduleCompletionPrefetch()
+    },
+    scheduleCompletionPrefetch() {
+      if (this.completionPrefetchTimer) {
+        clearTimeout(this.completionPrefetchTimer)
+        this.completionPrefetchTimer = null
+      }
+      const tab = this.activeTab
+      if (!tab?.connected || !String(tab.command || '').trim()) return
+      this.completionPrefetchTimer = setTimeout(() => {
+        this.completionPrefetchTimer = null
+        const current = this.tabs.find((item) => item.id === tab.id)
+        if (!current?.connected) return
+        prefetchSshCompletion(this.api, tab.id, current.command || '')
+      }, 60)
+    },
+    onCompletionMouseDown(event) {
+      event.preventDefault()
+    },
+    applyCompletion(index, closeAfter = false) {
+      const tab = this.activeTab
+      const item = this.completionItems[index]
+      if (!tab || !item) return
+      const next = applyCompletionLine(this.completionBase, this.completionStart, this.completionEnd, item)
+      if (!next) return
+      tab.command = next.value
+      this.completionIndex = index
+      if (closeAfter) this.closeCompletion()
+      this.focusCommand(next.cursor)
+    },
+    chooseCompletion(index) {
+      this.applyCompletion(index, true)
+    },
+    async requestCompletion() {
+      const tab = this.activeTab
+      if (!tab?.connected) return
+      if (this.completionOpen && this.completionItems.length) {
+        this.applyCompletion((this.completionIndex + 1) % this.completionItems.length)
+        return
+      }
+      const line = String(tab.command || '')
+      const result = await requestSshCompletion(this.api, tab.id, line)
+      const tabNow = this.tabs.find((item) => item.id === tab.id)
+      if (!tabNow || tabNow.command !== line) return
+      const candidates = Array.isArray(result?.candidates) ? result.candidates : []
+      if (!result?.ok || !candidates.length) {
+        this.closeCompletion()
+        return
+      }
+      if (candidates.length === 1) {
+        const applied = applyCompletionLine(line, result.start, result.end, candidates[0])
+        if (applied) {
+          tabNow.command = applied.value
+          this.focusCommand(applied.cursor)
+        }
+        this.closeCompletion()
+        return
+      }
+      let base = line
+      let start = result.start
+      let end = result.end
+      const token = String(result.token || '')
+      if (result.common && result.common.length > token.length) {
+        base = `${line.slice(0, start)}${result.common}${line.slice(end)}`
+        end = start + result.common.length
+        tabNow.command = base
+        this.focusCommand(end)
+      }
+      this.completionItems = candidates
+      this.completionIndex = 0
+      this.completionBase = base
+      this.completionStart = start
+      this.completionEnd = end
+      this.completionOpen = true
+      this.$nextTick(() => {
+        const el = this.$refs.completionList?.querySelector('.completion-item.active')
+        el?.scrollIntoView({ block: 'nearest' })
+      })
+    },
+    moveCompletion(step) {
+      const total = this.completionItems.length
+      if (!total) return
+      this.completionIndex = (this.completionIndex + step + total) % total
+      this.$nextTick(() => {
+        const el = this.$refs.completionList?.querySelector('.completion-item.active')
+        el?.scrollIntoView({ block: 'nearest' })
+      })
+    },
     async onCommandKeydown(event) {
       const tab = this.activeTab
       if (!tab) return
+      if (this.completionOpen) {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          this.moveCompletion(1)
+          return
+        }
+        if (event.key === 'ArrowUp') {
+          event.preventDefault()
+          this.moveCompletion(-1)
+          return
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          this.closeCompletion()
+          return
+        }
+        if (event.key === 'Tab') {
+          event.preventDefault()
+          await this.requestCompletion()
+          return
+        }
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          this.applyCompletion(this.completionIndex, true)
+          return
+        }
+      }
       if (event.key === 'Enter') {
         event.preventDefault()
+        this.closeCompletion()
         const command = tab.command
         await this.sendCommand()
         if (command.trim()) await this.api?.addCommandHistory?.(command)
@@ -454,7 +623,7 @@ export default {
       }
       if (event.key === 'Tab') {
         event.preventDefault()
-        this.api?.sshInput?.(tab.id, '\t')
+        await this.requestCompletion()
         return
       }
       if (event.ctrlKey) {
@@ -472,9 +641,23 @@ export default {
         }
         if (controlMap[key]) {
           event.preventDefault()
+          this.closeCompletion()
           this.api?.sshInput?.(tab.id, controlMap[key])
         }
       }
+    },
+    completionBadge(item) {
+      return completionBadge(item)
+    },
+    formatMonitorUptime(seconds) {
+      const value = Number(seconds)
+      if (!Number.isFinite(value) || value <= 0) return '—'
+      const days = Math.floor(value / 86400)
+      const hours = Math.floor((value % 86400) / 3600)
+      const minutes = Math.floor((value % 3600) / 60)
+      if (days > 0) return `${days}天 ${hours}时`
+      if (hours > 0) return `${hours}时 ${minutes}分`
+      return `${minutes}分`
     },
     // ---------- 服务器表单 ----------
     startCreate() {
@@ -818,14 +1001,21 @@ export default {
             </div>
           </div>
 
+          <div v-if="servers.length" class="server-filter">
+            <input v-model="serverFilter" class="input" placeholder="搜索名称、地址或用户" />
+            <button v-if="serverFilter.trim()" class="btn sm" type="button" @click="serverFilter = ''">清除</button>
+          </div>
           <div class="server-scroll scroll-area">
             <div v-if="!servers.length" class="empty">
               <span>还没有服务器</span>
               <button class="btn sm" type="button" @click="startCreate">新建服务器</button>
             </div>
+            <div v-else-if="!filteredServers.length" class="empty">
+              <span>没有匹配的服务器</span>
+            </div>
 
             <div
-              v-for="server in servers"
+              v-for="server in filteredServers"
               :key="server.id"
               class="server-item"
               :class="{ active: activeServerId === server.id }"
@@ -859,9 +1049,13 @@ export default {
             <input v-model="snippetNameInput" class="input snippet-name" placeholder="片段名称（可选）" />
             <button class="btn sm" type="button" :disabled="!activeTab?.command?.trim()" @click="addSnippet">收藏当前命令</button>
           </div>
+          <div v-if="snippets.length > 3" class="snippet-filter">
+            <input v-model="snippetFilter" class="input" placeholder="筛选命令片段" />
+          </div>
           <div class="snippet-list scroll-area">
             <div v-if="!snippets.length" class="snippet-empty muted tiny">执行命令后可收藏为片段，点击即可发送。</div>
-            <div v-for="snippet in snippets" :key="snippet.id" class="snippet-item">
+            <div v-else-if="!filteredSnippets.length" class="snippet-empty muted tiny">没有匹配的命令片段</div>
+            <div v-for="snippet in filteredSnippets" :key="snippet.id" class="snippet-item">
               <div class="snippet-info" :title="snippet.command" @click="sendSnippet(snippet, false)">
                 <div class="snippet-name truncate">{{ snippet.name }}</div>
                 <div class="snippet-command mono truncate">{{ snippet.command }}</div>
@@ -881,7 +1075,14 @@ export default {
           </div>
           <div v-if="!monitorCards.length" class="monitor-empty muted small">新建服务器后将自动检测在线状态、延迟与负载</div>
           <div v-else class="monitor-grid">
-            <div v-for="item in monitorCards" :key="item.id" class="monitor-card" :class="{ offline: item.monitor && !item.monitor.online }">
+            <div
+              v-for="item in monitorCards"
+              :key="item.id"
+              class="monitor-card"
+              :class="{ offline: item.monitor && !item.monitor.online, active: activeServerId === item.id }"
+              :title="`点击选择 ${item.name}`"
+              @click="selectServer(item)"
+            >
               <div class="monitor-card-top">
                 <span class="monitor-dot" :class="{ on: item.monitor?.online }"></span>
                 <span class="monitor-name truncate">{{ item.name }}</span>
@@ -889,9 +1090,12 @@ export default {
                   {{ item.monitor?.online ? `${item.monitor.latency} ms` : item.monitor ? '离线' : '检测中' }}
                 </span>
               </div>
+              <div class="monitor-address mono truncate">{{ item.host }}:{{ item.port || 22 }}</div>
               <div class="monitor-metrics">
                 <span>负载 {{ item.monitor?.load1 != null ? `${item.monitor.load1} / ${item.monitor.load5 ?? '-'} / ${item.monitor.load15 ?? '-'}` : '—' }}</span>
                 <span>内存 {{ item.monitor?.memUsage != null ? `${item.monitor.memUsage}%` : '—' }}</span>
+                <span>磁盘 {{ item.monitor?.diskUsage != null ? `${item.monitor.diskUsage}%` : '—' }}</span>
+                <span>运行 {{ formatMonitorUptime(item.monitor?.uptimeSeconds) }}</span>
               </div>
             </div>
           </div>
@@ -1010,19 +1214,36 @@ export default {
               </div>
             </div>
 
-            <div class="command-row">
-              <span class="prompt">$</span>
-              <CommandField
-                ref="commandInput"
-                v-model="activeTab.command"
-                class="command-input"
-                plain
-                :disabled="!activeTab.connected"
-                placeholder="输入命令后回车执行"
-                @keydown="onCommandKeydown"
-              />
-              <button class="btn sm" type="button" :disabled="!activeTab.command?.trim()" @click="addSnippet">收藏</button>
-              <button class="btn sm primary" type="button" :disabled="!activeTab.connected" @click="sendCommand">执行</button>
+            <div class="command-row-wrap">
+              <div v-if="completionOpen" ref="completionList" class="completion-popup" @mousedown="onCompletionMouseDown">
+                <button
+                  v-for="(item, index) in completionItems"
+                  :key="`${item.value}-${index}`"
+                  class="completion-item"
+                  :class="{ active: index === completionIndex }"
+                  type="button"
+                  @mouseenter="completionIndex = index"
+                  @click="chooseCompletion(index)"
+                >
+                  <span class="completion-badge" :class="item.kind">{{ completionBadge(item) }}</span>
+                  <span class="completion-label truncate">{{ item.label }}</span>
+                </button>
+              </div>
+              <div class="command-row">
+                <span class="prompt">$</span>
+                <CommandField
+                  ref="commandInput"
+                  v-model="activeTab.command"
+                  class="command-input"
+                  plain
+                  :disabled="!activeTab.connected"
+                  placeholder="输入命令后回车执行，Tab 补全文件/目录，↑↓ 切换历史"
+                  @input="onCommandInput"
+                  @keydown="onCommandKeydown"
+                />
+                <button class="btn sm" type="button" :disabled="!activeTab.command?.trim()" @click="addSnippet">收藏</button>
+                <button class="btn sm primary" type="button" :disabled="!activeTab.connected" @click="sendCommand">执行</button>
+              </div>
             </div>
           </template>
 
@@ -1316,6 +1537,20 @@ export default {
   overflow: hidden;
 }
 
+.server-filter {
+  display: flex;
+  gap: 6px;
+  padding: 8px 10px 0;
+  flex: none;
+}
+
+.server-filter .input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  font-size: 12px;
+}
+
 .server-scroll {
   flex: 1;
   min-height: 0;
@@ -1397,6 +1632,17 @@ export default {
   font-size: 12px;
 }
 
+.snippet-filter {
+  padding: 6px 10px 0;
+  flex: none;
+}
+
+.snippet-filter .input {
+  width: 100%;
+  height: 28px;
+  font-size: 12px;
+}
+
 .snippet-list {
   min-height: 0;
   overflow: auto;
@@ -1475,12 +1721,30 @@ export default {
 .monitor-card {
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 7px 9px;
+  padding: 8px 9px;
   background: var(--panel-soft);
+  cursor: pointer;
+  transition: border-color var(--transition), background var(--transition), box-shadow var(--transition);
+}
+
+.monitor-card:hover {
+  border-color: rgba(47, 111, 237, 0.35);
+  background: #fff;
+}
+
+.monitor-card.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
 }
 
 .monitor-card.offline {
   opacity: 0.72;
+}
+
+.monitor-address {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: var(--text-3);
 }
 
 .monitor-card-top {
@@ -1516,12 +1780,19 @@ export default {
 }
 
 .monitor-metrics {
-  display: flex;
-  justify-content: space-between;
-  gap: 8px;
-  margin-top: 5px;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 8px;
+  margin-top: 6px;
   font-size: 11px;
   color: var(--text-3);
+}
+
+.monitor-metrics span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .terminal-card {
@@ -1702,18 +1973,86 @@ export default {
   min-height: 220px;
 }
 
+.command-row-wrap {
+  position: relative;
+  flex: none;
+  margin: 0 12px 12px;
+}
+
 .command-row {
   display: flex;
   align-items: center;
   gap: 8px;
   flex: none;
-  margin: 0 12px 12px;
   padding: 0 10px;
   height: 36px;
   border: 1px solid var(--border-strong);
   border-radius: 9px;
   background: #fff;
   transition: border-color var(--transition), box-shadow var(--transition);
+}
+
+.completion-popup {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  max-height: 210px;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.18);
+}
+
+.completion-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 8px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.completion-item.active,
+.completion-item:hover {
+  background: var(--primary-soft);
+}
+
+.completion-badge {
+  flex: none;
+  min-width: 34px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--panel-soft);
+  color: var(--text-3);
+  font-size: 10px;
+  text-align: center;
+}
+
+.completion-badge.dir {
+  color: #b7791f;
+  background: rgba(180, 121, 31, 0.1);
+}
+
+.completion-badge.command {
+  color: var(--primary);
+  background: rgba(47, 111, 237, 0.1);
+}
+
+.completion-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-family: "Cascadia Mono", Consolas, monospace;
 }
 
 .command-row:focus-within {

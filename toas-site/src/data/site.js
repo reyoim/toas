@@ -3,16 +3,16 @@ import { FALLBACK_RELEASES } from './fallbackReleases'
 import { fetchReleases, fetchSiteConfig } from '../api/site'
 
 export const HOME_SECTIONS = [
-  { index: 0, label: '首页', desc: '总体介绍与功能预览' },
-  { index: 1, label: 'IOnly 监测', desc: '全屏硬件监控与自定义卡片' },
-  { index: 2, label: '远程', desc: 'P2P 远程桌面、键鼠控制与文件访问' },
-  { index: 3, label: '服务器', desc: '多标签 SSH、SFTP 与服务器监控' },
-  { index: 4, label: '事件', desc: '定时、条件触发与多步骤动作' },
-  { index: 5, label: '实用工具', desc: '13 项内置开发与文件工具' },
-  { index: 6, label: '一键截图', desc: '区域截图、贴图、文字提取与全局快捷键' },
-  { index: 7, label: '装机评测', desc: '硬件信息库、装机兼容性与 CPU 测试' },
-  { index: 8, label: '纯本地', desc: '本地存储、备份恢复与隐私安全' },
-  { index: 9, label: '下载', desc: '获取最新版本安装包' }
+  { index: 0, label: '首页', shortLabel: '首页', desc: '总体介绍与功能预览', keywords: '总览 首页 介绍' },
+  { index: 1, label: 'IOnly 监测', shortLabel: 'IOnly', desc: '全屏硬件监控与自定义卡片', keywords: 'ionly 监控 硬件 卡片 布局 全屏' },
+  { index: 2, label: '远程', shortLabel: '远程', desc: 'P2P 远程桌面、键鼠控制与文件访问', keywords: 'p2p 远程 桌面 键鼠 控制 文件 传输' },
+  { index: 3, label: '服务器', shortLabel: '服务器', desc: '多标签 SSH、SFTP 与服务器监控', keywords: 'ssh sftp 终端 服务器 监控 文件 上传 下载' },
+  { index: 4, label: '事件', shortLabel: '事件', desc: '定时、条件触发与多步骤动作', keywords: '事件 定时 条件 触发 动作 提醒 日历' },
+  { index: 5, label: '实用工具', shortLabel: '工具', desc: '13 项内置开发与文件工具', keywords: '工具 json 编码 对比 哈希 正则 文件' },
+  { index: 6, label: '一键截图', shortLabel: '截图', desc: '区域截图、贴图、文字提取与全局快捷键', keywords: '截图 贴图 文字识别 快捷键' },
+  { index: 7, label: '装机评测', shortLabel: '装机', desc: '硬件信息库、装机兼容性与 CPU 测试', keywords: '装机 硬件 cpu 跑分 兼容性 配置' },
+  { index: 8, label: '纯本地', shortLabel: '本地', desc: '本地存储、备份恢复与隐私安全', keywords: '本地 存储 备份 恢复 隐私 离线' },
+  { index: 9, label: '下载', shortLabel: '下载', desc: '获取最新版本安装包', keywords: '下载 安装包 版本 windows' }
 ]
 
 export const TOOLS = [

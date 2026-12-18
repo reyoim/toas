@@ -1,7 +1,10 @@
 <script setup>
 import { ref, computed, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
-import { siteRelease, HOME_SECTIONS, TOOLS } from '../data/site'
+import { siteRelease, siteReleases, HOME_SECTIONS, TOOLS } from '../data/site'
+import { fetchTechFeatures } from '../api/site'
+import { FALLBACK_TECH_FEATURES } from '../data/fallbackTech'
+import { filterSearchItems } from '../utils/search'
 
 const props = defineProps({
   open: { type: Boolean, default: false }
@@ -13,26 +16,94 @@ const query = ref('')
 const activeIndex = ref(0)
 const inputRef = ref(null)
 const listRef = ref(null)
+const techFeatures = ref(FALLBACK_TECH_FEATURES.map(normalizeTechFeature))
+let techLoaded = false
 
-const pages = [
-  { title: '首页', desc: '产品总览与功能预览', tag: '页面', to: '/' },
-  { title: '下载中心', desc: '获取最新 Windows 安装包', tag: '页面', to: '/download' },
-  { title: '技术实现', desc: '各功能使用的技术与实现流程', tag: '页面', to: '/tech' },
-  { title: '版本日志', desc: '查看全部版本更新记录', tag: '页面', to: '/changelog' },
-  { title: '关于项目', desc: '运行环境、技术栈与开源许可', tag: '页面', to: '/about' }
-]
+function normalizeTechFeature(raw, index) {
+  const rawStack = raw?.techStack ?? raw?.tech_stack ?? []
+  const rawSteps = raw?.flowSteps ?? raw?.flow_steps ?? []
+  const techStack = Array.isArray(rawStack)
+    ? rawStack.map((item) => String(item || '').trim()).filter(Boolean)
+    : String(rawStack || '').split(/[\r\n|]+/).map((item) => item.trim()).filter(Boolean)
+  const flowSteps = (Array.isArray(rawSteps) ? rawSteps : [])
+    .map((step) => ({
+      title: String(step?.title || '').trim(),
+      description: String(step?.description ?? step?.desc ?? '').trim()
+    }))
+    .filter((step) => step.title || step.description)
+  return {
+    featureKey: String(raw?.featureKey || raw?.feature_key || `feature-${index}`),
+    featureName: String(raw?.featureName || raw?.feature_name || '未命名功能'),
+    tagline: String(raw?.tagline || '').trim(),
+    description: String(raw?.description || '').trim(),
+    techStack,
+    flowSteps
+  }
+}
+
+async function ensureTechFeatures() {
+  if (techLoaded) return
+  techLoaded = true
+  try {
+    const list = await fetchTechFeatures()
+    if (Array.isArray(list) && list.length) {
+      techFeatures.value = list.map(normalizeTechFeature)
+    }
+  } catch {
+    // 接口失败时保留内置技术说明
+  }
+}
+
+const pages = computed(() =>
+  router
+    .getRoutes()
+    .filter((route) => route.meta?.search)
+    .map((route) => ({
+      key: `page-${route.name}`,
+      kind: 'page',
+      tag: route.meta.search.badge || '页面',
+      title: route.meta.search.title,
+      desc: route.meta.search.desc,
+      keywords: route.meta.search.keywords,
+      order: Number(route.meta.search.order ?? 99),
+      to: route.path
+    }))
+    .sort((left, right) => left.order - right.order)
+)
+
+const releaseEntries = computed(() => {
+  const list = []
+  for (const release of siteReleases.list) {
+    for (const item of release.items || []) {
+      list.push({
+        key: `log-${release.version}-${list.length}`,
+        kind: 'log',
+        tag: item.type === 'fix' ? '修复' : '更新',
+        title: item.text,
+        desc: `版本 ${release.version} 更新内容`,
+        keywords: `${release.version} ${item.type === 'fix' ? '修复 bug' : '更新 功能'} 版本 日志`,
+        to: { path: '/changelog', query: { version: release.version } }
+      })
+    }
+  }
+  return list
+})
 
 const groups = computed(() => {
-  const tokens = String(query.value || '').toLowerCase().split(/\s+/).filter(Boolean)
-  const match = (text) => !tokens.length || tokens.every((token) => text.toLowerCase().includes(token))
+  const pageItems = filterSearchItems(pages.value, query.value, (item) => [
+    { text: item.title, weight: 3 },
+    { text: item.desc, weight: 1.5 },
+    { text: item.tag, weight: 1 },
+    { text: item.keywords, weight: 2.2 },
+    { text: '页面', weight: 0.4 }
+  ])
 
-  const pageItems = pages
-    .filter((item) => match(`${item.title} ${item.desc} 页面`))
-    .map((item) => ({ ...item, key: `page-${item.to}`, kind: 'page' }))
-
-  const sectionItems = HOME_SECTIONS.filter((item) =>
-    match(`${item.label} ${item.desc} 首页 功能 导览`)
-  ).map((item) => ({
+  const sectionItems = filterSearchItems(HOME_SECTIONS, query.value, (item) => [
+    { text: item.label, weight: 3 },
+    { text: item.desc, weight: 1.5 },
+    { text: item.keywords, weight: 2.2 },
+    { text: '首页 功能 导览', weight: 0.4 }
+  ]).map((item) => ({
     key: `section-${item.index}`,
     kind: 'section',
     tag: '首页导览',
@@ -41,9 +112,11 @@ const groups = computed(() => {
     to: { path: '/', query: { page: String(item.index) } }
   }))
 
-  const toolItems = TOOLS.filter((tool) =>
-    match(`${tool.name} ${tool.desc} 实用工具 工具`)
-  ).map((tool) => ({
+  const toolItems = filterSearchItems(TOOLS, query.value, (tool) => [
+    { text: tool.name, weight: 3 },
+    { text: tool.desc, weight: 1.5 },
+    { text: '实用工具 工具', weight: 0.4 }
+  ]).map((tool) => ({
     key: `tool-${tool.id}`,
     kind: 'tool',
     tag: '实用工具',
@@ -52,22 +125,39 @@ const groups = computed(() => {
     to: { path: '/', query: { page: '5', tool: tool.id } }
   }))
 
-  const logItems = siteRelease.items
-    .slice(0, 8)
-    .filter((item) => match(`${item.text} ${siteRelease.version} 更新 版本 亮点`))
-    .map((item, index) => ({
-      key: `log-${index}`,
-      kind: 'log',
-      tag: item.type === 'fix' ? '修复' : '更新',
-      title: item.text,
-      desc: `版本 ${siteRelease.version} 更新内容`,
-      to: { path: '/changelog', query: { version: siteRelease.version } }
+  const techItems = filterSearchItems(techFeatures.value, query.value, (item) => [
+    { text: item.featureName, weight: 3 },
+    { text: item.tagline, weight: 1.6 },
+    { text: item.description, weight: 1.4 },
+    { text: item.techStack.join(' '), weight: 2.2 },
+    { text: item.flowSteps.flatMap((step) => [step.title, step.description]).join(' '), weight: 1.2 },
+    { text: '技术实现 技术 实现 流程', weight: 0.4 }
+  ]).map((item) => ({
+    key: `tech-${item.featureKey}`,
+    kind: 'tech',
+    tag: '技术实现',
+    title: item.featureName,
+    desc: item.tagline || item.description || '查看技术栈与实现流程',
+    to: { path: '/tech', query: { feature: item.featureKey } }
+  }))
+
+  const logItems = filterSearchItems(releaseEntries.value, query.value, (item) => [
+    { text: item.title, weight: 3 },
+    { text: item.desc, weight: 1.4 },
+    { text: item.keywords, weight: 2 },
+    { text: '版本 更新 日志 亮点', weight: 0.4 }
+  ])
+    .slice(0, 20)
+    .map((item) => ({
+      ...item,
+      key: item.key
     }))
 
   return [
     { label: '页面', items: pageItems },
     { label: '首页导览', items: sectionItems },
     { label: '实用工具', items: toolItems },
+    { label: '技术实现', items: techItems },
     { label: '版本动态', items: logItems }
   ].filter((group) => group.items.length)
 })
@@ -78,6 +168,7 @@ watch(
   () => props.open,
   (value) => {
     if (!value) return
+    ensureTechFeatures()
     query.value = ''
     activeIndex.value = 0
     nextTick(() => inputRef.value?.focus())
@@ -139,7 +230,7 @@ function onKeydown(event) {
               v-model="query"
               class="sp-input"
               type="text"
-              placeholder="搜索页面、首页功能、实用工具或版本更新…"
+              placeholder="搜索页面、首页功能、工具、技术实现或版本更新…"
               @input="activeIndex = 0"
             />
             <kbd class="sp-kbd">Esc</kbd>

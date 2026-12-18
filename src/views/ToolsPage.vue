@@ -1,6 +1,7 @@
 <script>
 import { TOOLS } from '../utils/tools'
 import { showDialog } from '../utils/dialog'
+import { filterSearchItems } from '../utils/search'
 
 // 逐行文本差异（LCS），超过上限时退化为逐行对比，避免页面卡顿
 function computeLineDiff(leftText, rightText) {
@@ -298,17 +299,12 @@ export default {
   },
   computed: {
     filteredTools() {
-      const tokens = String(this.keyword || '')
-        .toLowerCase()
-        .split(/\s+/)
-        .filter(Boolean)
-      const list = tokens.length
-        ? this.tools.filter((tool) => {
-            const haystack = `${tool.name} ${tool.desc} ${tool.keywords.join(' ')}`.toLowerCase()
-            return tokens.every((token) => haystack.includes(token))
-          })
-        : this.tools.slice()
-      return list
+      return filterSearchItems(this.tools, this.keyword, (tool) => [
+        { text: tool.name, weight: 3 },
+        { text: tool.desc, weight: 1.5 },
+        { text: tool.keywords.join(' '), weight: 2.2 },
+        { text: '工具 实用工具', weight: 0.4 }
+      ])
     },
     totalPages() {
       return Math.max(1, Math.ceil(this.filteredTools.length / this.pageSize))

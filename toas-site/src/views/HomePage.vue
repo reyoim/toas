@@ -12,12 +12,13 @@ import ScreenshotSection from '../components/ScreenshotSection.vue'
 import MoreSection from '../components/MoreSection.vue'
 import LocalSection from '../components/LocalSection.vue'
 import DownloadCtaSection from '../components/DownloadCtaSection.vue'
+import { HOME_SECTIONS } from '../data/site'
 
 const route = useRoute()
 const fpRef = ref(null)
 const active = ref(0)
-const count = 10
-const pageLabels = ['首页', 'IOnly', '远程', '服务器', '事件', '工具', '截图', '装机', '本地', '下载']
+const count = HOME_SECTIONS.length
+const pageLabels = HOME_SECTIONS.map((item) => item.shortLabel || item.label)
 
 function onChange(index) {
   active.value = index

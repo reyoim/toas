@@ -79,7 +79,6 @@ export default {
       fpsOptions: FPS_OPTIONS,
       desktopActive: false,
       streamId: '',
-      screenMode: '',
       desktopGeneration: 0,
       hasFrame: false,
       frameWidth: 0,
@@ -87,18 +86,13 @@ export default {
       frameError: '',
       inputWarning: '',
       frameFps: 0,
-      remoteCursorVisible: false,
       frameCount: 0,
-      pollStartedAt: 0,
+      fpsWindowStarted: 0,
       displayIndex: 0,
       displayCount: 1,
       displayInitialized: false,
       controlEnabled: false,
       viewerFocused: false,
-      polling: false,
-      decoding: false,
-      queuedFrame: null,
-      pollTimer: null,
       fpsTimer: null,
       streamRetryTimer: null,
       moveTimer: null,
@@ -180,22 +174,13 @@ export default {
     this.videoLastSeq = 0
     this.videoWaitingKeyframe = true
     this.videoTimestamp = 0
-    this.videoCursor = null
     this.pendingVideoFrame = null
     this.videoDrawRaf = 0
     this.screenCtx = null
     this.screenCtxCanvas = null
-    this.controlPointerActive = false
-    this.cursorLayout = null
-    this.cursorResizeObserver = null
     this.lastScreenFrameAt = 0
     this.keyframeRequestAt = 0
     this.streamRetryAttempt = 0
-    if (typeof ResizeObserver !== 'undefined') {
-      this.cursorResizeObserver = new ResizeObserver(() => this.refreshCursorLayout())
-      if (this.$refs.viewer) this.cursorResizeObserver.observe(this.$refs.viewer)
-      if (this.$refs.screenCanvas) this.cursorResizeObserver.observe(this.$refs.screenCanvas)
-    }
     this.refreshStatus()
     this.loadConfig()
     this.isFullscreen = Boolean(window.__TOAS_STATE__?.fullscreen)
@@ -240,14 +225,6 @@ export default {
     window.removeEventListener('keyup', this.onRemoteKeyUp, true)
     window.removeEventListener('blur', this.onWindowBlur)
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
-    if (this.cursorResizeObserver) {
-      try {
-        this.cursorResizeObserver.disconnect()
-      } catch {
-        // 忽略
-      }
-      this.cursorResizeObserver = null
-    }
     if (this.copiedTimer) {
       clearTimeout(this.copiedTimer)
       this.copiedTimer = null
@@ -687,10 +664,6 @@ export default {
       }
     },
     stopDesktopTimers() {
-      if (this.pollTimer) {
-        clearTimeout(this.pollTimer)
-        this.pollTimer = null
-      }
       if (this.fpsTimer) {
         clearInterval(this.fpsTimer)
         this.fpsTimer = null
@@ -703,17 +676,11 @@ export default {
         clearTimeout(this.moveTimer)
         this.moveTimer = null
       }
-      this.polling = false
       this.pendingMove = null
     },
     clearFrame() {
       this.hasFrame = false
-      this.decoding = false
-      this.queuedFrame = null
       this.resetVideoDecoder()
-      this.videoCursor = null
-      this.controlPointerActive = false
-      this.updateRemoteCursorOverlay(0, 0, false)
       const canvas = this.$refs.screenCanvas
       if (canvas) {
         try {
@@ -736,17 +703,10 @@ export default {
           // 忽略停止流异常
         }
       }
-      this.screenMode = ''
-      if (this.pollTimer) {
-        clearTimeout(this.pollTimer)
-        this.pollTimer = null
-      }
       if (this.streamRetryTimer) {
         clearTimeout(this.streamRetryTimer)
         this.streamRetryTimer = null
       }
-      this.polling = false
-      this.queuedFrame = null
     },
     releaseRemoteInputs() {
       if (this.pressedKeyCodes) this.pressedKeyCodes.clear()
@@ -767,8 +727,6 @@ export default {
       this.frameHeight = 0
       this.frameFps = 0
       this.frameCount = 0
-      this.remoteCursorVisible = false
-      this.controlPointerActive = false
       this.lastScreenFrameAt = 0
       this.keyframeRequestAt = 0
       this.streamRetryAttempt = 0
@@ -782,7 +740,7 @@ export default {
       this.lastRemotePoint = { x: 0, y: 0 }
     },
     startDesktop() {
-      if (!this.activePeerId || (!this.api?.p2pCaptureScreen && !this.api?.p2pStartScreenStream)) return
+      if (!this.activePeerId || typeof this.api?.p2pStartScreenStream !== 'function') return
       if (!this.isConnected(this.activePeerId)) {
         this.frameError = '尚未获得对方访问授权，请重新连接'
         this.desktopActive = false
@@ -795,19 +753,19 @@ export default {
       this.lastScreenFrameAt = 0
       this.keyframeRequestAt = 0
       this.streamRetryAttempt = 0
-      this.pollStartedAt = Date.now()
+      this.fpsWindowStarted = Date.now()
       this.fpsTimer = setInterval(() => {
         const now = Date.now()
-        const elapsed = (now - this.pollStartedAt) / 1000
+        const elapsed = (now - this.fpsWindowStarted) / 1000
         if (elapsed >= 0.6) {
           this.frameFps = Math.round((this.frameCount / elapsed) * 10) / 10
           this.frameCount = 0
-          this.pollStartedAt = now
+          this.fpsWindowStarted = now
         }
         // 画面流长时间无新帧时自动重建连接，避免假死
         if (
           this.desktopActive &&
-          this.screenMode === 'stream' &&
+          this.streamId &&
           this.lastScreenFrameAt &&
           now - this.lastScreenFrameAt > 4000
         ) {
@@ -823,50 +781,39 @@ export default {
       const generation = this.desktopGeneration
       const preset = QUALITY_PRESETS[this.desktopQuality] || QUALITY_PRESETS.balanced
       const params = { width: preset.width, quality: preset.quality, fps: Number(this.desktopFps) || preset.fps }
-      if (typeof VideoDecoder !== 'undefined' && typeof VideoEncoder !== 'undefined') {
-        params.codec = 'vp8'
-      }
       if (this.displayInitialized) params.display = this.displayIndex
       this.resetVideoDecoder()
       this.lastScreenFrameAt = Date.now()
       this.keyframeRequestAt = 0
-      const startStream = this.api?.p2pStartScreenStream
-      if (typeof startStream === 'function') {
-        this.screenMode = 'stream'
-        Promise.resolve()
-          .then(() => startStream.call(this.api, peerId, params))
-          .then((result) => {
-            if (generation !== this.desktopGeneration || !this.desktopActive) {
-              if (result?.streamId) {
-                try {
-                  Promise.resolve(this.api?.p2pStopScreenStream?.(result.streamId)).catch(() => {})
-                } catch {
-                  // 忽略
-                }
+      Promise.resolve()
+        .then(() => this.api.p2pStartScreenStream(peerId, params))
+        .then((result) => {
+          if (generation !== this.desktopGeneration || !this.desktopActive) {
+            if (result?.streamId) {
+              try {
+                Promise.resolve(this.api?.p2pStopScreenStream?.(result.streamId)).catch(() => {})
+              } catch {
+                // 忽略
               }
-              return
             }
-            if (result?.ok && result.streamId) {
-              this.streamId = result.streamId
-              return
-            }
-            const message = result?.error || '无法启动远程画面'
-            if (/授权|未授权|失效|不在线|离线|拒绝|撤销/.test(message)) {
-              this.handleDesktopAuthError(message)
-              return
-            }
-            this.screenMode = 'poll'
-            this.pollScreen()
-          })
-          .catch(() => {
-            if (generation !== this.desktopGeneration || !this.desktopActive) return
-            this.screenMode = 'poll'
-            this.pollScreen()
-          })
-        return
-      }
-      this.screenMode = 'poll'
-      this.pollScreen()
+            return
+          }
+          if (result?.ok && result.streamId) {
+            this.streamId = result.streamId
+            this.frameError = ''
+            return
+          }
+          const message = result?.error || '无法启动远程画面'
+          if (/授权|未授权|失效|不在线|离线|拒绝|撤销/.test(message)) {
+            this.handleDesktopAuthError(message)
+            return
+          }
+          this.frameError = message
+        })
+        .catch(() => {
+          if (generation !== this.desktopGeneration || !this.desktopActive) return
+          this.frameError = '无法启动远程画面'
+        })
     },
     restartScreenTransport() {
       if (!this.desktopActive) return
@@ -896,7 +843,7 @@ export default {
         }
         return
       }
-      if (this.desktopActive && this.screenMode === '') {
+      if (this.desktopActive && !this.streamId && !this.streamRetryTimer) {
         this.frameError = ''
         this.beginScreenTransport()
       }
@@ -913,7 +860,7 @@ export default {
       this.restartScreenTransport()
     },
     requestRemoteKeyframe() {
-      if (this.screenMode !== 'stream' || !this.streamId) return
+      if (!this.streamId) return
       if (typeof this.api?.p2pRequestScreenKeyframe !== 'function') return
       const now = Date.now()
       if (now - (this.keyframeRequestAt || 0) < 350) return
@@ -925,12 +872,7 @@ export default {
       if (!this.streamId || payload.streamId !== this.streamId) return
       this.lastScreenFrameAt = Date.now()
       this.streamRetryAttempt = 0
-      if (payload.codec === 'vp8') {
-        this.handleVideoChunk(payload)
-        return
-      }
-      this.resetVideoDecoder()
-      this.enqueueFrame(payload)
+      this.handleVideoChunk(payload)
     },
     resetVideoDecoder() {
       if (this.videoDrawRaf) {
@@ -1023,19 +965,6 @@ export default {
       const key = Boolean(payload.key)
       const width = Number(payload.width) || 0
       const height = Number(payload.height) || 0
-      const cursorX = Number(payload.cursorX)
-      const cursorY = Number(payload.cursorY)
-      this.videoCursor = {
-        valid:
-          Number.isFinite(cursorX) &&
-          Number.isFinite(cursorY) &&
-          cursorX >= 0 &&
-          cursorX <= 1 &&
-          cursorY >= 0 &&
-          cursorY <= 1,
-        x: Number.isFinite(cursorX) ? cursorX : -1,
-        y: Number.isFinite(cursorY) ? cursorY : -1
-      }
       const count = Math.max(1, Number(payload.displayCount) || 1)
       const index = Number(payload.displayIndex) || 0
       if (this.displayCount !== count) this.displayCount = count
@@ -1106,90 +1035,6 @@ export default {
         this.beginScreenTransport()
       }, retryDelay)
     },
-    enqueueFrame(payload) {
-      this.queuedFrame = payload
-      if (!this.decoding) this.flushFrames()
-    },
-    async flushFrames() {
-      if (this.decoding) return
-      this.decoding = true
-      try {
-        while (this.desktopActive && this.queuedFrame) {
-          const payload = this.queuedFrame
-          this.queuedFrame = null
-          if (!payload) continue
-          const bytes = toBytes(payload.jpeg)
-          if (!bytes || !bytes.length) continue
-          let bitmap = null
-          try {
-            bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/jpeg' }))
-          } catch {
-            continue
-          }
-          const bw = bitmap.width
-          const bh = bitmap.height
-          const canvas = this.$refs.screenCanvas
-          if (!this.desktopActive || !canvas) {
-            try {
-              bitmap.close?.()
-            } catch {
-              // 忽略
-            }
-            if (!this.desktopActive) break
-            continue
-          }
-          try {
-            const sizeChanged = canvas.width !== bw || canvas.height !== bh
-            const firstFrame = !this.hasFrame
-            if (sizeChanged) {
-              canvas.width = bw
-              canvas.height = bh
-            }
-            if (sizeChanged || firstFrame) this.$nextTick(() => this.refreshCursorLayout())
-            const ctx = this.getScreenContext(canvas)
-            if (ctx) {
-              ctx.drawImage(bitmap, 0, 0, bw, bh)
-              const cursorX = Number(payload.cursorX)
-              const cursorY = Number(payload.cursorY)
-              const cursorValid =
-                Number.isFinite(cursorX) &&
-                Number.isFinite(cursorY) &&
-                cursorX >= 0 &&
-                cursorX <= 1 &&
-                cursorY >= 0 &&
-                cursorY <= 1
-              if (!(this.controlEnabled && this.controlPointerActive)) {
-                if (this.remoteCursorVisible !== cursorValid) this.remoteCursorVisible = cursorValid
-                this.updateRemoteCursorOverlay(cursorX, cursorY, cursorValid)
-              }
-              this.hasFrame = true
-              this.frameWidth = Number(payload.width) || bw
-              this.frameHeight = Number(payload.height) || bh
-              this.frameError = ''
-              this.frameCount += 1
-              const count = Math.max(1, Number(payload.displayCount) || 1)
-              const index = Number(payload.displayIndex) || 0
-              this.displayCount = count
-              if (!this.displayInitialized) {
-                this.displayIndex = index
-                this.displayInitialized = true
-              } else if (this.displayIndex >= count) {
-                this.displayIndex = Math.max(0, count - 1)
-              }
-            }
-          } finally {
-            try {
-              bitmap.close?.()
-            } catch {
-              // 忽略
-            }
-          }
-        }
-      } finally {
-        this.decoding = false
-        if (this.desktopActive && this.queuedFrame) this.flushFrames()
-      }
-    },
     getScreenContext(canvas) {
       if (!canvas) return null
       if (this.screenCtxCanvas !== canvas || !this.screenCtx) {
@@ -1197,46 +1042,6 @@ export default {
         this.screenCtxCanvas = canvas
       }
       return this.screenCtx
-    },
-    refreshCursorLayout() {
-      const stage = this.$refs.screenStage
-      const canvas = this.$refs.screenCanvas
-      if (!stage || !canvas) {
-        this.cursorLayout = null
-        return
-      }
-      const sr = stage.getBoundingClientRect()
-      const cr = canvas.getBoundingClientRect()
-      if (cr.width <= 0 || cr.height <= 0) {
-        this.cursorLayout = null
-        return
-      }
-      this.cursorLayout = {
-        left: cr.left - sr.left,
-        top: cr.top - sr.top,
-        width: cr.width,
-        height: cr.height
-      }
-    },
-    updateRemoteCursorOverlay(x, y, valid = true) {
-      const el = this.$refs.remoteCursorEl
-      if (!el) return
-      if (!valid || !Number.isFinite(x) || !Number.isFinite(y)) {
-        el.style.opacity = '0'
-        return
-      }
-      const nx = Math.min(1, Math.max(0, x))
-      const ny = Math.min(1, Math.max(0, y))
-      if (!this.cursorLayout) this.refreshCursorLayout()
-      const layout = this.cursorLayout
-      if (!layout || layout.width <= 0 || layout.height <= 0) {
-        el.style.opacity = '0'
-        return
-      }
-      const left = layout.left + nx * layout.width
-      const top = layout.top + ny * layout.height
-      el.style.transform = `translate3d(${left.toFixed(1)}px, ${top.toFixed(1)}px, 0)`
-      el.style.opacity = '1'
     },
     scheduleVideoFrameDraw() {
       if (this.videoDrawRaf) return
@@ -1256,22 +1061,13 @@ export default {
         const fw = frame.displayWidth || this.videoDecoderWidth
         const fh = frame.displayHeight || this.videoDecoderHeight
         if (!fw || !fh) return
-        const sizeChanged = canvas.width !== fw || canvas.height !== fh
-        const firstFrame = !this.hasFrame
-        if (sizeChanged) {
+        if (canvas.width !== fw || canvas.height !== fh) {
           canvas.width = fw
           canvas.height = fh
         }
-        if (sizeChanged || firstFrame) this.$nextTick(() => this.refreshCursorLayout())
         const ctx = this.getScreenContext(canvas)
         if (!ctx) return
         ctx.drawImage(frame, 0, 0)
-        if (!(this.controlEnabled && this.controlPointerActive)) {
-          const cursor = this.videoCursor
-          const cursorValid = Boolean(cursor && cursor.valid)
-          if (this.remoteCursorVisible !== cursorValid) this.remoteCursorVisible = cursorValid
-          this.updateRemoteCursorOverlay(cursor?.x, cursor?.y, cursorValid)
-        }
         if (!this.hasFrame) this.hasFrame = true
         if (this.frameWidth !== fw) this.frameWidth = fw
         if (this.frameHeight !== fh) this.frameHeight = fh
@@ -1287,65 +1083,13 @@ export default {
         }
       }
     },
-    async pollScreen() {
-      if (!this.desktopActive || !this.activePeerId || this.polling || this.screenMode !== 'poll') return
-      if (document.hidden) {
-        this.pollTimer = setTimeout(() => this.pollScreen(), 600)
-        return
-      }
-      this.polling = true
-      let stopOnError = false
-      const preset = QUALITY_PRESETS[this.desktopQuality] || QUALITY_PRESETS.balanced
-      const generation = this.desktopGeneration
-      try {
-        const params = { width: preset.width, quality: preset.quality }
-        if (this.displayInitialized) params.display = this.displayIndex
-        const result = await this.api.p2pCaptureScreen(this.activePeerId, params)
-        if (!this.desktopActive || generation !== this.desktopGeneration) return
-        if (result?.ok) {
-          const bytes = toBytes(result.jpeg)
-          if (bytes && bytes.length) {
-            this.frameError = ''
-            this.enqueueFrame({
-              streamId: this.streamId,
-              jpeg: bytes,
-              width: Number(result.width) || 0,
-              height: Number(result.height) || 0,
-              displayIndex: Number(result.displayIndex) || 0,
-              displayCount: Number(result.displayCount) || 1,
-              cursorX: Number(result.cursorX),
-              cursorY: Number(result.cursorY)
-            })
-          } else {
-            this.frameError = '远程画面数据无效'
-          }
-        } else {
-          const message = result?.error || '无法获取远程画面'
-          this.frameError = message
-          if (/授权|未授权|失效|不在线|离线|拒绝|撤销/.test(message)) stopOnError = true
-        }
-      } catch (error) {
-        this.frameError = error?.message || '无法获取远程画面'
-      } finally {
-        this.polling = false
-        if (!this.desktopActive || generation !== this.desktopGeneration) return
-        if (stopOnError) {
-          this.handleDesktopAuthError(this.frameError)
-          return
-        }
-        this.pollTimer = setTimeout(() => this.pollScreen(), this.frameError ? 900 : preset.delay)
-      }
-    },
     toggleControl() {
       if (!this.desktopActive) return
       this.controlEnabled = !this.controlEnabled
-      this.controlPointerActive = false
       if (this.controlEnabled) {
         this.$nextTick(() => this.$refs.viewer?.focus?.())
         this.enterFullscreenByP2P()
       } else {
-        this.remoteCursorVisible = false
-        this.updateRemoteCursorOverlay(0, 0, false)
         this.releaseRemoteInputs()
         if (this.fullscreenOwned) this.exitFullscreenByP2P()
       }
@@ -1390,15 +1134,7 @@ export default {
       if (!this.controlEnabled || !this.desktopActive) return
       const point = this.viewerPoint(event)
       if (!point) return
-      this.controlPointerActive = true
-      if (!this.remoteCursorVisible) this.remoteCursorVisible = true
-      this.updateRemoteCursorOverlay(point.x, point.y, true)
       this.scheduleMove(point)
-    },
-    onViewerMouseLeave() {
-      if (!this.controlEnabled) return
-      // 离开画面后恢复由远端帧携带的光标位置，避免本地预测位置残留
-      this.controlPointerActive = false
     },
     onViewerMouseDown(event) {
       if (!this.controlEnabled || !this.desktopActive) return
@@ -1412,9 +1148,6 @@ export default {
       } catch {
         // 忽略指针捕获异常
       }
-      this.controlPointerActive = true
-      this.remoteCursorVisible = true
-      this.updateRemoteCursorOverlay(point.x, point.y, true)
       this.$refs.viewer?.focus?.()
       if (this.pressedButton !== null && this.pressedButton !== event.button) {
         const previous = this.pressedButton
@@ -1728,10 +1461,7 @@ export default {
               <div class="desktop-toolbar">
                 <div class="desktop-info">
                   <span v-if="frameWidth && frameHeight" class="badge">{{ frameWidth }} × {{ frameHeight }}</span>
-                  <span v-if="desktopActive" class="badge success">
-                    {{ frameFps || 0 }}<template v-if="screenMode === 'stream'"> / {{ desktopFps }}</template> FPS
-                  </span>
-                  <span v-if="desktopActive && screenMode === 'poll'" class="badge">兼容模式（对端为旧版本）</span>
+                  <span v-if="desktopActive" class="badge success">{{ frameFps || 0 }} / {{ desktopFps }} FPS</span>
                   <span v-if="frameError && hasFrame" class="badge danger">{{ frameError }}</span>
                   <span class="muted small">{{ controlEnabled ? '控制模式' : '仅查看' }}</span>
                 </div>
@@ -1777,12 +1507,11 @@ export default {
               <div
                 ref="viewer"
                 class="screen-viewer"
-                :class="{ controlling: controlEnabled, focused: viewerFocused, 'hide-local-cursor': controlEnabled && remoteCursorVisible }"
+                :class="{ controlling: controlEnabled, focused: viewerFocused, 'hide-local-cursor': controlEnabled }"
                 tabindex="0"
                 @focus="viewerFocused = true"
                 @blur="viewerFocused = false"
                 @pointermove="onViewerMouseMove"
-                @pointerleave="onViewerMouseLeave"
                 @pointerdown="onViewerMouseDown"
                 @wheel="onViewerWheel"
                 @contextmenu.prevent
@@ -1790,11 +1519,6 @@ export default {
                 <span v-if="hasFrame" class="viewer-badge" :class="{ live: controlEnabled }">{{ controlEnabled ? '控制中' : '仅查看' }}</span>
                 <div ref="screenStage" class="screen-stage" :class="{ hidden: !hasFrame }">
                   <canvas ref="screenCanvas" class="screen-canvas"></canvas>
-                  <div ref="remoteCursorEl" class="remote-cursor" aria-hidden="true">
-                    <svg viewBox="0 0 24 24" width="24" height="24">
-                      <path d="M3 2 L3 19 L8 14.5 L11.5 22 L14.5 20.5 L11 13.5 L18 13.5 Z" fill="#ffffff" stroke="rgba(15,23,42,0.92)" stroke-width="1.5" stroke-linejoin="round" />
-                    </svg>
-                  </div>
                 </div>
                 <div v-if="!hasFrame" class="screen-placeholder">
                   <span v-if="frameError" class="screen-error">{{ frameError }}</span>
@@ -2665,24 +2389,6 @@ export default {
   height: auto;
   user-select: none;
   -webkit-user-drag: none;
-}
-
-.remote-cursor {
-  position: absolute;
-  left: 0;
-  top: 0;
-  z-index: 3;
-  opacity: 0;
-  pointer-events: none;
-  filter: drop-shadow(0 2px 2px rgba(0, 0, 0, 0.45));
-  transform: translate3d(0, 0, 0);
-  will-change: transform, opacity;
-}
-
-.remote-cursor svg {
-  display: block;
-  width: 24px;
-  height: 24px;
 }
 
 .screen-placeholder {

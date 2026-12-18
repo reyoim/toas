@@ -9,6 +9,12 @@ const os = require('node:os')
 const path = require('node:path')
 const fs = require('node:fs')
 const { startP2P } = require('./p2p')
+const {
+  parseCompletionInput,
+  updateCwdFromCommand,
+  quoteCompletionValue,
+  longestCommonPrefix
+} = require('./ssh-completion')
 
 function sleepSync(ms) {
   try {
@@ -5399,6 +5405,7 @@ app.whenReady().then(async () => {
         }
       }
       item.localServers = []
+      closeSessionSftp(item)
       try {
         item.stream?.end()
       } catch {
@@ -5541,11 +5548,17 @@ app.whenReady().then(async () => {
   }
 
   async function readSshLoad(session) {
-    const result = await execOnClient(session.client, 'cat /proc/loadavg; free -m', 5000)
+    const result = await execOnClient(
+      session.client,
+      'cat /proc/loadavg 2>/dev/null; free -m 2>/dev/null; df -P / 2>/dev/null | tail -n 1; cat /proc/uptime 2>/dev/null',
+      5000
+    )
     if (!result.ok) return null
     const lines = result.output.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
     const loadLine = lines.find((line) => /^[\d.]+\s+[\d.]+\s+[\d.]+/.test(line))
     const memLine = lines.find((line) => /^Mem:/i.test(line))
+    const diskLine = lines.find((line) => /\s\d+%\s\//.test(line))
+    const uptimeLine = lines.find((line) => /^\d+(?:\.\d+)?\s+\d+(?:\.\d+)?$/.test(line))
     const info = {}
     if (loadLine) {
       const parts = loadLine.split(/\s+/)
@@ -5558,6 +5571,15 @@ app.whenReady().then(async () => {
       const total = Number(parts[1])
       const used = Number(parts[2])
       if (total > 0) info.memUsage = Math.min(100, Math.max(0, Math.round((used / total) * 100)))
+    }
+    if (diskLine) {
+      const parts = diskLine.split(/\s+/)
+      const percent = Number(String(parts[4] || '').replace('%', ''))
+      if (Number.isFinite(percent)) info.diskUsage = Math.min(100, Math.max(0, Math.round(percent)))
+    }
+    if (uptimeLine) {
+      const seconds = Number(uptimeLine.split(/\s+/)[0])
+      if (Number.isFinite(seconds)) info.uptimeSeconds = Math.max(0, Math.round(seconds))
     }
     return info
   }
@@ -5579,6 +5601,8 @@ app.whenReady().then(async () => {
         load5: null,
         load15: null,
         memUsage: null,
+        diskUsage: null,
+        uptimeSeconds: null,
         lastCheck: Date.now()
       }
       if (probe.online) {
@@ -5592,6 +5616,8 @@ app.whenReady().then(async () => {
             if (Number.isFinite(load.load5)) entry.load5 = load.load5
             if (Number.isFinite(load.load15)) entry.load15 = load.load15
             if (Number.isFinite(load.memUsage)) entry.memUsage = load.memUsage
+            if (Number.isFinite(load.diskUsage)) entry.diskUsage = load.diskUsage
+            if (Number.isFinite(load.uptimeSeconds)) entry.uptimeSeconds = load.uptimeSeconds
           }
         }
       }
@@ -5629,34 +5655,71 @@ app.whenReady().then(async () => {
   })
 
   // ---------- SFTP 文件浏览与上传下载 ----------
-  function withSftp(sessionId, handler) {
-    const session = getSshSession(sessionId)
+  function closeSessionSftp(session) {
+    if (!session) return
+    const sftp = session.sftp
+    session.sftp = null
+    session.sftpPromise = null
+    session.dirCache?.clear?.()
+    session.dirPending?.clear?.()
+    if (sftp) {
+      try {
+        sftp.end()
+      } catch {
+        // 忽略关闭异常
+      }
+    }
+  }
+
+  // 复用每个 SSH 会话的持久 SFTP 通道，避免每次补全/浏览都重新握手
+  function getSessionSftp(session) {
     if (!session?.client) return Promise.resolve({ ok: false, error: '尚未连接服务器' })
-    return new Promise((resolve) => {
-      session.client.sftp((error, sftp) => {
-        if (error) {
-          resolve({ ok: false, error: error.message || '打开 SFTP 失败' })
-          return
-        }
-        Promise.resolve(handler(sftp))
-          .then((result) => {
+    if (session.sftp) return Promise.resolve({ ok: true, sftp: session.sftp })
+    if (session.sftpPromise) return session.sftpPromise
+    session.sftpPromise = new Promise((resolve) => {
+      try {
+        session.client.sftp((error, sftp) => {
+          session.sftpPromise = null
+          if (error) {
+            resolve({ ok: false, error: error.message || '打开 SFTP 失败' })
+            return
+          }
+          if (session.closed) {
             try {
               sftp.end()
             } catch {
               // 忽略关闭异常
             }
-            resolve(result)
-          })
-          .catch((err) => {
-            try {
-              sftp.end()
-            } catch {
-              // 忽略关闭异常
-            }
-            resolve({ ok: false, error: err?.message || String(err) })
-          })
-      })
+            resolve({ ok: false, error: '连接已关闭' })
+            return
+          }
+          session.sftp = sftp
+          const reset = () => {
+            if (session.sftp === sftp) session.sftp = null
+          }
+          sftp.on('close', reset)
+          sftp.on('end', reset)
+          sftp.on('error', reset)
+          resolve({ ok: true, sftp })
+        })
+      } catch (error) {
+        session.sftpPromise = null
+        resolve({ ok: false, error: error?.message || '打开 SFTP 失败' })
+      }
     })
+    return session.sftpPromise
+  }
+
+  async function withSftp(sessionId, handler) {
+    const session = getSshSession(sessionId)
+    if (!session?.client) return { ok: false, error: '尚未连接服务器' }
+    const opened = await getSessionSftp(session)
+    if (!opened.ok) return { ok: false, error: opened.error }
+    try {
+      return await handler(opened.sftp)
+    } catch (error) {
+      return { ok: false, error: error?.message || String(error) }
+    }
   }
 
   ipcMain.handle('sftp:list', (_event, sessionId, remotePath = '') => {
@@ -5734,7 +5797,7 @@ app.whenReady().then(async () => {
       properties: ['openFile', 'multiSelections']
     })
     if (result.canceled || !result.filePaths.length) return { ok: false, canceled: true }
-    return withSftp(sessionId, async (sftp) => {
+    const uploadResult = await withSftp(sessionId, async (sftp) => {
       const uploaded = []
       const failed = []
       for (const filePath of result.filePaths) {
@@ -5764,6 +5827,8 @@ app.whenReady().then(async () => {
       }
       return { ok: failed.length === 0, uploaded, failed }
     })
+    getSshSession(sessionId)?.dirCache?.clear?.()
+    return uploadResult
   })
 
   ipcMain.handle('sftp:mkdir', (_event, sessionId, remotePath) => {
@@ -5774,7 +5839,10 @@ app.whenReady().then(async () => {
         if (error) resolve({ ok: false, error: error.message || '创建目录失败' })
         else resolve({ ok: true, path: target })
       })
-    }))
+    })).then((result) => {
+      getSshSession(sessionId)?.dirCache?.clear?.()
+      return result
+    })
   })
 
   ipcMain.handle('sftp:delete', (_event, sessionId, remotePath, isDir = false) => {
@@ -5787,7 +5855,10 @@ app.whenReady().then(async () => {
       }
       if (isDir) sftp.rmdir(target, callback)
       else sftp.unlink(target, callback)
-    }))
+    })).then((result) => {
+      getSshSession(sessionId)?.dirCache?.clear?.()
+      return result
+    })
   })
 
   ipcMain.handle('snippets:get', () => loadSnippets())
@@ -5982,6 +6053,14 @@ app.whenReady().then(async () => {
         sender: event.sender,
         forwards,
         localServers: [],
+        cwd: '',
+        home: '',
+        commands: null,
+        commandsLoading: null,
+        sftp: null,
+        sftpPromise: null,
+        dirCache: new Map(),
+        dirPending: new Map(),
         closed: false
       }
       let settled = false
@@ -6004,6 +6083,7 @@ app.whenReady().then(async () => {
           }
         }
         session.localServers = []
+        closeSessionSftp(session)
         if (!event.sender.isDestroyed()) event.sender.send('ssh:closed', { sessionId })
       }
 
@@ -6017,7 +6097,7 @@ app.whenReady().then(async () => {
           return
         }
         // 打开持久 shell，保持 cd、环境变量等会话状态
-        client.shell({ term: 'xterm-256color', cols: 120, rows: 32 }, (error, stream) => {
+        client.shell({ term: 'xterm-256color', cols: 120, rows: 32 }, async (error, stream) => {
           pendingSshSessions.delete(sessionId)
           if (session.closed) {
             try {
@@ -6068,8 +6148,12 @@ app.whenReady().then(async () => {
           stream.on('close', () => {
             notifyClosed()
           })
-
-          finish({ ok: true, sessionId, forwards: forwardStatuses })
+          // 与目录探测并行建立持久 SFTP 通道，减少首次 Tab 补全等待
+          getSessionSftp(session)
+          await initSshSessionLocation(session)
+          // 后台预热 SFTP 目录与命令列表，首次 Tab 补全无需等待握手
+          warmCompletionCaches(session)
+          finish({ ok: true, sessionId, forwards: forwardStatuses, cwd: session.cwd, home: session.home })
         })
       })
       client.on('error', (error) => {
@@ -6123,9 +6207,293 @@ app.whenReady().then(async () => {
     if (!session?.stream) return { ok: false, error: '尚未连接服务器' }
     try {
       session.stream.write(`${text}\n`)
-      return { ok: true }
+      // 可能修改目录内容的命令执行后清掉补全缓存，避免看到过期文件列表
+      if (/\b(?:mkdir|rmdir|touch|rm|mv|cp|ln|tee|tar|unzip|wget|curl)\b|(^|\s)\d?>>?/.test(text)) {
+        session.dirCache?.clear?.()
+      }
+      const previousCwd = session.cwd
+      session.cwd = updateCwdFromCommand(session.cwd, session.home, text)
+      if (session.cwd !== previousCwd && session.cwd) warmSftpDir(session, session.cwd)
+      return { ok: true, cwd: session.cwd }
     } catch (error) {
       return { ok: false, error: error.message }
+    }
+  })
+
+  async function initSshSessionLocation(session) {
+    if (!session?.client) return
+    const result = await execOnClient(session.client, 'pwd; echo "$HOME"', 4000)
+    const lines = result.ok
+      ? String(result.output || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+      : []
+    const pwd = lines.find((line) => line.startsWith('/'))
+    const home = lines.filter((line) => line.startsWith('/')).pop()
+    if (pwd) session.cwd = pwd
+    if (home) session.home = home
+    if (!session.home) session.home = session.cwd || '/'
+    if (!session.cwd) session.cwd = session.home
+  }
+
+  const SFTP_DIR_CACHE_TTL = 20000
+  const SFTP_DIR_CACHE_LIMIT = 200
+
+  async function listSftpDir(session, remoteDir) {
+    const target = String(remoteDir || '/')
+    if (!session?.dirCache) session.dirCache = new Map()
+    if (!session.dirPending) session.dirPending = new Map()
+    const cached = session.dirCache.get(target)
+    if (cached && Date.now() - cached.at < SFTP_DIR_CACHE_TTL) return cached.result
+    const pending = session.dirPending.get(target)
+    if (pending) return pending
+    const task = (async () => {
+      const opened = await getSessionSftp(session)
+      if (!opened.ok) return { ok: false, error: opened.error }
+      return await new Promise((resolve) => {
+        opened.sftp.readdir(target, (error, list) => {
+          if (error) {
+            resolve({ ok: false, error: error.message || '读取目录失败' })
+            return
+          }
+          const entries = (Array.isArray(list) ? list : [])
+            .filter((entry) => entry.filename && entry.filename !== '.' && entry.filename !== '..')
+            .map((entry) => ({
+              name: entry.filename,
+              isDir: Boolean(
+                entry.attrs?.isDirectory?.() ||
+                entry.attrs?.modeType === 'd' ||
+                String(entry.longname || '').startsWith('d')
+              )
+            }))
+          resolve({ ok: true, entries })
+        })
+      })
+    })()
+      .then((result) => {
+        session.dirPending.delete(target)
+        if (result?.ok) {
+          session.dirCache.set(target, { at: Date.now(), result })
+          if (session.dirCache.size > SFTP_DIR_CACHE_LIMIT) {
+            let oldestKey = ''
+            let oldestAt = Infinity
+            for (const [key, value] of session.dirCache) {
+              if (value.at < oldestAt) {
+                oldestAt = value.at
+                oldestKey = key
+              }
+            }
+            if (oldestKey) session.dirCache.delete(oldestKey)
+          }
+        }
+        return result
+      })
+      .catch((error) => {
+        session.dirPending.delete(target)
+        return { ok: false, error: error?.message || '读取目录失败' }
+      })
+    session.dirPending.set(target, task)
+    return task
+  }
+
+  function warmSftpDir(session, dir) {
+    if (!session?.client || session.closed || !dir) return
+    listSftpDir(session, dir).catch(() => {})
+  }
+
+  function warmCompletionCaches(session) {
+    if (!session?.client || session.closed) return
+    warmSftpDir(session, session.cwd || session.home || '/')
+    getSessionCommands(session).catch(() => {})
+  }
+
+  async function getSessionCommands(session) {
+    if (Array.isArray(session.commands)) return session.commands
+    if (session.commandsLoading) return session.commandsLoading
+    session.commandsLoading = (async () => {
+      const result = await execOnClient(
+        session.client,
+        '(command -v compgen >/dev/null 2>&1 && compgen -c) || ls -1 /usr/bin /bin /usr/local/bin /usr/sbin 2>/dev/null',
+        4000
+      )
+      const seen = new Set()
+      const list = []
+      if (result.ok) {
+        for (const line of String(result.output || '').split(/\r?\n/)) {
+          const name = line.trim()
+          if (!name || /\s/.test(name) || !/^[\w.+-]+$/.test(name) || seen.has(name)) continue
+          seen.add(name)
+          list.push(name)
+          if (list.length >= 4000) break
+        }
+      }
+      session.commands = list
+      session.commandsLoading = null
+      return list
+    })()
+    return session.commandsLoading
+  }
+
+  // 解析当前输入 token 对应的远程目录与名称前缀（补全和输入时预取共用）
+  function resolvePathCompletionContext(session, info) {
+    const home = session.home || session.cwd || '/'
+    const cwd = session.cwd || home
+    const token = info.token
+    const commandName = info.command || ''
+    const cdOnly = commandName === 'cd' || commandName === 'pushd'
+    let typedDirPart = ''
+    let namePart = token
+    let baseDir = cwd
+    if (token === '~') {
+      typedDirPart = '~/'
+      namePart = ''
+      baseDir = home
+    } else if (token.startsWith('~/')) {
+      const rest = token.slice(2)
+      const index = rest.lastIndexOf('/')
+      const dirRest = index >= 0 ? rest.slice(0, index + 1) : ''
+      namePart = index >= 0 ? rest.slice(index + 1) : rest
+      typedDirPart = `~/${dirRest}`
+      baseDir = path.posix.resolve(home, dirRest || '.')
+    } else {
+      const index = token.lastIndexOf('/')
+      if (index >= 0) {
+        typedDirPart = token.slice(0, index + 1)
+        namePart = token.slice(index + 1)
+        baseDir = typedDirPart.startsWith('/')
+          ? path.posix.normalize(typedDirPart)
+          : path.posix.resolve(cwd, typedDirPart || '.')
+      }
+    }
+    if (!baseDir) baseDir = '/'
+    return { home, cwd, token, cdOnly, typedDirPart, namePart, baseDir }
+  }
+
+  // 输入停顿期间提前预读目录，正式 Tab 补全时尽量直接命中缓存
+  async function prefetchSshInput(session, line) {
+    const info = parseCompletionInput(String(line || ''))
+    if (info.isCurrentFirstToken) {
+      if (info.token && !info.token.includes('/')) getSessionCommands(session).catch(() => {})
+      return { ok: true }
+    }
+    if (!session.cwd) await initSshSessionLocation(session)
+    const ctx = resolvePathCompletionContext(session, info)
+    listSftpDir(session, ctx.baseDir)
+      .then((listed) => {
+        if (!listed?.ok || !ctx.namePart) return
+        const allowHidden = ctx.namePart.startsWith('.')
+        const matchDirs = (caseInsensitive) => {
+          const lower = ctx.namePart.toLowerCase()
+          return listed.entries.filter((entry) => {
+            if (!entry.isDir) return false
+            if (!allowHidden && entry.name.startsWith('.')) return false
+            const name = caseInsensitive ? entry.name.toLowerCase() : entry.name
+            return name.startsWith(caseInsensitive ? lower : ctx.namePart)
+          })
+        }
+        let dirs = matchDirs(false)
+        if (!dirs.length) dirs = matchDirs(true)
+        if (dirs.length === 1) {
+          warmSftpDir(session, path.posix.join(ctx.baseDir, dirs[0].name))
+        }
+      })
+      .catch(() => {})
+    return { ok: true }
+  }
+
+  async function completeSshInput(session, line) {
+    const text = String(line || '')
+    const info = parseCompletionInput(text)
+    if (!session.cwd) await initSshSessionLocation(session)
+    const empty = {
+      ok: true,
+      start: info.start,
+      end: info.end,
+      token: info.rawToken,
+      quote: info.quote,
+      kind: 'path',
+      candidates: [],
+      common: info.rawToken
+    }
+    if (info.isCurrentFirstToken) {
+      const prefix = info.token
+      if (!prefix || prefix.startsWith('-') || prefix.includes('/')) return empty
+      const commands = await getSessionCommands(session)
+      let matches = commands.filter((name) => name.startsWith(prefix))
+      if (!matches.length && prefix) {
+        const lower = prefix.toLowerCase()
+        matches = commands.filter((name) => name.toLowerCase().startsWith(lower))
+      }
+      matches.sort((left, right) => left.localeCompare(right))
+      const candidates = matches.slice(0, 80).map((name) => ({
+        value: quoteCompletionValue(name, info.quote),
+        label: name,
+        name,
+        isDir: false,
+        kind: 'command'
+      }))
+      const common = longestCommonPrefix(candidates.map((item) => item.value))
+      return {
+        ...empty,
+        kind: 'command',
+        candidates,
+        common: common.length > info.rawToken.length ? common : info.rawToken
+      }
+    }
+
+    const { typedDirPart, namePart, baseDir, cdOnly } = resolvePathCompletionContext(session, info)
+    const listed = await listSftpDir(session, baseDir)
+    if (!listed?.ok) return empty
+    let entries = listed.entries.filter((entry) => entry.name.startsWith(namePart))
+    if (!entries.length && namePart) {
+      const lower = namePart.toLowerCase()
+      entries = listed.entries.filter((entry) => entry.name.toLowerCase().startsWith(lower))
+    }
+    if (!namePart.startsWith('.')) entries = entries.filter((entry) => !entry.name.startsWith('.'))
+    if (cdOnly) entries = entries.filter((entry) => entry.isDir)
+    entries.sort((left, right) =>
+      left.isDir === right.isDir ? left.name.localeCompare(right.name) : left.isDir ? -1 : 1
+    )
+    const limitedEntries = entries.slice(0, 200)
+    const candidates = limitedEntries.map((entry) => {
+      const suffix = entry.isDir ? '/' : ''
+      const unquoted = `${typedDirPart}${entry.name}${suffix}`
+      return {
+        value: quoteCompletionValue(unquoted, info.quote),
+        label: `${entry.name}${suffix}`,
+        name: entry.name,
+        isDir: entry.isDir,
+        kind: entry.isDir ? 'dir' : 'file'
+      }
+    })
+    // 只有一个目录候选时用户大概率会继续 Tab 进入，提前预读下一层目录
+    if (limitedEntries.length === 1 && limitedEntries[0].isDir) {
+      warmSftpDir(session, path.posix.join(baseDir, limitedEntries[0].name))
+    }
+    const common = longestCommonPrefix(candidates.map((item) => item.value))
+    return {
+      ...empty,
+      kind: 'path',
+      candidates,
+      common: common.length > info.rawToken.length ? common : info.rawToken
+    }
+  }
+
+  ipcMain.handle('ssh:complete', async (_event, sessionId, line) => {
+    try {
+      const session = getSshSession(String(sessionId || ''))
+      if (!session?.client) return { ok: false, error: '尚未连接服务器' }
+      return await completeSshInput(session, line)
+    } catch (error) {
+      return { ok: false, error: error?.message || '补全失败' }
+    }
+  })
+
+  ipcMain.handle('ssh:prefetch', async (_event, sessionId, line) => {
+    try {
+      const session = getSshSession(String(sessionId || ''))
+      if (!session?.client) return { ok: false }
+      return await prefetchSshInput(session, line)
+    } catch {
+      return { ok: false }
     }
   })
 

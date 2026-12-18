@@ -11,6 +11,7 @@ import { formatBytes, formatDuration, formatFrequencyMhz, formatTemperature, pad
 import { eventOccursOnDate, getEventActions } from './utils/events'
 import { normalizeAction } from './utils/action'
 import { dialogState, resolveDialog, showDialog } from './utils/dialog'
+import { APP_MENUS, PAGE_BY_ACTION, PAGE_BY_ROUTE } from './utils/navigation'
 
 const PANEL_MODES = [
   { value: 'system', label: '系统信息' },
@@ -205,23 +206,7 @@ export default {
       quickCommands: {},
       previousRoute: '',
       iOnlyEditing: false,
-      menus: [
-        { name: '首页', action: 'openHome' },
-        { name: '事件', action: 'openEvents' },
-        { name: '服务器', action: 'openServer' },
-        { name: 'P2P远程', action: 'openP2P' },
-        {
-          name: '工具',
-          items: [
-            { label: '性能测试', action: 'openCpuTest' },
-            { label: '电脑组装', action: 'openBuild' },
-            { label: '硬件信息', action: 'openHardware' },
-            { label: '实用工具', action: 'openTools' },
-            { label: '启动与服务', action: 'openStartup' }
-          ]
-        },
-        { name: '设置', action: 'openSettings' }
-      ]
+      menus: APP_MENUS
     }
   },
   computed: {
@@ -243,14 +228,8 @@ export default {
     },
     // 当前路由对应的顶部菜单，用于高亮与选中动画
     currentMenu() {
-      const name = this.$route.name
-      if (name === 'ionly' || name === 'home') return '首页'
-      if (name === 'events' || name === 'eventDetail') return '事件'
-      if (name === 'server') return '服务器'
-      if (name === 'p2p') return 'P2P远程'
-      if (['cpu', 'build', 'hardware', 'tools', 'startup'].includes(name)) return '工具'
-      if (name === 'settings') return '设置'
-      return ''
+      const page = PAGE_BY_ROUTE[this.$route.name] || PAGE_BY_ROUTE[this.$route.path]
+      return page?.menu?.label || ''
     },
     layoutColumns() {
       return [0, 1, 2].map((column) => TOP_SLOTS.filter((slot) => slot.column === column))
@@ -695,20 +674,9 @@ export default {
     },
     async runAction(action, query = null) {
       this.activeMenu = ''
-      const routes = {
-        openHome: '/ionly',
-        openCpuTest: '/cpu',
-        openBuild: '/build',
-        openEvents: '/events',
-        openHardware: '/hardware',
-        openServer: '/server',
-        openP2P: '/p2p',
-        openTools: '/tools',
-        openStartup: '/startup',
-        openSettings: '/settings'
-      }
-      if (routes[action]) {
-        const target = routes[action]
+      const page = PAGE_BY_ACTION[action]
+      if (page?.route) {
+        const target = page.route
         const wasIOnly = this.isIOnly
         // 布局有未保存修改时，离开编辑页或重新进入首页都先确认
         if (this.layoutDirty && (target === '/ionly' || wasIOnly)) {
@@ -745,20 +713,8 @@ export default {
       this.paletteOpen = true
     },
     async openPaletteRoute(route) {
-      const map = {
-        '/': 'openHome',
-        '/ionly': 'openHome',
-        '/events': 'openEvents',
-        '/server': 'openServer',
-        '/p2p': 'openP2P',
-        '/cpu': 'openCpuTest',
-        '/build': 'openBuild',
-        '/hardware': 'openHardware',
-        '/tools': 'openTools',
-        '/startup': 'openStartup',
-        '/settings': 'openSettings'
-      }
-      if (map[route]) await this.runAction(map[route])
+      const page = PAGE_BY_ROUTE[route]
+      if (page?.action) await this.runAction(page.action)
     },
     async runPaletteAction(action) {
       if (action === 'paletteScreenshot') {

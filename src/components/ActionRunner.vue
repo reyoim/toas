@@ -136,8 +136,12 @@ export default {
 }
 
 .action-btn-meta {
+  max-width: 100%;
   font-size: 9.5px;
   color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .action-btn:not(.empty) .action-btn-meta {

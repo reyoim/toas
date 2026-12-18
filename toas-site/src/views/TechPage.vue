@@ -1,13 +1,16 @@
 <script setup>
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed, watch, onMounted } from 'vue'
+import { useRoute } from 'vue-router'
 import SiteFooter from '../components/SiteFooter.vue'
 import BeianBar from '../components/BeianBar.vue'
 import { fetchTechFeatures } from '../api/site'
 import { FALLBACK_TECH_FEATURES } from '../data/fallbackTech'
+import { filterSearchItems } from '../utils/search'
 
 const FALLBACK_COUNT = FALLBACK_TECH_FEATURES.length
 const FALLBACK_STEP_COUNT = FALLBACK_TECH_FEATURES.reduce((sum, item) => sum + (item.flowSteps?.length || 0), 0)
 
+const route = useRoute()
 const features = ref([])
 const loading = ref(true)
 const usedFallback = ref(false)
@@ -45,22 +48,24 @@ const featureTabs = computed(() => features.value.map((item) => ({
 })))
 
 const visibleFeatures = computed(() => {
-  const key = String(keyword.value || '').trim().toLowerCase()
-  return features.value.filter((item) => {
-    if (activeKey.value !== 'all' && item.featureKey !== activeKey.value) return false
-    if (!key) return true
-    const text = [
-      item.featureName,
-      item.tagline,
-      item.description,
-      ...item.techStack,
-      ...item.flowSteps.flatMap((step) => [step.title, step.description])
-    ].join(' ').toLowerCase()
-    return text.includes(key)
-  })
+  const list = features.value.filter((item) => activeKey.value === 'all' || item.featureKey === activeKey.value)
+  return filterSearchItems(list, keyword.value, (item) => [
+    { text: item.featureName, weight: 3 },
+    { text: item.tagline, weight: 1.6 },
+    { text: item.description, weight: 1.4 },
+    { text: item.techStack.join(' '), weight: 2.2 },
+    { text: item.flowSteps.flatMap((step) => [step.title, step.description]).join(' '), weight: 1.2 }
+  ])
 })
 
 const totalSteps = computed(() => features.value.reduce((sum, item) => sum + item.flowSteps.length, 0))
+
+function applyRouteQuery() {
+  const feature = String(route.query.feature || '').trim()
+  if (feature && features.value.some((item) => item.featureKey === feature)) {
+    activeKey.value = feature
+  }
+}
 
 async function loadTechFeatures() {
   loading.value = true
@@ -78,6 +83,7 @@ async function loadTechFeatures() {
     usedFallback.value = true
   } finally {
     loading.value = false
+    applyRouteQuery()
   }
 }
 
@@ -90,6 +96,7 @@ function resetFilters() {
   keyword.value = ''
 }
 
+watch(() => route.query.feature, applyRouteQuery)
 onMounted(loadTechFeatures)
 </script>
 

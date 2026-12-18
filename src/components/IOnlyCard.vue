@@ -8,6 +8,7 @@ import CommandField from './CommandField.vue'
 import ActionInput from './ActionInput.vue'
 import ActionRunner from './ActionRunner.vue'
 import LogDetailModal from './LogDetailModal.vue'
+import { applyCompletionLine, completionBadge, prefetchSshCompletion, requestSshCompletion } from '../utils/sshCompletion'
 import HistoryTrendModal from './HistoryTrendModal.vue'
 
 const METRIC_META = {
@@ -63,12 +64,19 @@ export default {
       defaultServerId: '',
       activeServerId: '',
       serverConfigOpen: false,
-      serverForm: { id: '', name: '', host: '', port: 22, username: 'root', password: '' },
+      serverForm: { id: '', name: '', host: '', port: 22, username: 'root', password: '', authType: 'password', privateKey: '', passphrase: '' },
       terminalText: '',
       sshSessionId: '',
       command: '',
       commandHistory: [],
       historyIndex: -1,
+      completionOpen: false,
+      completionItems: [],
+      completionIndex: 0,
+      completionBase: '',
+      completionStart: 0,
+      completionEnd: 0,
+      completionPrefetchTimer: null,
       connecting: false,
       terminalEl: null,
       commandsOpen: false,
@@ -419,6 +427,10 @@ export default {
     this.resizeObserver?.disconnect()
     if (this.commandResultTimer) clearTimeout(this.commandResultTimer)
     if (this.historyTimer) clearInterval(this.historyTimer)
+    if (this.completionPrefetchTimer) {
+      clearTimeout(this.completionPrefetchTimer)
+      this.completionPrefetchTimer = null
+    }
   },
   methods: {
     pad,
@@ -744,12 +756,18 @@ export default {
       this.serverConfigOpen = !this.serverConfigOpen
       if (this.serverConfigOpen) {
         const current = this.servers.find((item) => item.id === this.activeServerId)
-        this.serverForm = current ? { ...current } : { id: '', name: '', host: '', port: 22, username: 'root', password: '' }
+        this.serverForm = current
+        ? { authType: 'password', privateKey: '', passphrase: '', ...current }
+        : { id: '', name: '', host: '', port: 22, username: 'root', password: '', authType: 'password', privateKey: '', passphrase: '' }
       }
     },
     async saveServerConfig() {
       if (!this.serverForm.host.trim()) {
         this.appendTerminal('[请填写服务器地址]\n')
+        return
+      }
+      if (this.serverForm.authType === 'key' && !String(this.serverForm.privateKey || '').trim()) {
+        this.appendTerminal('[请填写私钥内容]\n')
         return
       }
       const plain = JSON.parse(JSON.stringify(this.serverForm))
@@ -798,6 +816,7 @@ export default {
       }
     },
     async disconnectServer() {
+      this.closeCompletion()
       await this.api?.sshDisconnect?.(this.sshSessionId)
       this.sshSessionId = ''
       setServerConnected(false)
@@ -824,6 +843,7 @@ export default {
         this.appendTerminal('[尚未连接服务器]\n')
         return
       }
+      this.closeCompletion()
       const result = await this.api?.sshExec?.(this.sshSessionId, command)
       if (!result?.ok) {
         this.appendTerminal(`[发送失败] ${result?.error || '未知错误'}\n`)
@@ -831,12 +851,147 @@ export default {
       }
       this.command = ''
       this.historyIndex = -1
-      this.commandHistory.push(command)
+      if (!this.commandHistory.length || this.commandHistory[this.commandHistory.length - 1] !== command) {
+        this.commandHistory.push(command)
+      }
       await this.api?.addCommandHistory?.(command)
     },
+    closeCompletion() {
+      this.completionOpen = false
+      this.completionItems = []
+      this.completionIndex = 0
+      this.completionBase = ''
+      this.completionStart = 0
+      this.completionEnd = 0
+      if (this.completionPrefetchTimer) {
+        clearTimeout(this.completionPrefetchTimer)
+        this.completionPrefetchTimer = null
+      }
+    },
+    focusCommand(position) {
+      this.$nextTick(() => {
+        this.$refs.commandInput?.focusAt?.(position)
+      })
+    },
+    onCommandInput() {
+      if (this.completionOpen) this.closeCompletion()
+      this.scheduleCompletionPrefetch()
+    },
+    scheduleCompletionPrefetch() {
+      if (this.completionPrefetchTimer) {
+        clearTimeout(this.completionPrefetchTimer)
+        this.completionPrefetchTimer = null
+      }
+      if (!this.connected || !this.sshSessionId || !String(this.command || '').trim()) return
+      this.completionPrefetchTimer = setTimeout(() => {
+        this.completionPrefetchTimer = null
+        if (!this.connected || !this.sshSessionId) return
+        prefetchSshCompletion(this.api, this.sshSessionId, this.command || '')
+      }, 60)
+    },
+    onCompletionMouseDown(event) {
+      event.preventDefault()
+    },
+    applyCompletion(index, closeAfter = false) {
+      const item = this.completionItems[index]
+      if (!item) return
+      const next = applyCompletionLine(this.completionBase, this.completionStart, this.completionEnd, item)
+      if (!next) return
+      this.command = next.value
+      this.completionIndex = index
+      if (closeAfter) this.closeCompletion()
+      this.focusCommand(next.cursor)
+    },
+    chooseCompletion(index) {
+      this.applyCompletion(index, true)
+    },
+    async requestCompletion() {
+      if (!this.connected || !this.sshSessionId) return
+      if (this.completionOpen && this.completionItems.length) {
+        this.applyCompletion((this.completionIndex + 1) % this.completionItems.length)
+        return
+      }
+      const line = String(this.command || '')
+      const result = await requestSshCompletion(this.api, this.sshSessionId, line)
+      if (this.command !== line) return
+      const candidates = Array.isArray(result?.candidates) ? result.candidates : []
+      if (!result?.ok || !candidates.length) {
+        this.closeCompletion()
+        return
+      }
+      if (candidates.length === 1) {
+        const applied = applyCompletionLine(line, result.start, result.end, candidates[0])
+        if (applied) {
+          this.command = applied.value
+          this.focusCommand(applied.cursor)
+        }
+        this.closeCompletion()
+        return
+      }
+      let base = line
+      let start = result.start
+      let end = result.end
+      const token = String(result.token || '')
+      if (result.common && result.common.length > token.length) {
+        base = `${line.slice(0, start)}${result.common}${line.slice(end)}`
+        end = start + result.common.length
+        this.command = base
+        this.focusCommand(end)
+      }
+      this.completionItems = candidates
+      this.completionIndex = 0
+      this.completionBase = base
+      this.completionStart = start
+      this.completionEnd = end
+      this.completionOpen = true
+      this.$nextTick(() => {
+        const el = this.$refs.completionList?.querySelector('.completion-item.active')
+        el?.scrollIntoView({ block: 'nearest' })
+      })
+    },
+    moveCompletion(step) {
+      const total = this.completionItems.length
+      if (!total) return
+      this.completionIndex = (this.completionIndex + step + total) % total
+      this.$nextTick(() => {
+        const el = this.$refs.completionList?.querySelector('.completion-item.active')
+        el?.scrollIntoView({ block: 'nearest' })
+      })
+    },
+    completionBadge(item) {
+      return completionBadge(item)
+    },
     onCommandKeydown(event) {
+      if (this.completionOpen) {
+        if (event.key === 'ArrowDown') {
+          event.preventDefault()
+          this.moveCompletion(1)
+          return
+        }
+        if (event.key === 'ArrowUp') {
+          event.preventDefault()
+          this.moveCompletion(-1)
+          return
+        }
+        if (event.key === 'Escape') {
+          event.preventDefault()
+          this.closeCompletion()
+          return
+        }
+        if (event.key === 'Tab') {
+          event.preventDefault()
+          this.requestCompletion()
+          return
+        }
+        if (event.key === 'Enter') {
+          event.preventDefault()
+          this.applyCompletion(this.completionIndex, true)
+          return
+        }
+      }
       if (event.key === 'Enter') {
         event.preventDefault()
+        this.closeCompletion()
         this.sendCommand()
         return
       }
@@ -862,7 +1017,7 @@ export default {
       }
       if (event.key === 'Tab') {
         event.preventDefault()
-        this.api?.sshInput?.(this.sshSessionId, '\t')
+        this.requestCompletion()
         return
       }
       // Ctrl 组合键直接转发控制字符；有选中文本时保留复制行为
@@ -881,6 +1036,7 @@ export default {
         }
         if (controlMap[key]) {
           event.preventDefault()
+          this.closeCompletion()
           this.api?.sshInput?.(this.sshSessionId, controlMap[key])
         }
       }
@@ -931,6 +1087,7 @@ export default {
             {{ connecting ? '连接中' : '连接' }}
           </button>
           <button v-else class="mini-btn danger" type="button" @click="disconnectServer">断开</button>
+          <button v-if="connected && terminalText" class="mini-btn" type="button" title="清空终端输出" @click="terminalText = ''">清空</button>
           <button class="mini-btn" type="button" title="服务器配置" @click="openServerConfig">⚙</button>
         </template>
 
@@ -1052,9 +1209,26 @@ export default {
               </label>
             </div>
             <label class="field">
+              <span class="label">认证方式</span>
+              <select v-model="serverForm.authType" class="input">
+                <option value="password">密码</option>
+                <option value="key">私钥</option>
+              </select>
+            </label>
+            <label v-if="serverForm.authType !== 'key'" class="field">
               <span class="label">密码</span>
               <input v-model="serverForm.password" class="input" type="password" placeholder="密码" />
             </label>
+            <template v-else>
+              <label class="field">
+                <span class="label">私钥内容</span>
+                <textarea v-model="serverForm.privateKey" class="input server-key" rows="4" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+              </label>
+              <label class="field">
+                <span class="label">私钥口令（可选）</span>
+                <input v-model="serverForm.passphrase" class="input" type="password" placeholder="passphrase" />
+              </label>
+            </template>
             <div class="row between">
               <button class="btn sm" type="button" @click="serverConfigOpen = false">取消</button>
               <button class="btn sm primary" type="button" @click="saveServerConfig">保存配置</button>
@@ -1219,18 +1393,35 @@ export default {
               {{ servers.length ? '点击右上角「连接」开始远程会话' : '点击右上角 ⚙ 配置服务器' }}
             </div>
           </div>
-          <div class="command-row">
-            <span class="prompt">$</span>
-            <CommandField
-              ref="commandInput"
-              v-model="command"
-              class="command-input"
-              plain
-              :disabled="!connected"
-              placeholder="输入命令，回车执行；↑↓ 切换历史"
-              @keydown="onCommandKeydown"
-            />
-            <button class="mini-btn primary" type="button" :disabled="!connected" @click="sendCommand">执行</button>
+          <div class="command-row-wrap">
+            <div v-if="completionOpen" ref="completionList" class="completion-popup" @mousedown="onCompletionMouseDown">
+              <button
+                v-for="(item, index) in completionItems"
+                :key="`${item.value}-${index}`"
+                class="completion-item"
+                :class="{ active: index === completionIndex }"
+                type="button"
+                @mouseenter="completionIndex = index"
+                @click="chooseCompletion(index)"
+              >
+                <span class="completion-badge" :class="item.kind">{{ completionBadge(item) }}</span>
+                <span class="completion-label truncate">{{ item.label }}</span>
+              </button>
+            </div>
+            <div class="command-row">
+              <span class="prompt">$</span>
+              <CommandField
+                ref="commandInput"
+                v-model="command"
+                class="command-input"
+                plain
+                :disabled="!connected"
+                placeholder="Tab 补全文件/目录，↑↓ 历史"
+                @input="onCommandInput"
+                @keydown="onCommandKeydown"
+              />
+              <button class="mini-btn primary" type="button" :disabled="!connected" @click="sendCommand">执行</button>
+            </div>
           </div>
         </div>
       </template>
@@ -2098,6 +2289,11 @@ export default {
   padding: 6px 2px;
 }
 
+.command-row-wrap {
+  position: relative;
+  flex: none;
+}
+
 .command-row {
   display: flex;
   align-items: center;
@@ -2108,6 +2304,69 @@ export default {
   border: 1px solid var(--border-strong);
   border-radius: 7px;
   background: #fff;
+}
+
+.completion-popup {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: calc(100% + 6px);
+  z-index: 30;
+  max-height: 190px;
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border-strong);
+  border-radius: 9px;
+  background: #fff;
+  box-shadow: 0 14px 32px rgba(15, 23, 42, 0.2);
+}
+
+.completion-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 7px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.completion-item.active,
+.completion-item:hover {
+  background: var(--primary-soft);
+}
+
+.completion-badge {
+  flex: none;
+  min-width: 32px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--panel-soft);
+  color: var(--text-3);
+  font-size: 9.5px;
+  text-align: center;
+}
+
+.completion-badge.dir {
+  color: #b7791f;
+  background: rgba(180, 121, 31, 0.1);
+}
+
+.completion-badge.command {
+  color: var(--primary);
+  background: rgba(47, 111, 237, 0.1);
+}
+
+.completion-label {
+  flex: 1;
+  min-width: 0;
+  font-size: 11.5px;
+  font-family: "Cascadia Mono", Consolas, monospace;
 }
 
 .prompt {
@@ -2131,7 +2390,9 @@ export default {
 }
 
 .server-popover {
-  width: 270px;
+  width: min(340px, calc(100vw - 32px));
+  max-height: calc(100vh - 40px);
+  overflow: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -2141,6 +2402,16 @@ export default {
   border-radius: 12px;
   box-shadow: var(--shadow-lg);
   animation: modal-in 240ms var(--ease-spring) both;
+}
+
+.server-key {
+  height: auto !important;
+  min-height: 84px;
+  padding: 6px 8px;
+  resize: vertical;
+  font-family: "Cascadia Mono", Consolas, monospace;
+  font-size: 11px !important;
+  line-height: 1.4;
 }
 
 .popover-title {
@@ -3199,7 +3470,7 @@ export default {
 }
 
 .command-popover {
-  width: 480px;
+  width: min(560px, calc(100vw - 32px));
   max-height: calc(100vh - 80px);
   overflow: auto;
 }
@@ -3278,13 +3549,26 @@ export default {
   position: relative;
   display: flex;
   align-items: flex-start;
-  gap: 6px;
+  gap: 8px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-soft);
+  transition: border-color 0.16s ease, background 0.16s ease;
+}
+
+.command-step-row:hover {
+  border-color: var(--border-strong);
 }
 
 .command-step-drag {
   flex: none;
   width: 14px;
+  height: 24px;
   margin-top: 3px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   color: var(--text-3);
   font-size: 11px;
   line-height: 16px;
@@ -3331,16 +3615,16 @@ export default {
 
 .command-step-index {
   flex: none;
-  width: 18px;
-  height: 18px;
-  margin-top: 2px;
+  width: 24px;
+  height: 24px;
+  margin-top: 3px;
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 6px;
+  border-radius: 7px;
   background: var(--primary-soft);
   color: var(--primary);
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 600;
 }
 
@@ -3351,10 +3635,21 @@ export default {
 
 .command-step-remove {
   flex: none;
-  margin-top: 4px;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
+  margin-top: 3px;
   font-size: 11px;
+}
+
+.command-step-row :deep(.action-type),
+.command-step-row :deep(.action-value .input),
+.command-step-row :deep(.action-extra .input) {
+  height: 30px;
+  font-size: 12px;
+}
+
+.command-step-row :deep(.action-pick) {
+  height: 30px;
 }
 
 .command-add-step {

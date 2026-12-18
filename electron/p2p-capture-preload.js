@@ -16,7 +16,6 @@ contextBridge.exposeInMainWorld('p2pCaptureBridge', {
     ipcRenderer.on('p2p:capture:keyframe', listener)
     return () => ipcRenderer.removeListener('p2p:capture:keyframe', listener)
   },
-  sendFrame: (payload) => ipcRenderer.send('p2p:capture:frame', payload),
   sendChunk: (payload) => ipcRenderer.send('p2p:capture:chunk', payload),
   sendError: (captureId, message) => ipcRenderer.send('p2p:capture:error', { captureId, message })
 })

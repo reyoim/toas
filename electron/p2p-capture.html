@@ -11,8 +11,7 @@
         overflow: hidden;
         background: #000;
       }
-      video,
-      canvas {
+      video {
         position: fixed;
         left: 0;
         top: 0;
@@ -21,12 +20,10 @@
   </head>
   <body>
     <video id="video" muted autoplay playsinline></video>
-    <canvas id="canvas"></canvas>
     <script>
       (() => {
         const bridge = window.p2pCaptureBridge
         const video = document.getElementById('video')
-        const canvas = document.getElementById('canvas')
         let session = null
         let timer = null
         let generation = 0
@@ -123,7 +120,6 @@
           }
           const current = {
             captureId,
-            mode: 'video',
             stream,
             width,
             height,
@@ -140,7 +136,6 @@
                 chunk.copyTo(data)
                 bridge.sendChunk({
                   captureId,
-                  codec: 'vp8',
                   key: chunk.type === 'key',
                   timestamp: Number(chunk.timestamp) || Date.now() * 1000,
                   width: video.videoWidth || width,
@@ -211,105 +206,6 @@
           }, 1)
         }
 
-        async function startJpegEncoder({ captureId, stream, width, height, fps, quality, currentGeneration }) {
-          const useOffscreen = typeof OffscreenCanvas === 'function'
-          const target = useOffscreen ? new OffscreenCanvas(width, height) : canvas
-          if (!useOffscreen) {
-            canvas.width = width
-            canvas.height = height
-          }
-          const ctx = target.getContext('2d', { alpha: false, desynchronized: true })
-          const encodeBlob = () => {
-            if (useOffscreen) {
-              return target.convertToBlob({ type: 'image/jpeg', quality })
-            }
-            return new Promise((resolve) => {
-              target.toBlob((blob) => resolve(blob), 'image/jpeg', quality)
-            })
-          }
-          if (currentGeneration !== generation) {
-            try {
-              stream.getTracks().forEach((track) => track.stop())
-            } catch {
-              // 忽略
-            }
-            return
-          }
-          // 预热一次编码管线，避免页面隐藏时首帧编码长时间卡顿
-          try {
-            ctx.drawImage(video, 0, 0, width, height)
-            await encodeBlob()
-          } catch {
-            // 忽略预热失败
-          }
-          if (currentGeneration !== generation) {
-            try {
-              stream.getTracks().forEach((track) => track.stop())
-            } catch {
-              // 忽略
-            }
-            return
-          }
-          const current = {
-            captureId,
-            mode: 'jpeg',
-            stream,
-            width,
-            height,
-            encoding: false,
-            minInterval: fps >= 55 ? 0 : Math.max(0, Math.floor(1000 / fps) - 2),
-            ctx,
-            encodeBlob
-          }
-          session = current
-          lastVideoTime = -1
-          lastEncodeAt = 0
-          timer = setInterval(() => {
-            if (session !== current || current.encoding) return
-            if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return
-            const now = performance.now()
-            const currentTime = video.currentTime
-            if (currentTime === lastVideoTime) return
-            lastVideoTime = currentTime
-            if (current.minInterval > 0 && now - lastEncodeAt < current.minInterval) return
-            lastEncodeAt = now
-            current.encoding = true
-            try {
-              current.ctx.drawImage(video, 0, 0, width, height)
-            } catch {
-              current.encoding = false
-              return
-            }
-            current
-              .encodeBlob()
-              .then((blob) => {
-                if (session !== current) {
-                  current.encoding = false
-                  return
-                }
-                // 当前帧已固化为不可变 Blob，可立即开始绘制下一帧
-                current.encoding = false
-                if (!blob || !blob.size) return
-                blob
-                  .arrayBuffer()
-                  .then((buffer) => {
-                    if (session !== current) return
-                    bridge.sendFrame({
-                      captureId,
-                      jpeg: new Uint8Array(buffer),
-                      width,
-                      height,
-                      timestamp: Date.now()
-                    })
-                  })
-                  .catch(() => {})
-              })
-              .catch(() => {
-                current.encoding = false
-              })
-          }, 1)
-        }
-
         async function start(payload) {
           stopCurrent()
           const currentGeneration = generation
@@ -320,8 +216,6 @@
           const targetWidth = Math.max(1, Math.round(Number(cfg.width) || 1280))
           const targetHeight = Math.max(1, Math.round(Number(cfg.height) || 720))
           const fps = Math.max(1, Math.min(120, Math.round(Number(cfg.fps) || 60)))
-          const quality = Math.min(0.95, Math.max(0.2, (Number(cfg.quality) || 60) / 100))
-          const mode = cfg.mode === 'video' ? 'video' : 'jpeg'
           let stream = null
           try {
             stream = await navigator.mediaDevices.getUserMedia({
@@ -363,25 +257,11 @@
               }
               return
             }
-            if (mode === 'video') {
-              await startVideoEncoder({
-                captureId,
-                stream,
-                fps,
-                bitrate: Number(cfg.bitrate) || 0,
-                currentGeneration
-              })
-              return
-            }
-            const width = Math.max(1, Math.round(Number(cfg.width) || video.videoWidth || targetWidth))
-            const height = Math.max(1, Math.round(Number(cfg.height) || video.videoHeight || targetHeight))
-            await startJpegEncoder({
+            await startVideoEncoder({
               captureId,
               stream,
-              width,
-              height,
               fps,
-              quality,
+              bitrate: Number(cfg.bitrate) || 0,
               currentGeneration
             })
           } catch (error) {
@@ -412,7 +292,7 @@
           if (!captureId || captureId === session.captureId) stopCurrent()
         })
         bridge.onKeyframeRequest((captureId) => {
-          if (!session || session.mode !== 'video') return
+          if (!session) return
           if (!captureId || captureId === session.captureId) session.forceKeyframe = true
         })
       })()
