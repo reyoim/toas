@@ -3674,6 +3674,496 @@ function buildBackupPayload() {
   }
 }
 
+// ---------- 应用检查更新与自动安装 ----------
+const UPDATE_SITE_BASE = String(process.env.TOAS_UPDATE_BASE || 'http://8.148.5.18').replace(/\/+$/, '')
+let updateDownloading = false
+let updateInstallScheduled = false
+
+function getUpdateDir() {
+  return path.join(app.getPath('userData'), 'updates')
+}
+
+function getPendingUpdateFile() {
+  return path.join(getUpdateDir(), 'pending-update.json')
+}
+
+function parseAppVersion(value) {
+  const matched = String(value || '').trim().match(/^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(.*)$/)
+  if (!matched) return null
+  return {
+    parts: [Number(matched[1] || 0), Number(matched[2] || 0), Number(matched[3] || 0)],
+    suffix: String(matched[4] || '').trim().toLowerCase()
+  }
+}
+
+function compareAppVersions(left, right) {
+  const a = parseAppVersion(left)
+  const b = parseAppVersion(right)
+  if (!a || !b) return String(left || '').localeCompare(String(right || ''))
+  for (let i = 0; i < 3; i += 1) {
+    if (a.parts[i] !== b.parts[i]) return a.parts[i] > b.parts[i] ? 1 : -1
+  }
+  if (!a.suffix && b.suffix) return 1
+  if (a.suffix && !b.suffix) return -1
+  return a.suffix === b.suffix ? 0 : a.suffix > b.suffix ? 1 : -1
+}
+
+function sanitizeUpdateFileName(name) {
+  let base = path.basename(String(name || '')).replace(/[<>:"/\\|?*\u0000-\u001f]/g, '_').trim()
+  if (!base) base = `toas-update-${Date.now()}.exe`
+  if (!/\.exe$/i.test(base)) base += '.exe'
+  return base
+}
+
+function loadPendingUpdateState() {
+  const pendingFile = getPendingUpdateFile()
+  try {
+    if (!fs.existsSync(pendingFile)) return null
+    const data = JSON.parse(fs.readFileSync(pendingFile, 'utf8'))
+    if (!data || !data.installerPath || !fs.existsSync(data.installerPath)) {
+      try {
+        fs.unlinkSync(pendingFile)
+      } catch {
+        // 忽略
+      }
+      return null
+    }
+    if (data.version && compareAppVersions(app.getVersion(), data.version) >= 0) {
+      try {
+        fs.unlinkSync(data.installerPath)
+      } catch {
+        // 忽略
+      }
+      try {
+        fs.unlinkSync(pendingFile)
+      } catch {
+        // 忽略
+      }
+      return null
+    }
+    return {
+      version: String(data.version || ''),
+      versionTitle: String(data.versionTitle || ''),
+      installerPath: String(data.installerPath),
+      fileName: String(data.fileName || path.basename(data.installerPath)),
+      size: Number(data.size) || 0,
+      sha256: String(data.sha256 || ''),
+      downloadedAt: Number(data.downloadedAt) || 0
+    }
+  } catch {
+    return null
+  }
+}
+
+function sendUpdateProgress(payload) {
+  if (!mainWindow || mainWindow.isDestroyed()) return
+  try {
+    mainWindow.webContents.send('update:progress', payload)
+  } catch {
+    // 忽略
+  }
+}
+
+function fetchJsonFromSite(url, redirects = 0) {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const finishError = (error) => {
+      if (settled) return
+      settled = true
+      reject(error)
+    }
+    let req = null
+    try {
+      const client = String(url).startsWith('https:') ? https : http
+      req = client.get(
+        url,
+        {
+          timeout: 10000,
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': `ToAS/${app.getVersion()}`
+          }
+        },
+        (res) => {
+          const status = Number(res.statusCode) || 0
+          if ([301, 302, 303, 307, 308].includes(status)) {
+            res.resume()
+            const location = res.headers.location
+            if (!location || redirects >= 5) {
+              finishError(new Error('更新接口重定向异常'))
+              return
+            }
+            fetchJsonFromSite(new URL(location, url).toString(), redirects + 1)
+              .then((value) => {
+                if (settled) return
+                settled = true
+                resolve(value)
+              })
+              .catch(finishError)
+            return
+          }
+          if (status !== 200) {
+            res.resume()
+            finishError(new Error(`检查更新失败（HTTP ${status}）`))
+            return
+          }
+          const chunks = []
+          let size = 0
+          res.on('data', (chunk) => {
+            size += chunk.length
+            if (size > 1024 * 1024) {
+              req.destroy(new Error('更新接口响应内容过大'))
+              return
+            }
+            chunks.push(chunk)
+          })
+          res.on('end', () => {
+            if (settled) return
+            settled = true
+            try {
+              resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+            } catch {
+              reject(new Error('更新接口返回内容无法解析'))
+            }
+          })
+          res.on('error', finishError)
+        }
+      )
+    } catch (error) {
+      finishError(error)
+      return
+    }
+    req.on('timeout', () => req.destroy(new Error('检查更新超时')))
+    req.on('error', finishError)
+  })
+}
+
+async function checkForUpdates() {
+  const currentVersion = app.getVersion()
+  try {
+    const endpoint = `${UPDATE_SITE_BASE}/api/site/checkversion?version=${encodeURIComponent(currentVersion)}`
+    const data = await fetchJsonFromSite(endpoint)
+    if (!data || typeof data !== 'object' || data.hasUpdate === undefined || !data.latestVersion) {
+      throw new Error('更新接口返回数据异常')
+    }
+    const latestVersion = String(data.latestVersion || data.version || '')
+    const hasUpdate = Boolean(data.hasUpdate)
+    const downloadUrl = data.downloadUrl
+      ? new URL(String(data.downloadUrl), `${UPDATE_SITE_BASE}/`).toString()
+      : ''
+    if (!hasUpdate && compareAppVersions(currentVersion, latestVersion) >= 0) {
+      const stale = loadPendingUpdateState()
+      if (stale) {
+        try {
+          if (stale.installerPath && fs.existsSync(stale.installerPath)) fs.unlinkSync(stale.installerPath)
+        } catch {
+          // 忽略
+        }
+        try {
+          fs.unlinkSync(getPendingUpdateFile())
+        } catch {
+          // 忽略
+        }
+      }
+    }
+    const pending = loadPendingUpdateState()
+    const downloaded = Boolean(
+      pending &&
+      latestVersion &&
+      compareAppVersions(pending.version, latestVersion) === 0
+    )
+    return {
+      ok: true,
+      currentVersion,
+      hasUpdate,
+      downloaded,
+      latestVersion,
+      version: latestVersion,
+      versionTitle: String(data.versionTitle || latestVersion),
+      releaseDate: String(data.releaseDate || data.date || ''),
+      status: String(data.status || ''),
+      summary: String(data.summary || ''),
+      versionDetails: String(data.versionDetails || ''),
+      downloadUrl,
+      downloadFileName: String(
+        data.downloadFileName ||
+        (downloadUrl ? path.basename(new URL(downloadUrl).pathname) : '')
+      ),
+      fileSize: String(data.fileSize || ''),
+      sha256: String(data.sha256 || ''),
+      items: Array.isArray(data.items)
+        ? data.items.slice(0, 30).map((item) => ({
+            type: String(item?.type || ''),
+            text: String(item?.text || '')
+          }))
+        : [],
+      pending: downloaded ? pending : null
+    }
+  } catch (error) {
+    return { ok: false, currentVersion, error: error?.message || '检查更新失败' }
+  }
+}
+
+function downloadUpdateToFile(url, targetPath, onProgress, redirects = 0) {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const finishError = (error) => {
+      if (settled) return
+      settled = true
+      reject(error)
+    }
+    let req = null
+    try {
+      const client = String(url).startsWith('https:') ? https : http
+      req = client.get(
+        url,
+        {
+          timeout: 60000,
+          headers: {
+            Accept: '*/*',
+            'User-Agent': `ToAS/${app.getVersion()}`
+          }
+        },
+        (res) => {
+          const status = Number(res.statusCode) || 0
+          if ([301, 302, 303, 307, 308].includes(status)) {
+            res.resume()
+            const location = res.headers.location
+            if (!location || redirects >= 5) {
+              finishError(new Error('更新包下载地址重定向异常'))
+              return
+            }
+            downloadUpdateToFile(new URL(location, url).toString(), targetPath, onProgress, redirects + 1)
+              .then((value) => {
+                if (settled) return
+                settled = true
+                resolve(value)
+              })
+              .catch(finishError)
+            return
+          }
+          if (status !== 200) {
+            res.resume()
+            finishError(new Error(`下载更新失败（HTTP ${status}）`))
+            return
+          }
+          const total = Number(res.headers['content-length']) || 0
+          let received = 0
+          let lastReportAt = 0
+          const file = fs.createWriteStream(targetPath)
+          file.on('error', finishError)
+          res.on('error', finishError)
+          res.on('data', (chunk) => {
+            received += chunk.length
+            const now = Date.now()
+            if (now - lastReportAt > 120) {
+              lastReportAt = now
+              onProgress({
+                received,
+                total,
+                percent: total > 0 ? Math.min(100, Math.round((received / total) * 1000) / 10) : 0
+              })
+            }
+          })
+          file.on('finish', () => {
+            if (settled) return
+            settled = true
+            onProgress({
+              received,
+              total: total || received,
+              percent: 100
+            })
+            resolve({ received, total: total || received })
+          })
+          res.pipe(file)
+        }
+      )
+    } catch (error) {
+      finishError(error)
+      return
+    }
+    req.on('timeout', () => req.destroy(new Error('下载更新超时')))
+    req.on('error', finishError)
+  })
+}
+
+function sha256File(filePath) {
+  return new Promise((resolve, reject) => {
+    const hash = crypto.createHash('sha256')
+    const stream = fs.createReadStream(filePath)
+    stream.on('error', reject)
+    stream.on('data', (chunk) => hash.update(chunk))
+    stream.on('end', () => resolve(hash.digest('hex')))
+  })
+}
+
+async function downloadUpdateFile() {
+  if (updateDownloading) return { ok: false, error: '正在下载更新包，请稍候' }
+  const check = await checkForUpdates()
+  if (!check.ok) return { ok: false, error: check.error || '检查更新失败' }
+  if (!check.hasUpdate) return { ok: false, error: '当前已是最新版本' }
+  if (!check.downloadUrl) return { ok: false, error: '更新接口未提供下载地址' }
+  if (check.downloaded && check.pending) {
+    return {
+      ok: true,
+      alreadyDownloaded: true,
+      version: check.pending.version,
+      installerPath: check.pending.installerPath,
+      fileName: check.pending.fileName,
+      size: check.pending.size,
+      sha256: check.pending.sha256
+    }
+  }
+  updateDownloading = true
+  const version = check.latestVersion
+  let finalPath = ''
+  let partPath = ''
+  try {
+    const dir = getUpdateDir()
+    fs.mkdirSync(dir, { recursive: true })
+    const fileName = sanitizeUpdateFileName(
+      check.downloadFileName ||
+      (check.downloadUrl ? path.basename(new URL(check.downloadUrl).pathname) : '') ||
+      `toas-${version}-x64.exe`
+    )
+    finalPath = path.join(dir, fileName)
+    partPath = `${finalPath}.part`
+    try {
+      if (fs.existsSync(partPath)) fs.unlinkSync(partPath)
+    } catch {
+      // 忽略
+    }
+    sendUpdateProgress({
+      phase: 'start',
+      version,
+      fileName,
+      received: 0,
+      total: 0,
+      percent: 0
+    })
+    await downloadUpdateToFile(check.downloadUrl, partPath, (progress) => {
+      sendUpdateProgress({
+        phase: 'downloading',
+        version,
+        fileName,
+        ...progress
+      })
+    })
+    const actualHash = (await sha256File(partPath)).toLowerCase()
+    if (check.sha256 && actualHash !== check.sha256.toLowerCase()) {
+      throw new Error('安装包 SHA256 校验失败，请重新下载')
+    }
+    if (fs.existsSync(finalPath)) {
+      try {
+        fs.unlinkSync(finalPath)
+      } catch {
+        // 忽略
+      }
+    }
+    fs.renameSync(partPath, finalPath)
+    partPath = ''
+    const oldPending = loadPendingUpdateState()
+    if (oldPending?.installerPath && path.resolve(oldPending.installerPath) !== path.resolve(finalPath)) {
+      try {
+        fs.unlinkSync(oldPending.installerPath)
+      } catch {
+        // 忽略
+      }
+    }
+    const pending = {
+      version,
+      versionTitle: check.versionTitle,
+      installerPath: finalPath,
+      fileName,
+      size: fs.statSync(finalPath).size,
+      sha256: actualHash,
+      downloadedAt: Date.now()
+    }
+    if (!writeFileAtomic(getPendingUpdateFile(), JSON.stringify(pending, null, 2))) {
+      throw new Error('无法保存更新安装信息')
+    }
+    sendUpdateProgress({
+      phase: 'done',
+      version,
+      fileName,
+      received: pending.size,
+      total: pending.size,
+      percent: 100
+    })
+    return {
+      ok: true,
+      alreadyDownloaded: false,
+      version: pending.version,
+      installerPath: pending.installerPath,
+      fileName: pending.fileName,
+      size: pending.size,
+      sha256: pending.sha256
+    }
+  } catch (error) {
+    try {
+      if (partPath && fs.existsSync(partPath)) fs.unlinkSync(partPath)
+    } catch {
+      // 忽略
+    }
+    sendUpdateProgress({
+      phase: 'error',
+      version,
+      error: error?.message || '下载更新失败'
+    })
+    return { ok: false, error: error?.message || '下载更新失败' }
+  } finally {
+    updateDownloading = false
+  }
+}
+
+function isPackagedInstall() {
+  return app.isPackaged && !process.defaultApp
+}
+
+function scheduleUpdateInstallation() {
+  if (process.platform !== 'win32' || !isPackagedInstall()) return false
+  if (updateInstallScheduled) return true
+  const pending = loadPendingUpdateState()
+  if (!pending?.installerPath || !fs.existsSync(pending.installerPath)) return false
+  updateInstallScheduled = true
+  const quote = (value) => `'${String(value).replace(/'/g, "''")}'`
+  const script = [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    `Wait-Process -Id ${process.pid} -Timeout 60`,
+    `$installer = ${quote(pending.installerPath)}`,
+    `$pendingFile = ${quote(getPendingUpdateFile())}`,
+    `$exePath = ${quote(process.execPath)}`,
+    "$proc = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait",
+    'if ($proc -and $proc.ExitCode -eq 0) {',
+    '  Start-Sleep -Milliseconds 1200',
+    '  Remove-Item -LiteralPath $pendingFile -Force',
+    `  $running = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exePath }`,
+    '  if (-not $running -and (Test-Path -LiteralPath $exePath)) { Start-Process -FilePath $exePath }',
+    '}'
+  ].join('; ')
+  try {
+    const helper = spawn(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-WindowStyle',
+        'Hidden',
+        '-Command',
+        script
+      ],
+      { detached: true, stdio: 'ignore', windowsHide: true }
+    )
+    helper.unref()
+    return true
+  } catch {
+    updateInstallScheduled = false
+    return false
+  }
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     icon: fs.existsSync(APP_ICON) ? APP_ICON : undefined,
@@ -4730,6 +5220,27 @@ app.whenReady().then(async () => {
     return { ok: true }
   })
 
+  ipcMain.handle('update:check', () => checkForUpdates())
+  ipcMain.handle('update:download', () => downloadUpdateFile())
+  ipcMain.handle('update:state', () => ({
+    ok: true,
+    currentVersion: app.getVersion(),
+    pending: loadPendingUpdateState()
+  }))
+  ipcMain.handle('update:install', async () => {
+    const pending = loadPendingUpdateState()
+    if (!pending?.installerPath) return { ok: false, error: '没有已下载的更新包' }
+    if (!fs.existsSync(pending.installerPath)) return { ok: false, error: '更新包不存在，请重新下载' }
+    if (process.platform !== 'win32') return { ok: false, error: '当前系统暂不支持自动安装更新' }
+    if (!isPackagedInstall()) return { ok: false, error: '开发模式不会自动安装更新，请使用安装版' }
+    if (!scheduleUpdateInstallation()) return { ok: false, error: '无法启动更新安装程序' }
+    setTimeout(() => {
+      isQuitting = true
+      app.quit()
+    }, 350)
+    return { ok: true, version: pending.version }
+  })
+
   // ---------- SSH 远程服务器 ----------
   // 终端输出中的 ANSI 控制序列（标题栏 OSC、颜色 SGR 等）在纯文本面板中无法渲染，统一清洗
   const ANSI_PATTERN = /[\u001B\u009B][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*)?\u0007)|(?:(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g
@@ -5712,6 +6223,7 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   isQuitting = true
+  scheduleUpdateInstallation()
 })
 
 app.on('will-quit', () => {

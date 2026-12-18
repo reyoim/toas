@@ -25,7 +25,7 @@ const SCREEN_LIMITS = {
   minQuality: 35,
   maxQuality: 95
 }
-const STREAM_MAX_FPS = 60
+const STREAM_MAX_FPS = 120
 const AUTH_ERROR_PATTERN = /授权|未授权|失效|不在线|离线|拒绝|撤销/
 
 const VK_MAP = {
@@ -1660,13 +1660,9 @@ function startP2P(options = {}) {
     }
   }
 
-  function applyLocalInput(event, displayIndex) {
-    if (!event || typeof event !== 'object' || process.platform !== 'win32') return
-    if (event.type === 'reset') {
-      releaseAllInputs()
-      return
-    }
-    lastRemoteInputAt = Date.now()
+  const inputDisplayMetricsCache = new Map()
+
+  function getInputDisplayMetrics(displayIndex) {
     const displays = screen.getAllDisplays()
     const primary = screen.getPrimaryDisplay()
     const index = Number.isInteger(displayIndex) && displayIndex >= 0 && displayIndex < displays.length
@@ -1675,34 +1671,53 @@ function startP2P(options = {}) {
     const display = displays[index] || primary
     const bounds = display.bounds || { x: 0, y: 0, width: display.size.width, height: display.size.height }
     const size = display.size
+    const cacheKey = `${index}:${display.id}`
+    const cached = inputDisplayMetricsCache.get(cacheKey)
+    const now = Date.now()
+    // DPI 与显示器矩形不会频繁变化，缓存 1.2 秒避免每次鼠标移动都同步查询系统
+    if (cached && now - cached.cachedAt < 1200) return cached
+    // 与截屏采集使用同一物理像素矩形，避免 DPI 缩放导致鼠标位置偏移
+    let rect = null
+    try {
+      if (typeof screen.dipToScreenRect === 'function') {
+        rect = screen.dipToScreenRect(null, bounds)
+      }
+    } catch {
+      rect = null
+    }
+    if (!rect || !(rect.width > 0) || !(rect.height > 0)) {
+      const scale = Number(display.scaleFactor) || 1
+      rect = {
+        x: Math.round(bounds.x * scale),
+        y: Math.round(bounds.y * scale),
+        width: Math.max(1, Math.round(bounds.width * scale)),
+        height: Math.max(1, Math.round(bounds.height * scale))
+      }
+    }
+    const metrics = { bounds, size, rect, cachedAt: now }
+    inputDisplayMetricsCache.clear()
+    inputDisplayMetricsCache.set(cacheKey, metrics)
+    return metrics
+  }
+
+  function applyLocalInput(event, displayIndex) {
+    if (!event || typeof event !== 'object' || process.platform !== 'win32') return
+    if (event.type === 'reset') {
+      releaseAllInputs()
+      return
+    }
+    lastRemoteInputAt = Date.now()
     if (event.type === 'mouseMove' || event.type === 'mouseDown' || event.type === 'mouseUp') {
       const nx = Number(event.x)
       const ny = Number(event.y)
       if (!Number.isFinite(nx) || !Number.isFinite(ny)) return
       const clampedX = Math.min(1, Math.max(0, nx))
       const clampedY = Math.min(1, Math.max(0, ny))
+      const { bounds, size, rect } = getInputDisplayMetrics(displayIndex)
       const dipX = Math.round(bounds.x + clampedX * size.width)
       const dipY = Math.round(bounds.y + clampedY * size.height)
       if (event.type === 'mouseDown') {
         minimizeControllerWindowForInput({ x: dipX, y: dipY })
-      }
-      // 与截屏采集使用同一物理像素矩形，避免 DPI 缩放导致鼠标位置偏移
-      let rect = null
-      try {
-        if (typeof screen.dipToScreenRect === 'function') {
-          rect = screen.dipToScreenRect(null, bounds)
-        }
-      } catch {
-        rect = null
-      }
-      if (!rect || !(rect.width > 0) || !(rect.height > 0)) {
-        const scale = Number(display.scaleFactor) || 1
-        rect = {
-          x: Math.round(bounds.x * scale),
-          y: Math.round(bounds.y * scale),
-          width: Math.max(1, Math.round(bounds.width * scale)),
-          height: Math.max(1, Math.round(bounds.height * scale))
-        }
       }
       const pointX = Math.round(rect.x + clampedX * rect.width)
       const pointY = Math.round(rect.y + clampedY * rect.height)
@@ -1774,7 +1789,7 @@ function startP2P(options = {}) {
   function handleScreenStream(req, res, url, token) {
     const displayParam = url.searchParams.get('display')
     const displayIndex = displayParam === null || displayParam === '' ? undefined : Number(displayParam)
-    const fpsOption = clampNumber(url.searchParams.get('fps'), 1, STREAM_MAX_FPS, 30)
+    const fpsOption = clampNumber(url.searchParams.get('fps'), 1, STREAM_MAX_FPS, 60)
     const codecParam = String(url.searchParams.get('codec') || '').toLowerCase()
     const subscriberCodec = codecParam === 'vp8' ? 'vp8' : 'jpeg'
     res.writeHead(200, {
@@ -1803,6 +1818,10 @@ function startP2P(options = {}) {
       closed: false
     }
     screenStreams.add(subscriber)
+    if (subscriber.codec === 'vp8' && activeCaptureId && screenCaptureConfig?.codec === 'vp8') {
+      // 已有采集会话时新加入的观看端立即请求关键帧，避免等待周期关键帧
+      setTimeout(() => requestScreenCaptureKeyframe(), 0)
+    }
     if (restoreWindowTimer) {
       clearTimeout(restoreWindowTimer)
       restoreWindowTimer = null

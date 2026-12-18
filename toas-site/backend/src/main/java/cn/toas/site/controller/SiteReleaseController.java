@@ -40,6 +40,17 @@ public class SiteReleaseController {
         return service.listPublishedReleases();
     }
 
+    @GetMapping("/checkversion")
+    public Map<String, Object> checkVersion(
+            @org.springframework.web.bind.annotation.RequestParam(value = "version", required = false) String version,
+            @org.springframework.web.bind.annotation.RequestParam(value = "currentVersion", required = false) String currentVersion) {
+        String current = version != null && !version.isBlank() ? version : currentVersion;
+        if (current == null || current.isBlank()) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "缺少 version 参数");
+        }
+        return service.checkVersion(current);
+    }
+
     @GetMapping("/releases/show")
     public ReleaseDto shownRelease() {
         return service.findShownRelease()

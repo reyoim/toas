@@ -30,7 +30,8 @@ export default {
     'backup-config',
     'restore-config',
     'show-about',
-    'dismiss-message'
+    'dismiss-message',
+    'notify'
   ],
   data() {
     return {
@@ -45,10 +46,21 @@ export default {
       hotkeyRecordingKey: '',
       hotkeyHint: '',
       pageHotkeyModalOpen: false,
-      pageHotkeyList: PAGE_HOTKEY_PAGES
+      pageHotkeyList: PAGE_HOTKEY_PAGES,
+      updateChecking: false,
+      updateDownloading: false,
+      updateDownloaded: false,
+      updateResult: null,
+      updateError: '',
+      updateProgress: null,
+      pendingUpdate: null,
+      unsubscribeUpdateProgress: null
     }
   },
   computed: {
+    updatePercent() {
+      return Math.min(100, Math.max(0, Number(this.updateProgress?.percent) || 0))
+    },
     pageHotkeys() {
       return this.settings.pageHotkeys && typeof this.settings.pageHotkeys === 'object'
         ? this.settings.pageHotkeys
@@ -72,11 +84,135 @@ export default {
       immediate: true
     }
   },
+  mounted() {
+    this.unsubscribeUpdateProgress = window.electronAPI?.onUpdateProgress?.((progress) => {
+      if (!this.updateDownloading || !progress) return
+      if (progress.phase === 'start' || progress.phase === 'downloading') {
+        this.updateProgress = {
+          received: Number(progress.received) || 0,
+          total: Number(progress.total) || 0,
+          percent: Number(progress.percent) || 0
+        }
+      }
+    })
+    this.loadUpdateState()
+  },
   beforeUnmount() {
     this.stopHotkeyRecord()
     window.removeEventListener('keydown', this.onModalKeydown, true)
+    try {
+      this.unsubscribeUpdateProgress?.()
+    } catch {
+      // 忽略
+    }
+    this.unsubscribeUpdateProgress = null
   },
   methods: {
+    async loadUpdateState() {
+      try {
+        const result = await window.electronAPI?.getUpdateState?.()
+        if (result?.ok && result.pending) this.pendingUpdate = result.pending
+      } catch {
+        // 忽略
+      }
+    },
+    async checkUpdate() {
+      if (this.updateChecking || this.updateDownloading) return
+      const api = window.electronAPI
+      if (!api?.checkUpdate) {
+        this.updateError = '当前环境不支持检查更新'
+        return
+      }
+      this.updateChecking = true
+      this.updateError = ''
+      try {
+        const result = await api.checkUpdate()
+        if (!result?.ok) throw new Error(result?.error || '检查更新失败')
+        this.updateResult = result
+        this.updateDownloaded = Boolean(result.downloaded || result.pending)
+        this.updateProgress = null
+        if (result.pending) this.pendingUpdate = result.pending
+        if (!result.hasUpdate) {
+          this.pendingUpdate = null
+          this.updateDownloaded = false
+          this.$emit('notify', '当前已是最新版本')
+        }
+      } catch (error) {
+        this.updateResult = null
+        this.updateError = error?.message || '检查更新失败'
+      } finally {
+        this.updateChecking = false
+      }
+    },
+    async downloadUpdate() {
+      if (this.updateDownloading) return
+      const api = window.electronAPI
+      if (!api?.downloadUpdate) {
+        this.updateError = '当前环境不支持下载更新'
+        return
+      }
+      this.updateDownloading = true
+      this.updateError = ''
+      this.updateProgress = { received: 0, total: 0, percent: 0 }
+      try {
+        const result = await api.downloadUpdate()
+        if (!result?.ok) throw new Error(result?.error || '下载更新失败')
+        this.pendingUpdate = {
+          version: result.version,
+          fileName: result.fileName,
+          installerPath: result.installerPath,
+          size: result.size,
+          sha256: result.sha256
+        }
+        this.updateDownloaded = true
+        this.updateProgress = {
+          received: Number(result.size) || 0,
+          total: Number(result.size) || 0,
+          percent: 100
+        }
+        this.$emit('notify', '更新包下载完成，重启后将自动安装')
+      } catch (error) {
+        this.updateError = error?.message || '下载更新失败'
+      } finally {
+        this.updateDownloading = false
+      }
+    },
+    async restartAndUpdate() {
+      const api = window.electronAPI
+      if (!api?.installUpdate) {
+        this.updateError = '当前环境不支持自动安装更新'
+        return
+      }
+      this.updateError = ''
+      try {
+        const result = await api.installUpdate()
+        if (!result?.ok) throw new Error(result?.error || '无法启动更新安装程序')
+        this.$emit('notify', result.version ? `正在重启并安装 ${result.version}…` : '正在重启并安装更新…')
+      } catch (error) {
+        this.updateError = error?.message || '无法启动更新安装程序'
+      }
+    },
+    dismissUpdatePrompt() {
+      this.updateResult = null
+    },
+    formatBytes(bytes) {
+      const value = Number(bytes) || 0
+      if (value <= 0) return '0 B'
+      const units = ['B', 'KB', 'MB', 'GB']
+      let size = value
+      let index = 0
+      while (size >= 1024 && index < units.length - 1) {
+        size /= 1024
+        index += 1
+      }
+      return `${size >= 100 || index === 0 ? Math.round(size) : size.toFixed(1)} ${units[index]}`
+    },
+    updateTypeLabel(type) {
+      if (type === 'feat') return '新增'
+      if (type === 'fix') return '修复'
+      if (type === 'improve') return '优化'
+      return '更新'
+    },
     toggle(key, value) {
       this.$emit('update-setting', key, !value)
     },
@@ -665,6 +801,100 @@ export default {
     </section>
 
     <section class="card setting-card">
+      <div class="card-header">
+        <span class="card-title">软件更新</span>
+        <span class="badge" :class="{ success: pendingUpdate }">当前 v{{ info?.appVersion || '1.2.4b' }}</span>
+      </div>
+      <div class="card-body setting-body">
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-name">检查并安装新版本</div>
+            <div class="setting-desc">从官网检查最新版本，确认后下载安装包并校验 SHA256，重启工具箱时自动完成安装</div>
+          </div>
+          <button class="btn" type="button" :disabled="updateChecking || updateDownloading" @click="checkUpdate">
+            {{ updateChecking ? '检查中…' : '检查更新' }}
+          </button>
+        </div>
+
+        <div v-if="pendingUpdate && !updateResult" class="update-panel">
+          <div class="update-head">
+            <div class="update-head-main">
+              <b>已下载 v{{ pendingUpdate.version }} 更新包</b>
+              <span>{{ pendingUpdate.fileName || '安装包已就绪' }}</span>
+            </div>
+            <span class="badge success">待安装</span>
+          </div>
+          <p class="update-summary">更新包已下载并校验完成，退出或重启工具箱时将自动安装。</p>
+          <div class="update-actions">
+            <button class="btn primary" type="button" @click="restartAndUpdate">立即重启更新</button>
+          </div>
+        </div>
+
+        <div v-if="updateError" class="update-panel update-error-panel" role="alert">
+          <span class="update-error">{{ updateError }}</span>
+        </div>
+
+        <div v-if="updateResult" class="update-panel">
+          <template v-if="!updateResult.hasUpdate">
+            <div class="update-head">
+              <div class="update-head-main">
+                <b>当前已是最新版本</b>
+                <span>当前 {{ updateResult.currentVersion }} · 官网最新 {{ updateResult.latestVersion }}</span>
+              </div>
+              <span class="badge success">最新</span>
+            </div>
+          </template>
+          <template v-else>
+            <div class="update-head">
+              <div class="update-head-main">
+                <b>发现新版本 {{ updateResult.latestVersion }}</b>
+                <span>{{ updateResult.versionTitle }} · {{ updateResult.releaseDate }} · {{ updateResult.status }}</span>
+              </div>
+              <span class="badge" :class="{ success: updateDownloaded }">
+                {{ updateDownloading ? '下载中' : updateDownloaded ? '已下载' : '可更新' }}
+              </span>
+            </div>
+            <p class="update-summary">{{ updateResult.summary }}</p>
+            <ul v-if="updateResult.items && updateResult.items.length" class="update-notes">
+              <li v-for="(item, idx) in updateResult.items.slice(0, 5)" :key="idx">
+                <span class="update-type" :class="item.type">{{ updateTypeLabel(item.type) }}</span>
+                <span>{{ item.text }}</span>
+              </li>
+            </ul>
+
+            <div v-if="updateDownloading" class="update-progress">
+              <div class="update-progress-head">
+                <span>正在从官网下载安装包…</span>
+                <b>{{ updatePercent }}%</b>
+              </div>
+              <div class="update-progress-track">
+                <i :style="{ width: updatePercent + '%' }"></i>
+              </div>
+              <div class="update-progress-meta">
+                <span>{{ formatBytes(updateProgress?.received || 0) }} / {{ formatBytes(updateProgress?.total || 0) }}</span>
+                <span>{{ updateResult.fileSize }}</span>
+              </div>
+            </div>
+            <div v-else-if="updateDownloaded" class="update-ready">
+              <div class="update-ready-text">
+                <span class="badge success">下载完成</span>
+                <span>安装包已校验通过，重启工具箱时将自动安装 {{ updateResult.latestVersion }}</span>
+              </div>
+              <div class="update-actions">
+                <button class="btn primary" type="button" @click="restartAndUpdate">立即重启更新</button>
+                <button class="btn" type="button" @click="dismissUpdatePrompt">稍后</button>
+              </div>
+            </div>
+            <div v-else class="update-actions">
+              <button class="btn primary" type="button" @click="downloadUpdate">确认更新并下载</button>
+              <span class="muted small">{{ updateResult.fileSize }} · 下载完成后自动校验 SHA256</span>
+            </div>
+          </template>
+        </div>
+      </div>
+    </section>
+
+    <section class="card setting-card">
       <div class="card-header"><span class="card-title">帮助与关于</span></div>
       <div class="card-body help-body">
         <ul class="help-list">
@@ -680,7 +910,7 @@ export default {
 
         <div class="about-row">
           <div class="muted small">
-            ToAS工具箱 v{{ info?.appVersion || '1.2.3b' }} · Electron {{ info?.electron || '—' }} · Chromium {{ info?.chrome || '—' }}
+            ToAS工具箱 v{{ info?.appVersion || '1.2.4b' }} · Electron {{ info?.electron || '—' }} · Chromium {{ info?.chrome || '—' }}
           </div>
           <button class="btn" type="button" @click="$emit('show-about')">关于</button>
         </div>
@@ -1016,5 +1246,166 @@ export default {
 
 .small {
   font-size: 12px;
+}
+
+/* 软件更新 */
+.update-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px 10px 10px;
+  padding: 14px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-soft);
+}
+
+.update-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.update-head-main {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.update-head-main b {
+  font-size: 13px;
+  color: var(--text);
+}
+
+.update-head-main span {
+  font-size: 12px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.update-summary {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.65;
+  color: var(--text-2);
+}
+
+.update-notes {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: 12px;
+  line-height: 1.55;
+  color: var(--text-2);
+}
+
+.update-notes li {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.update-type {
+  flex: none;
+  margin-top: 1px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: rgba(47, 111, 237, 0.1);
+  color: var(--primary);
+  font-size: 10.5px;
+}
+
+.update-type.fix {
+  background: rgba(220, 38, 38, 0.1);
+  color: #dc2626;
+}
+
+.update-type.improve {
+  background: rgba(5, 150, 105, 0.1);
+  color: #059669;
+}
+
+.update-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.update-error-panel {
+  border-color: rgba(220, 38, 38, 0.25);
+  background: rgba(220, 38, 38, 0.06);
+}
+
+.update-error {
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: #dc2626;
+}
+
+.update-progress {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.update-progress-head,
+.update-progress-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.update-progress-head {
+  font-size: 12px;
+  color: var(--text-2);
+}
+
+.update-progress-head b {
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-progress-track {
+  height: 6px;
+  border-radius: 999px;
+  background: var(--border);
+  overflow: hidden;
+}
+
+.update-progress-track i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width 180ms linear;
+}
+
+.update-progress-meta {
+  font-size: 11.5px;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.update-ready {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.update-ready-text {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: var(--text-2);
 }
 </style>

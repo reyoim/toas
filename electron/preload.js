@@ -111,6 +111,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   pickLayoutDir: () => ipcRenderer.invoke('settings:pick-layout-dir'),
   relaunchAdmin: () => ipcRenderer.invoke('settings:relaunch-admin'),
 
+  // ---------- 应用更新 ----------
+  checkUpdate: () => ipcRenderer.invoke('update:check'),
+  downloadUpdate: () => ipcRenderer.invoke('update:download'),
+  installUpdate: () => ipcRenderer.invoke('update:install'),
+  getUpdateState: () => ipcRenderer.invoke('update:state'),
+  onUpdateProgress: (handler) => subscribe('update:progress', handler),
+
   // ---------- IOnly 布局 ----------
   loadLayout: (name = '') => ipcRenderer.invoke('layouts:load', name),
   saveLayout: (name, layout) => ipcRenderer.invoke('layouts:save', name, layout),

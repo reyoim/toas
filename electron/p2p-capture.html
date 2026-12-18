@@ -95,7 +95,7 @@
           const rawHeight = Number(video.videoHeight) || 720
           const width = Math.max(2, rawWidth - (rawWidth % 2))
           const height = Math.max(2, rawHeight - (rawHeight % 2))
-          const targetFps = Math.max(1, Math.min(60, Math.round(fps || 60)))
+          const targetFps = Math.max(1, Math.min(120, Math.round(fps || 60)))
           const config = {
             codec: 'vp8',
             width,
@@ -178,7 +178,7 @@
           timer = setInterval(() => {
             if (session !== current) return
             if (video.readyState < 2 || !video.videoWidth || !video.videoHeight) return
-            if (encoder.encodeQueueSize > 4) return
+            if (encoder.encodeQueueSize > 8) return
             const now = performance.now()
             const currentTime = video.currentTime
             if (currentTime === lastVideoTime) return
@@ -191,7 +191,7 @@
                 timestamp: Math.round(now * 1000),
                 duration: Math.round(1000000 / targetFps)
               })
-              const forceKey = current.forceKeyframe || current.frameIndex === 0 || current.frameIndex % 120 === 0
+              const forceKey = current.forceKeyframe || current.frameIndex === 0 || current.frameIndex % 240 === 0
               current.forceKeyframe = false
               encoder.encode(frame, { keyFrame: forceKey })
               current.frameIndex += 1
@@ -319,7 +319,7 @@
           if (!captureId || !sourceId) return
           const targetWidth = Math.max(1, Math.round(Number(cfg.width) || 1280))
           const targetHeight = Math.max(1, Math.round(Number(cfg.height) || 720))
-          const fps = Math.max(1, Math.min(60, Math.round(Number(cfg.fps) || 60)))
+          const fps = Math.max(1, Math.min(120, Math.round(Number(cfg.fps) || 60)))
           const quality = Math.min(0.95, Math.max(0.2, (Number(cfg.quality) || 60) / 100))
           const mode = cfg.mode === 'video' ? 'video' : 'jpeg'
           let stream = null

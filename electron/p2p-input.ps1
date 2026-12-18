@@ -55,78 +55,82 @@ public static class ToasP2PInput
     {
         return (vk >= 0x21 && vk <= 0x2E) || vk == 0x5B || vk == 0x5C || vk == 0x5D || vk == 0x6F || vk == 0x90 || vk == 0xA3 || vk == 0xA5;
     }
-}
-"@
 
-$ErrorActionPreference = 'SilentlyContinue'
-[ToasP2PInput]::EnsureDpi()
+    // Process the full stdin loop in C# to avoid PowerShell per-line overhead.
+    public static void Run()
+    {
+        EnsureDpi();
+        string line;
+        while ((line = Console.In.ReadLine()) != null)
+        {
+            line = line.Trim();
+            if (line.Length == 0) continue;
+            string[] parts = line.Split(' ');
+            if (parts.Length < 2) continue;
+            string cmd = parts[0];
 
-while ($true) {
-    $line = [Console]::In.ReadLine()
-    if ($null -eq $line) { break }
-    $parts = $line.Trim().Split(' ')
-    if ($parts.Length -lt 2) { continue }
-    switch ($parts[0]) {
-        'move' {
-            if ($parts.Length -ge 3) {
-                [void][ToasP2PInput]::SetCursorPos([int]$parts[1], [int]$parts[2])
+            if (cmd == "move")
+            {
+                if (parts.Length >= 3)
+                {
+                    int x;
+                    int y;
+                    if (int.TryParse(parts[1], out x) && int.TryParse(parts[2], out y))
+                    {
+                        SetCursorPos(x, y);
+                    }
+                }
             }
-        }
-        'down' {
-            $flag = 0
-            switch ($parts[1]) {
-                'left' { $flag = 0x0002 }
-                'right' { $flag = 0x0008 }
-                'middle' { $flag = 0x0020 }
+            else if (cmd == "down" || cmd == "up")
+            {
+                bool press = cmd == "down";
+                uint flag = 0;
+                if (parts[1] == "left") flag = press ? 0x0002u : 0x0004u;
+                else if (parts[1] == "right") flag = press ? 0x0008u : 0x0010u;
+                else if (parts[1] == "middle") flag = press ? 0x0020u : 0x0040u;
+                if (flag != 0) Mouse(flag, 0);
             }
-            if ($flag) { [ToasP2PInput]::Mouse([uint32]$flag, 0) }
-        }
-        'up' {
-            $flag = 0
-            switch ($parts[1]) {
-                'left' { $flag = 0x0004 }
-                'right' { $flag = 0x0010 }
-                'middle' { $flag = 0x0040 }
+            else if (cmd == "wheel")
+            {
+                int delta;
+                if (int.TryParse(parts[1], out delta)) Mouse(0x0800u, delta);
             }
-            if ($flag) { [ToasP2PInput]::Mouse([uint32]$flag, 0) }
-        }
-        'wheel' {
-            [ToasP2PInput]::Mouse([uint32]0x0800, [int]$parts[1])
-        }
-        'keydown' {
-            [ToasP2PInput]::KeyDown([byte][int]$parts[1])
-        }
-        'keyup' {
-            [ToasP2PInput]::KeyUp([byte][int]$parts[1])
-        }
-        'key' {
-            if ($parts.Length -ge 3) {
-                $vk = [byte][int]$parts[1]
-                $mods = [int]$parts[2]
-                $downed = @()
-                if ($mods -band 4) {
-                    [ToasP2PInput]::KeyDown([byte]0x10)
-                    $downed += [byte]0x10
+            else if (cmd == "keydown" || cmd == "keyup")
+            {
+                int vkInt;
+                if (int.TryParse(parts[1], out vkInt))
+                {
+                    byte vk = (byte)vkInt;
+                    if (cmd == "keydown") KeyDown(vk);
+                    else KeyUp(vk);
                 }
-                if ($mods -band 1) {
-                    [ToasP2PInput]::KeyDown([byte]0x11)
-                    $downed += [byte]0x11
-                }
-                if ($mods -band 2) {
-                    [ToasP2PInput]::KeyDown([byte]0x12)
-                    $downed += [byte]0x12
-                }
-                if ($mods -band 8) {
-                    [ToasP2PInput]::KeyDown([byte]0x5B)
-                    $downed += [byte]0x5B
-                }
-                [ToasP2PInput]::KeyDown($vk)
-                Start-Sleep -Milliseconds 15
-                [ToasP2PInput]::KeyUp($vk)
-                for ($i = $downed.Length - 1; $i -ge 0; $i--) {
-                    [ToasP2PInput]::KeyUp($downed[$i])
+            }
+            else if (cmd == "key")
+            {
+                if (parts.Length >= 3)
+                {
+                    int vkInt;
+                    int mods;
+                    if (int.TryParse(parts[1], out vkInt) && int.TryParse(parts[2], out mods))
+                    {
+                        byte vk = (byte)vkInt;
+                        byte[] downed = new byte[4];
+                        int count = 0;
+                        if ((mods & 4) != 0) { KeyDown(0x10); downed[count++] = 0x10; }
+                        if ((mods & 1) != 0) { KeyDown(0x11); downed[count++] = 0x11; }
+                        if ((mods & 2) != 0) { KeyDown(0x12); downed[count++] = 0x12; }
+                        if ((mods & 8) != 0) { KeyDown(0x5B); downed[count++] = 0x5B; }
+                        KeyDown(vk);
+                        System.Threading.Thread.Sleep(15);
+                        KeyUp(vk);
+                        for (int i = count - 1; i >= 0; i--) KeyUp(downed[i]);
+                    }
                 }
             }
         }
     }
 }
+"@
+
+$ErrorActionPreference = 'SilentlyContinue'
+[ToasP2PInput]::Run()

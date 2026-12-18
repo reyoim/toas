@@ -1,10 +1,57 @@
 // 后端接口不可用时的兜底版本数据，正式版本信息以 MySQL 数据库与后端接口为准
 export const FALLBACK_RELEASES = [
   {
-    "version": "v1.2.3b",
+    "version": "v1.2.4b",
     "date": "2026-12-19",
     "status": "Beta测试版",
     "current": true,
+    "items": [
+      {
+        "type": "feat",
+        "text": "远程画面新增 60 / 90 / 100 / 120 FPS 帧率选择，桌面采集、VP8 编码与解码上限提升至 120 FPS"
+      },
+      {
+        "type": "feat",
+        "text": "远端光标改为独立 DOM 层并通过 GPU transform 位移，缓存画布布局信息，减少高频重绘与光标延迟"
+      },
+      {
+        "type": "feat",
+        "text": "鼠标输入助手改为 C# 原生循环处理，消除 PowerShell 逐行解析开销；主机缓存显示器矩形与 DPI 信息，鼠标上报间隔缩短到 8ms"
+      },
+      {
+        "type": "feat",
+        "text": "远程拖动支持指针捕获并监听 pointerup / pointercancel，拖动窗口或框选移出画面区域仍可持续输入并正确释放按键"
+      },
+      {
+        "type": "feat",
+        "text": "设置页新增“软件更新”卡片，支持检查新版本、查看更新内容、确认更新、下载进度显示与 SHA256 校验"
+      },
+      {
+        "type": "feat",
+        "text": "官网新增 /checkversion 与 /api/site/checkversion 接口，传入当前版本自动判断是否有更新并返回下载地址与校验信息"
+      },
+      {
+        "type": "feat",
+        "text": "安装包下载完成后提示重启自动更新；退出或重启工具箱时自动静默安装并启动新版本，开发模式自动阻止安装"
+      },
+      {
+        "type": "improve",
+        "text": "优化远程画面重置与光标显示逻辑，画面切换或断开时同步清理残留光标与输入状态"
+      }
+    ],
+    "versionTitle": "ToAS工具箱 1.2.4b",
+    "summary": "升级远程 100/120FPS 高刷新率、重写鼠标输入链路并新增官网检查更新与重启自动安装",
+    "versionDetails": "本版本重点提升远程高刷新率与鼠标操作体验，并新增应用内检查更新能力：远程画面支持 60 / 90 / 100 / 120 FPS 可选，桌面采集、VP8 编码与解码上限提升至 120 FPS；远端光标改为独立 DOM 层并通过 GPU transform 位移，缓存画布与光标位置，减少高频重绘与光标延迟；鼠标输入助手改为 C# 原生循环处理，消除 PowerShell 逐行解析开销，主机缓存显示器矩形与 DPI 信息，鼠标移动上报间隔缩短到 8ms，并支持指针捕获，拖动窗口或框选时移出画面也能持续输入，降低拖动延迟与卡顿。设置页新增“软件更新”卡片，可向官网 /checkversion 接口检查最新版本、查看更新说明、确认下载并实时显示进度，下载完成后校验 SHA256 并提示重启自动安装；官网后端新增 /checkversion 与 /api/site/checkversion 接口，安装包下载完成后退出或重启工具箱将自动静默安装并启动新版本。",
+    "downloadUrl": "/exe/toas-1.2.4-b-x64.exe",
+    "downloadFileName": "toas-1.2.4-b-x64.exe",
+    "fileSize": "约 72 MB",
+    "sha256": "2cdecfc3b8567993ba11bff7547c3ac8e52f958adfa9bf59762f3a343f95bb84"
+  },
+  {
+    "version": "v1.2.3b",
+    "date": "2026-12-19",
+    "status": "Beta测试版",
+    "current": false,
     "items": [
       {
         "type": "feat",

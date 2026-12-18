@@ -54,6 +54,50 @@ public class SiteReleaseService {
         return Optional.of(toDto(row, items));
     }
 
+    public Optional<ReleaseDto> findLatestRelease() {
+        Optional<ReleaseDto> current = findCurrentRelease();
+        if (current.isPresent()) {
+            return current;
+        }
+        Optional<ReleaseDto> shown = findShownRelease();
+        if (shown.isPresent()) {
+            return shown;
+        }
+        List<ReleaseDto> all = listPublishedReleases();
+        return all.isEmpty() ? Optional.empty() : Optional.of(all.get(0));
+    }
+
+    public Map<String, Object> checkVersion(String currentVersion) {
+        String current = String.valueOf(currentVersion == null ? "" : currentVersion).trim();
+        Optional<ReleaseDto> latestOpt = findLatestRelease();
+        if (latestOpt.isEmpty()) {
+            throw new IllegalStateException("暂无已发布的版本信息");
+        }
+        ReleaseDto latest = latestOpt.get();
+        ParsedVersion parsedCurrent = parseVersion(current);
+        boolean hasUpdate = parsedCurrent == null
+                ? !latest.versionName().equalsIgnoreCase(current)
+                : compareVersions(latest.versionName(), current) > 0;
+        Map<String, Object> result = new java.util.LinkedHashMap<>();
+        result.put("ok", true);
+        result.put("currentVersion", current);
+        result.put("latestVersion", latest.versionName());
+        result.put("version", latest.versionName());
+        result.put("versionTitle", latest.versionTitle());
+        result.put("releaseDate", latest.releaseDate());
+        result.put("date", latest.releaseDate());
+        result.put("status", latest.status());
+        result.put("hasUpdate", hasUpdate);
+        result.put("summary", latest.summary());
+        result.put("versionDetails", latest.versionDetails());
+        result.put("downloadUrl", latest.downloadUrl());
+        result.put("downloadFileName", latest.downloadFileName());
+        result.put("fileSize", latest.fileSize());
+        result.put("sha256", latest.sha256());
+        result.put("items", latest.items());
+        return result;
+    }
+
     public Optional<ReleaseDto> findShownRelease() {
         String showVersion = configRepository.findValue("show_version")
                 .map(String::trim)

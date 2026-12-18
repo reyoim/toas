@@ -452,7 +452,8 @@ export default {
           'backup-config': this.backupConfig,
           'restore-config': this.restoreConfig,
           'show-about': () => { this.aboutOpen = true },
-          'dismiss-message': () => { this.settingsMessage = '' }
+          'dismiss-message': () => { this.settingsMessage = '' },
+          notify: (text) => { this.settingsMessage = String(text || '') }
         }
       }
       return {}
