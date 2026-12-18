@@ -11,6 +11,7 @@ import P2PPage from '../views/P2PPage.vue'
 import ToolsPage from '../views/ToolsPage.vue'
 import StartupPage from '../views/StartupPage.vue'
 import SettingsPage from '../views/SettingsPage.vue'
+import UpdatePage from '../views/UpdatePage.vue'
 import MiniWidget from '../views/MiniWidget.vue'
 import { serverSession, setServerConnected, shouldConfirmServerLeave } from '../utils/serverSession'
 import { showDialog } from '../utils/dialog'
@@ -29,6 +30,7 @@ const routes = [
   { path: '/tools', name: 'tools', component: ToolsPage },
   { path: '/startup', name: 'startup', component: StartupPage },
   { path: '/settings', name: 'settings', component: SettingsPage },
+  { path: '/update', name: 'update', component: UpdatePage },
   { path: '/mini', name: 'mini', component: MiniWidget },
   { path: '/:pathMatch(.*)*', redirect: '/ionly' }
 ]

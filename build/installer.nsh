@@ -223,24 +223,43 @@
     ${EndIf}
   ${EndIf}
 
-  ${Do}
-    nsExec::ExecToLog 'cmd /c tasklist /FI "IMAGENAME eq toas.exe" /NH | find /I "toas.exe" >nul'
-    Pop $0
-    ${If} $0 != 0
-      ${ExitDo}
-    ${EndIf}
+  ${If} ${Silent}
+    ; 静默更新时不能弹出隐藏的对话框，等待旧进程退出，超时后强制结束
+    StrCpy $R9 0
+    ${Do}
+      nsExec::ExecToLog 'cmd /c tasklist /FI "IMAGENAME eq toas.exe" /NH | find /I "toas.exe" >nul'
+      Pop $0
+      ${If} $0 != 0
+        ${ExitDo}
+      ${EndIf}
+      IntOp $R9 $R9 + 1
+      ${If} $R9 >= 24
+        nsExec::ExecToLog 'cmd /c taskkill /F /IM toas.exe >nul 2>nul'
+        Sleep 800
+        ${ExitDo}
+      ${EndIf}
+      Sleep 250
+    ${Loop}
+  ${Else}
+    ${Do}
+      nsExec::ExecToLog 'cmd /c tasklist /FI "IMAGENAME eq toas.exe" /NH | find /I "toas.exe" >nul'
+      Pop $0
+      ${If} $0 != 0
+        ${ExitDo}
+      ${EndIf}
 
-    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "检测到 ToAS工具箱 正在运行。$\r$\n请先完全退出 ToAS工具箱 再继续安装。$\r$\n$\r$\n提示：如果关闭窗口后程序仍在后台运行，请右键点击系统托盘中的 ToAS 图标并选择「退出」，然后点击「重试」。" IDRETRY toas_running_retry IDCANCEL toas_running_cancel
+      MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "检测到 ToAS工具箱 正在运行。$\r$\n请先完全退出 ToAS工具箱 再继续安装。$\r$\n$\r$\n提示：如果关闭窗口后程序仍在后台运行，请右键点击系统托盘中的 ToAS 图标并选择「退出」，然后点击「重试」。" IDRETRY toas_running_retry IDCANCEL toas_running_cancel
 
-    toas_running_retry:
-      Sleep 800
-      Goto toas_running_check_end
+      toas_running_retry:
+        Sleep 800
+        Goto toas_running_check_end
 
-    toas_running_cancel:
-      Quit
+      toas_running_cancel:
+        Quit
 
-    toas_running_check_end:
-  ${Loop}
+      toas_running_check_end:
+    ${Loop}
+  ${EndIf}
 
   ; 静默安装不会经过目录选择页面，这里单独执行目录校验与备份
   ${If} ${Silent}

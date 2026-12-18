@@ -3684,6 +3684,7 @@ function buildBackupPayload() {
 const UPDATE_SITE_BASE = String(process.env.TOAS_UPDATE_BASE || 'http://8.148.5.18').replace(/\/+$/, '')
 let updateDownloading = false
 let updateInstallScheduled = false
+let updateQuitTimer = null
 
 function getUpdateDir() {
   return path.join(app.getPath('userData'), 'updates')
@@ -3691,6 +3692,60 @@ function getUpdateDir() {
 
 function getPendingUpdateFile() {
   return path.join(getUpdateDir(), 'pending-update.json')
+}
+
+function getUpdateResultFile() {
+  return path.join(getUpdateDir(), 'last-install-result.json')
+}
+
+function getUpdateLogFile() {
+  return path.join(getUpdateDir(), 'update-install.log')
+}
+
+function clearUpdateResult() {
+  try {
+    const file = getUpdateResultFile()
+    if (fs.existsSync(file)) fs.unlinkSync(file)
+  } catch {
+    // 忽略清理异常
+  }
+}
+
+function writeUpdateResult(result) {
+  try {
+    fs.mkdirSync(getUpdateDir(), { recursive: true })
+    if (!result) {
+      clearUpdateResult()
+      return
+    }
+    fs.writeFileSync(
+      getUpdateResultFile(),
+      JSON.stringify({ ...result, updatedAt: Date.now() }, null, 2),
+      'utf8'
+    )
+  } catch {
+    // 忽略结果写入异常
+  }
+}
+
+function readUpdateResult() {
+  try {
+    let text = fs.readFileSync(getUpdateResultFile(), 'utf8')
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
+    const data = JSON.parse(text)
+    if (!data || typeof data !== 'object') return null
+    return {
+      status: String(data.status || ''),
+      version: String(data.version || ''),
+      oldVersion: String(data.oldVersion || ''),
+      code: String(data.code || ''),
+      message: String(data.message || ''),
+      installerPath: String(data.installerPath || ''),
+      updatedAt: Number(data.updatedAt) || 0
+    }
+  } catch {
+    return null
+  }
 }
 
 function parseAppVersion(value) {
@@ -3870,6 +3925,7 @@ async function checkForUpdates() {
         } catch {
           // 忽略
         }
+        clearUpdateResult()
       }
     }
     const pending = loadPendingUpdateState()
@@ -4088,6 +4144,7 @@ async function downloadUpdateFile() {
     if (!writeFileAtomic(getPendingUpdateFile(), JSON.stringify(pending, null, 2))) {
       throw new Error('无法保存更新安装信息')
     }
+    clearUpdateResult()
     sendUpdateProgress({
       phase: 'done',
       version,
@@ -4126,28 +4183,114 @@ function isPackagedInstall() {
   return app.isPackaged && !process.defaultApp
 }
 
+function buildUpdateHelperScript() {
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    '$logFile = $env:TOAS_UPDATE_LOG',
+    "function Write-Log([string]$message) {",
+    '  try { Add-Content -LiteralPath $logFile -Value ("[" + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "] " + $message) -Encoding UTF8 } catch {}',
+    '}',
+    'function Write-Result([string]$status, [string]$code, [string]$message) {',
+    '  try {',
+    '    $payload = [ordered]@{',
+    '      status = $status',
+    '      version = $env:TOAS_UPDATE_VERSION',
+    '      oldVersion = $env:TOAS_UPDATE_OLD_VERSION',
+    '      code = $code',
+    '      message = $message',
+    '      installerPath = $env:TOAS_UPDATE_INSTALLER',
+    '      updatedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
+    '    }',
+    '    $json = $payload | ConvertTo-Json -Compress',
+    '    [System.IO.File]::WriteAllText($env:TOAS_UPDATE_RESULT, $json, (New-Object System.Text.UTF8Encoding($false)))',
+    '  } catch {}',
+    '}',
+    'function Start-OldApp {',
+    '  try {',
+    '    if ($env:TOAS_UPDATE_EXE -and (Test-Path -LiteralPath $env:TOAS_UPDATE_EXE)) {',
+    '      Start-Process -FilePath $env:TOAS_UPDATE_EXE',
+    '    }',
+    '  } catch {}',
+    '}',
+    "try {",
+    '  Set-Content -LiteralPath $logFile -Value ("[" + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "] helper started") -Encoding UTF8',
+    "  Write-Result 'installing' 'STARTED' 'Update helper started'",
+    '  $parentPid = 0',
+    '  [void][int]::TryParse($env:TOAS_UPDATE_PID, [ref]$parentPid)',
+    '  if ($parentPid -gt 0) { Wait-Process -Id $parentPid -Timeout 45 -ErrorAction SilentlyContinue }',
+    '  Start-Sleep -Milliseconds 900',
+    '  Write-Log "parent wait finished"',
+    '  for ($i = 0; $i -lt 24; $i++) {',
+    "    $running = Get-Process -Name 'toas' -ErrorAction SilentlyContinue",
+    '    if (-not $running) { break }',
+    '    Start-Sleep -Milliseconds 250',
+    '  }',
+    "  $left = Get-Process -Name 'toas' -ErrorAction SilentlyContinue",
+    '  if ($left) {',
+    "    $left | Stop-Process -Force -ErrorAction SilentlyContinue",
+    '    Start-Sleep -Milliseconds 900',
+    '  }',
+    '  $installer = $env:TOAS_UPDATE_INSTALLER',
+    "  if (-not $installer -or -not (Test-Path -LiteralPath $installer)) { throw 'INSTALLER_MISSING' }",
+    "  Write-Log ('launching installer: ' + $installer)",
+    '  $installerProc = $null',
+    '  try {',
+    "    $installerProc = Start-Process -FilePath $installer -ArgumentList '/S' -Verb RunAs -PassThru -ErrorAction Stop",
+    '  } catch {',
+    "    Write-Log ('elevation failed: ' + $_.Exception.Message)",
+    "    Write-Result 'failed' 'ELEVATION_FAILED' $_.Exception.Message",
+    '    Start-OldApp',
+    '    exit 1',
+    '  }',
+    '  if ($installerProc) { $installerProc.WaitForExit() }',
+    '  $exitCode = 0',
+    '  if ($installerProc -and $installerProc.HasExited) { $exitCode = $installerProc.ExitCode }',
+    "  Write-Log ('installer exited: ' + $exitCode)",
+    '  if ($exitCode -ne 0) {',
+    "    Write-Result 'failed' ('INSTALLER_EXIT_' + $exitCode) ('Installer exited with code ' + $exitCode)",
+    '    Start-OldApp',
+    '    exit 1',
+    '  }',
+    '  if (Test-Path -LiteralPath $env:TOAS_UPDATE_PENDING) {',
+    '    Remove-Item -LiteralPath $env:TOAS_UPDATE_PENDING -Force -ErrorAction SilentlyContinue',
+    '  }',
+    "  Write-Result 'success' 'OK' 'Update installed'",
+    '  Start-Sleep -Milliseconds 1200',
+    '  $targetExe = $env:TOAS_UPDATE_EXE',
+    "  if (-not (Test-Path -LiteralPath $targetExe)) {",
+    "    $apps = Get-ItemProperty -Path 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*ToAS*' -and $_.InstallLocation } | Select-Object -First 1",
+    "    if ($apps -and (Test-Path -LiteralPath (Join-Path $apps.InstallLocation 'toas.exe'))) { $targetExe = Join-Path $apps.InstallLocation 'toas.exe' }",
+    '  }',
+    "  $alreadyRunning = Get-Process -Name 'toas' -ErrorAction SilentlyContinue",
+    "  if (-not $alreadyRunning -and $targetExe -and (Test-Path -LiteralPath $targetExe)) { Start-Process -FilePath $targetExe }",
+    '  exit 0',
+    '} catch {',
+    "  Write-Log ('helper error: ' + $_.Exception.Message)",
+    "  Write-Result 'failed' 'HELPER_ERROR' $_.Exception.Message",
+    '  Start-OldApp',
+    '  exit 1',
+    '}'
+  ].join('\n')
+}
+
 function scheduleUpdateInstallation() {
   if (process.platform !== 'win32' || !isPackagedInstall()) return false
   if (updateInstallScheduled) return true
   const pending = loadPendingUpdateState()
   if (!pending?.installerPath || !fs.existsSync(pending.installerPath)) return false
-  updateInstallScheduled = true
-  const quote = (value) => `'${String(value).replace(/'/g, "''")}'`
-  const script = [
-    "$ErrorActionPreference = 'SilentlyContinue'",
-    `Wait-Process -Id ${process.pid} -Timeout 60`,
-    `$installer = ${quote(pending.installerPath)}`,
-    `$pendingFile = ${quote(getPendingUpdateFile())}`,
-    `$exePath = ${quote(process.execPath)}`,
-    "$proc = Start-Process -FilePath $installer -ArgumentList '/S' -PassThru -Wait",
-    'if ($proc -and $proc.ExitCode -eq 0) {',
-    '  Start-Sleep -Milliseconds 1200',
-    '  Remove-Item -LiteralPath $pendingFile -Force',
-    `  $running = Get-Process -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exePath }`,
-    '  if (-not $running -and (Test-Path -LiteralPath $exePath)) { Start-Process -FilePath $exePath }',
-    '}'
-  ].join('; ')
   try {
+    const dir = getUpdateDir()
+    fs.mkdirSync(dir, { recursive: true })
+    const helperPath = path.join(dir, 'install-update.ps1')
+    fs.writeFileSync(helperPath, buildUpdateHelperScript(), 'utf8')
+    writeUpdateResult({
+      status: 'installing',
+      version: pending.version,
+      oldVersion: app.getVersion(),
+      code: 'STARTED',
+      message: 'Update helper started',
+      installerPath: pending.installerPath
+    })
     const helper = spawn(
       'powershell.exe',
       [
@@ -4157,12 +4300,28 @@ function scheduleUpdateInstallation() {
         'Bypass',
         '-WindowStyle',
         'Hidden',
-        '-Command',
-        script
+        '-File',
+        helperPath
       ],
-      { detached: true, stdio: 'ignore', windowsHide: true }
+      {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+        env: {
+          ...process.env,
+          TOAS_UPDATE_INSTALLER: pending.installerPath,
+          TOAS_UPDATE_PENDING: getPendingUpdateFile(),
+          TOAS_UPDATE_RESULT: getUpdateResultFile(),
+          TOAS_UPDATE_LOG: getUpdateLogFile(),
+          TOAS_UPDATE_EXE: process.execPath,
+          TOAS_UPDATE_PID: String(process.pid),
+          TOAS_UPDATE_VERSION: pending.version,
+          TOAS_UPDATE_OLD_VERSION: app.getVersion()
+        }
+      }
     )
     helper.unref()
+    updateInstallScheduled = true
     return true
   } catch {
     updateInstallScheduled = false
@@ -5231,7 +5390,8 @@ app.whenReady().then(async () => {
   ipcMain.handle('update:state', () => ({
     ok: true,
     currentVersion: app.getVersion(),
-    pending: loadPendingUpdateState()
+    pending: loadPendingUpdateState(),
+    lastInstall: readUpdateResult()
   }))
   ipcMain.handle('update:install', async () => {
     const pending = loadPendingUpdateState()
@@ -5239,12 +5399,38 @@ app.whenReady().then(async () => {
     if (!fs.existsSync(pending.installerPath)) return { ok: false, error: '更新包不存在，请重新下载' }
     if (process.platform !== 'win32') return { ok: false, error: '当前系统暂不支持自动安装更新' }
     if (!isPackagedInstall()) return { ok: false, error: '开发模式不会自动安装更新，请使用安装版' }
+    if (updateQuitTimer) return { ok: true, version: pending.version }
     if (!scheduleUpdateInstallation()) return { ok: false, error: '无法启动更新安装程序' }
+    const version = pending.version
+    sendUpdateProgress({ phase: 'installing', percent: 15, version, message: '正在校验更新包并准备安装' })
     setTimeout(() => {
+      sendUpdateProgress({ phase: 'installing', percent: 42, version, message: '正在准备安装程序' })
+    }, 520)
+    setTimeout(() => {
+      sendUpdateProgress({ phase: 'installing', percent: 68, version, message: '正在重启并启动安装程序' })
+    }, 1050)
+    setTimeout(() => {
+      sendUpdateProgress({ phase: 'installing', percent: 88, version, message: '正在安装更新，请稍候' })
+    }, 1600)
+    updateQuitTimer = setTimeout(() => {
+      updateQuitTimer = null
       isQuitting = true
       app.quit()
-    }, 350)
-    return { ok: true, version: pending.version }
+    }, 2200)
+    return { ok: true, version }
+  })
+  ipcMain.handle('update:open-installer', async () => {
+    const pending = loadPendingUpdateState()
+    if (!pending?.installerPath || !fs.existsSync(pending.installerPath)) {
+      return { ok: false, error: '更新安装包不存在，请重新下载' }
+    }
+    try {
+      const error = await shell.openPath(pending.installerPath)
+      if (error) return { ok: false, error }
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: error?.message || '无法打开安装包' }
+    }
   })
 
   // ---------- SSH 远程服务器 ----------
@@ -6591,7 +6777,6 @@ app.whenReady().then(async () => {
 
 app.on('before-quit', () => {
   isQuitting = true
-  scheduleUpdateInstallation()
 })
 
 app.on('will-quit', () => {

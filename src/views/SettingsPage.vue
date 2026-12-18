@@ -170,7 +170,7 @@ export default {
           total: Number(result.size) || 0,
           percent: 100
         }
-        this.$emit('notify', '更新包下载完成，重启后将自动安装')
+        this.$emit('notify', '更新包下载完成，可立即重启并更新')
       } catch (error) {
         this.updateError = error?.message || '下载更新失败'
       } finally {
@@ -178,16 +178,23 @@ export default {
       }
     },
     async restartAndUpdate() {
+      this.updateError = ''
+      if (this.$router) {
+        try {
+          await this.$router.push({ name: 'update', query: { auto: '1', from: 'settings' } })
+          return
+        } catch {
+          // 路由失败时回退到直接安装
+        }
+      }
       const api = window.electronAPI
       if (!api?.installUpdate) {
         this.updateError = '当前环境不支持自动安装更新'
         return
       }
-      this.updateError = ''
       try {
         const result = await api.installUpdate()
         if (!result?.ok) throw new Error(result?.error || '无法启动更新安装程序')
-        this.$emit('notify', result.version ? `正在重启并安装 ${result.version}…` : '正在重启并安装更新…')
       } catch (error) {
         this.updateError = error?.message || '无法启动更新安装程序'
       }
@@ -809,7 +816,7 @@ export default {
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-name">检查并安装新版本</div>
-            <div class="setting-desc">从官网检查最新版本，确认后下载安装包并校验 SHA256，重启工具箱时自动完成安装</div>
+            <div class="setting-desc">从官网检查最新版本，确认后下载安装包并校验 SHA256，通过可视化更新页面完成安装</div>
           </div>
           <button class="btn" type="button" :disabled="updateChecking || updateDownloading" @click="checkUpdate">
             {{ updateChecking ? '检查中…' : '检查更新' }}
@@ -824,9 +831,9 @@ export default {
             </div>
             <span class="badge success">待安装</span>
           </div>
-          <p class="update-summary">更新包已下载并校验完成，退出或重启工具箱时将自动安装。</p>
+          <p class="update-summary">更新包已下载并校验完成，点击后将进入更新进度页面并自动完成安装；下次打开工具箱时也会自动进入更新页面。</p>
           <div class="update-actions">
-            <button class="btn primary" type="button" @click="restartAndUpdate">立即重启更新</button>
+            <button class="btn primary" type="button" @click="restartAndUpdate">立即重启并更新</button>
           </div>
         </div>
 
@@ -878,10 +885,10 @@ export default {
             <div v-else-if="updateDownloaded" class="update-ready">
               <div class="update-ready-text">
                 <span class="badge success">下载完成</span>
-                <span>安装包已校验通过，重启工具箱时将自动安装 {{ updateResult.latestVersion }}</span>
+                <span>安装包已校验通过，可进入更新进度页面自动安装 {{ updateResult.latestVersion }}</span>
               </div>
               <div class="update-actions">
-                <button class="btn primary" type="button" @click="restartAndUpdate">立即重启更新</button>
+                <button class="btn primary" type="button" @click="restartAndUpdate">立即重启并更新</button>
                 <button class="btn" type="button" @click="dismissUpdatePrompt">稍后</button>
               </div>
             </div>

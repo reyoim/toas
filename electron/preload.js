@@ -10,6 +10,7 @@ function subscribe(channel, handler) {
 contextBridge.exposeInMainWorld('electronAPI', {
   // ---------- 窗口 ----------
   minimize: () => ipcRenderer.send('window:minimize'),
+  quit: () => ipcRenderer.send('app:quit'),
   toggleMaximize: () => ipcRenderer.send('window:toggle-maximize'),
   close: () => ipcRenderer.send('window:close'),
   toggleDevTools: () => ipcRenderer.send('window:toggle-devtools'),
@@ -115,6 +116,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   checkUpdate: () => ipcRenderer.invoke('update:check'),
   downloadUpdate: () => ipcRenderer.invoke('update:download'),
   installUpdate: () => ipcRenderer.invoke('update:install'),
+  openUpdateInstaller: () => ipcRenderer.invoke('update:open-installer'),
   getUpdateState: () => ipcRenderer.invoke('update:state'),
   onUpdateProgress: (handler) => subscribe('update:progress', handler),
 

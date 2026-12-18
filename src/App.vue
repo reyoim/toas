@@ -219,6 +219,9 @@ export default {
     isMini() {
       return this.$route.name === 'mini'
     },
+    isUpdatePage() {
+      return this.$route.name === 'update'
+    },
     view() {
       return this.isIOnly ? 'iOnly' : this.$route.name
     },
@@ -539,6 +542,16 @@ export default {
 
     const api = this.api
     if (!api) return
+
+    // 存在已下载的待安装更新时，启动后自动进入更新进度页面并执行安装
+    try {
+      const updateState = await api.getUpdateState?.()
+      if (updateState?.ok && updateState.pending) {
+        await this.$router.replace({ name: 'update', query: { auto: '1' } }).catch(() => {})
+      }
+    } catch {
+      // 读取更新状态失败不影响正常启动
+    }
 
     this.info = await api.getSystemInfo()
     this.apiInfo = await api.getApiInfo()
@@ -1312,7 +1325,10 @@ export default {
 </script>
 
 <template>
-  <div v-if="isMini" class="mini-route-root">
+  <div v-if="isUpdatePage" class="update-route-root">
+    <router-view />
+  </div>
+  <div v-else-if="isMini" class="mini-route-root">
     <router-view />
   </div>
   <div v-else class="window" :class="{ 'cursor-hidden': cursorIdle }">
