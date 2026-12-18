@@ -1,9 +1,17 @@
 -- ToAS 官网版本初始数据（由现有版本日志迁移，可重复执行）
 -- 版本信息、版本详细信息与下载地址均存储在 MySQL 中，可直接修改数据库维护
 
-INSERT IGNORE INTO site_config (config_key, config_value, description) VALUES ('show_version', 'v1.1.0', '前端首页展示的版本名称，对应 site_release.version_name');
+INSERT IGNORE INTO site_config (config_key, config_value, description) VALUES ('show_version', 'v1.2.0a', '前端首页展示的版本名称，对应 site_release.version_name');
 
-INSERT IGNORE INTO site_release (id, version_name, version_title, release_date, status, summary, version_details, download_url, download_file_name, file_size, sha256, is_current, is_published) VALUES (13, 'v1.1.0', 'ToAS工具箱 1.1.0', '2026-12-17', '正式版', '安装升级兼容性修复与官网版本数据完善', '本版本重点修复安装与覆盖升级体验：兼容旧版本注册表，自动识别旧版 ToAS工具箱安装目录并沿用原安装路径；优化运行中客户端检测与托盘退出提示，解决关闭旧版后仍无法继续安装的问题；覆盖安装完成后清理旧版残留的安装与卸载注册表项，避免控制面板出现重复条目；同时修复官网版本数据加载状态与下载校验信息问题，提升正式版发布稳定性。', '/exe/toas-1.1.0-x64.exe', 'toas-1.1.0-x64.exe', '约 72 MB', '289fa96a84941c4eefcb5fd5a98d8198d3312e06179e229187c71ebff79a8a3a', 1, 1);
+INSERT IGNORE INTO site_release (id, version_name, version_title, release_date, status, summary, version_details, download_url, download_file_name, file_size, sha256, is_current, is_published) VALUES (14, 'v1.2.0a', 'ToAS工具箱 1.2.0a', '2026-12-19', 'Alpha测试版', '新增 P2P 远程协助功能，支持跨网段发现、远程文件访问与桌面控制', '本版本新增 P2P 远程功能：同一网络内自动发现已安装 ToAS工具箱 的设备，经本机弹窗确认授权后，可访问对方文件、查看远程桌面并控制鼠标键盘；支持流畅/均衡/高清画质调节与多显示器切换，同一路由器 5G 与 2.4G 不同网段时可通过云端发现同公网 IP 设备并尝试直连，也支持手动输入 IP:端口连接；远程文件访问支持目录浏览、筛选、下载进度显示与打开所在文件夹；同时修复退出时定时器与 SSH 会话清理作用域报错，并优化 P2P 远程页面为扁平化风格。', '/exe/toas-1.2.0-a-x64.exe', 'toas-1.2.0-a-x64.exe', '约 72 MB', '4cdea31fa9a99628192ac84441dcf0a025adba26cd507abf174b9723fa3dede4', 1, 1);
+INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (101, 14, 'feat', '新增 P2P 远程功能：同一网络内自动发现已安装 ToAS 的设备，经本机确认授权后访问远程文件', 0);
+INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (102, 14, 'feat', '支持远程桌面查看与远程鼠标键盘控制，可切换流畅/均衡/高清画质并支持多显示器画面切换', 1);
+INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (103, 14, 'feat', '支持同一路由器 5G/2.4G 跨网段云端发现与直连探测，并提供手动输入 IP:端口连接', 2);
+INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (104, 14, 'feat', '远程文件访问支持目录浏览、名称筛选、下载进度显示与打开所在文件夹', 3);
+INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (105, 14, 'fix', '修复关闭工具箱时 serverMonitorTimer、closeAllSshSessions 作用域异常导致的退出报错', 4);
+INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (106, 14, 'fix', '优化 P2P 远程页面扁平化界面，统一工具箱视觉风格', 5);
+
+INSERT IGNORE INTO site_release (id, version_name, version_title, release_date, status, summary, version_details, download_url, download_file_name, file_size, sha256, is_current, is_published) VALUES (13, 'v1.1.0', 'ToAS工具箱 1.1.0', '2026-12-17', '正式版', '安装升级兼容性修复与官网版本数据完善', '本版本重点修复安装与覆盖升级体验：兼容旧版本注册表，自动识别旧版 ToAS工具箱安装目录并沿用原安装路径；优化运行中客户端检测与托盘退出提示，解决关闭旧版后仍无法继续安装的问题；覆盖安装完成后清理旧版残留的安装与卸载注册表项，避免控制面板出现重复条目；同时修复官网版本数据加载状态与下载校验信息问题，提升正式版发布稳定性。', '/exe/toas-1.1.0-x64.exe', 'toas-1.1.0-x64.exe', '约 72 MB', '289fa96a84941c4eefcb5fd5a98d8198d3312e06179e229187c71ebff79a8a3a', 0, 1);
 INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (97, 13, 'fix', '修复覆盖安装时无法识别旧版 ToAS工具箱安装目录的问题，兼容旧版注册表并自动沿用原安装路径', 0);
 INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (98, 13, 'fix', '修复关闭旧版客户端后仍提示正在运行、无法继续覆盖安装的问题，并补充系统托盘退出提示', 1);
 INSERT IGNORE INTO site_release_item (id, release_id, item_type, content, sort_order) VALUES (99, 13, 'fix', '修复旧版安装与卸载注册表项残留导致控制面板出现重复条目的问题', 2);

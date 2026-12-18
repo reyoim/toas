@@ -208,6 +208,7 @@ export default {
         { name: '首页', action: 'openHome' },
         { name: '事件', action: 'openEvents' },
         { name: '服务器', action: 'openServer' },
+        { name: 'P2P远程', action: 'openP2P' },
         {
           name: '工具',
           items: [
@@ -245,6 +246,7 @@ export default {
       if (name === 'ionly' || name === 'home') return '首页'
       if (name === 'events' || name === 'eventDetail') return '事件'
       if (name === 'server') return '服务器'
+      if (name === 'p2p') return 'P2P远程'
       if (['cpu', 'build', 'hardware', 'tools', 'startup'].includes(name)) return '工具'
       if (name === 'settings') return '设置'
       return ''
@@ -681,6 +683,7 @@ export default {
         openEvents: '/events',
         openHardware: '/hardware',
         openServer: '/server',
+        openP2P: '/p2p',
         openTools: '/tools',
         openStartup: '/startup',
         openSettings: '/settings'
@@ -728,6 +731,7 @@ export default {
         '/ionly': 'openHome',
         '/events': 'openEvents',
         '/server': 'openServer',
+        '/p2p': 'openP2P',
         '/cpu': 'openCpuTest',
         '/build': 'openBuild',
         '/hardware': 'openHardware',

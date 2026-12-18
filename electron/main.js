@@ -8,6 +8,7 @@ const net = require('node:net')
 const os = require('node:os')
 const path = require('node:path')
 const fs = require('node:fs')
+const { startP2P } = require('./p2p')
 
 function sleepSync(ms) {
   try {
@@ -206,10 +207,14 @@ let hotkeyError = ''
 let hotkeysSuspended = false
 // 由主进程 SSH 模块注入会话数量统计，供本地 HTTP 接口使用
 let getSshStats = () => ({ active: 0, pending: 0 })
+// 由主进程 SSH 模块注入关闭全部会话的实现，供退出清理使用
+let closeAllSshSessions = () => {}
 // 自定义数据目录记录在默认 data 目录的 location.ryiod 中
 let customDataDir = ''
 const statusSamples = []
 let storeTimer = null
+let serverMonitorTimer = null
+let p2pService = null
 
 function getDefaultDataDir() {
   return app.isPackaged
@@ -4553,7 +4558,7 @@ app.whenReady().then(async () => {
     }
   }
 
-  function closeAllSshSessions() {
+  closeAllSshSessions = () => {
     closeSshSession(null)
   }
 
@@ -4595,7 +4600,6 @@ app.whenReady().then(async () => {
 
   // 服务器监控：定时 TCP 探测延迟，并对已连接会话读取负载与内存
   const serverMonitorState = {}
-  let serverMonitorTimer = null
 
   function tcpProbe(host, port, timeout = 3000) {
     return new Promise((resolve) => {
@@ -5321,6 +5325,13 @@ app.whenReady().then(async () => {
     refreshServerMonitor().catch(() => {})
   }, 15000)
 
+  // P2P 远程：局域网设备发现、远程文件访问与桌面控制
+  p2pService = startP2P({
+    dataDir: getDataDir(),
+    version: app.getVersion(),
+    getWindow: () => mainWindow
+  })
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow()
   })
@@ -5336,6 +5347,11 @@ app.on('will-quit', () => {
   if (serverMonitorTimer) clearInterval(serverMonitorTimer)
   globalShortcut.unregisterAll()
   closeAllSshSessions()
+  try {
+    p2pService?.stop()
+  } catch {
+    // 忽略 P2P 服务停止异常
+  }
   try {
     tray?.destroy()
   } catch {

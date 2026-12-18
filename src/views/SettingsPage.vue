@@ -673,7 +673,7 @@ export default {
 
         <div class="about-row">
           <div class="muted small">
-            ToAS工具箱 v{{ info?.appVersion || '1.1.0' }} · Electron {{ info?.electron || '—' }} · Chromium {{ info?.chrome || '—' }}
+            ToAS工具箱 v{{ info?.appVersion || '1.2.0a' }} · Electron {{ info?.electron || '—' }} · Chromium {{ info?.chrome || '—' }}
           </div>
           <button class="btn" type="button" @click="$emit('show-about')">关于</button>
         </div>

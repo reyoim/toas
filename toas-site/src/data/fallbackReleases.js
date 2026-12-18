@@ -1,10 +1,49 @@
 // 后端接口不可用时的兜底版本数据，正式版本信息以 MySQL 数据库与后端接口为准
 export const FALLBACK_RELEASES = [
   {
+    "version": "v1.2.0a",
+    "date": "2026-12-19",
+    "status": "Alpha测试版",
+    "current": true,
+    "items": [
+      {
+        "type": "feat",
+        "text": "新增 P2P 远程功能：同一网络内自动发现已安装 ToAS 的设备，经本机确认授权后访问远程文件"
+      },
+      {
+        "type": "feat",
+        "text": "支持远程桌面查看与远程鼠标键盘控制，可切换流畅/均衡/高清画质并支持多显示器画面切换"
+      },
+      {
+        "type": "feat",
+        "text": "支持同一路由器 5G/2.4G 跨网段云端发现与直连探测，并提供手动输入 IP:端口连接"
+      },
+      {
+        "type": "feat",
+        "text": "远程文件访问支持目录浏览、名称筛选、下载进度显示与打开所在文件夹"
+      },
+      {
+        "type": "fix",
+        "text": "修复关闭工具箱时 serverMonitorTimer、closeAllSshSessions 作用域异常导致的退出报错"
+      },
+      {
+        "type": "fix",
+        "text": "优化 P2P 远程页面扁平化界面，统一工具箱视觉风格"
+      }
+    ],
+    "versionTitle": "ToAS工具箱 1.2.0a",
+    "summary": "新增 P2P 远程协助功能，支持跨网段发现、远程文件访问与桌面控制",
+    "versionDetails": "本版本新增 P2P 远程功能：同一网络内自动发现已安装 ToAS工具箱 的设备，经本机弹窗确认授权后，可访问对方文件、查看远程桌面并控制鼠标键盘；支持流畅/均衡/高清画质调节与多显示器切换，同一路由器 5G 与 2.4G 不同网段时可通过云端发现同公网 IP 设备并尝试直连，也支持手动输入 IP:端口连接；远程文件访问支持目录浏览、筛选、下载进度显示与打开所在文件夹；同时修复退出时定时器与 SSH 会话清理作用域报错，并优化 P2P 远程页面为扁平化风格。",
+    "downloadUrl": "/exe/toas-1.2.0-a-x64.exe",
+    "downloadFileName": "toas-1.2.0-a-x64.exe",
+    "fileSize": "约 72 MB",
+    "sha256": "4cdea31fa9a99628192ac84441dcf0a025adba26cd507abf174b9723fa3dede4"
+  },
+  {
     "version": "v1.1.0",
     "date": "2026-12-17",
     "status": "正式版",
-    "current": true,
+    "current": false,
     "items": [
       {
         "type": "fix",

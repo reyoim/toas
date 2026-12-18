@@ -5,6 +5,7 @@ const PAGES = [
   { id: 'ionly', title: '首页 / IOnly', sub: '信息面板与布局卡片', action: 'openHome', badge: '首页' },
   { id: 'events', title: '事件', sub: '定时、条件触发与动作', action: 'openEvents', badge: '事件' },
   { id: 'server', title: '服务器', sub: 'SSH 终端、SFTP、批量执行与监控', action: 'openServer', badge: 'SSH' },
+  { id: 'p2p', title: 'P2P远程', sub: '局域网发现设备、访问文件与远程桌面控制', action: 'openP2P', badge: 'P2P' },
   { id: 'cpu', title: '性能测试', sub: 'CPU 单核与多核跑分', action: 'openCpuTest', badge: 'CPU' },
   { id: 'build', title: '电脑组装', sub: '配件清单、兼容性与功耗估算', action: 'openBuild', badge: '装机' },
   { id: 'hardware', title: '硬件信息', sub: '处理器、内存、显卡与存储', action: 'openHardware', badge: '硬件' },

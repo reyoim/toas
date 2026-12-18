@@ -1,6 +1,6 @@
 {
   "name": "toas",
-  "version": "1.1.0",
+  "version": "1.2.0a",
   "description": "ToAS工具箱（toas）",
   "author": "ToAS",
   "license": "GPL-3.0",
@@ -42,7 +42,8 @@
     "asar": true,
     "asarUnpack": [
       "electron/cpu-worker.js",
-      "electron/ocr.ps1"
+      "electron/ocr.ps1",
+      "electron/p2p-input.ps1"
     ],
     "win": {
       "icon": "build/icon.png",

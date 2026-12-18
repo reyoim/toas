@@ -7,6 +7,7 @@ import EventsPage from '../views/EventsPage.vue'
 import EventDetailPage from '../views/EventDetailPage.vue'
 import HardwarePage from '../views/HardwarePage.vue'
 import ServerPage from '../views/ServerPage.vue'
+import P2PPage from '../views/P2PPage.vue'
 import ToolsPage from '../views/ToolsPage.vue'
 import StartupPage from '../views/StartupPage.vue'
 import SettingsPage from '../views/SettingsPage.vue'
@@ -24,6 +25,7 @@ const routes = [
   { path: '/events/:id', name: 'eventDetail', component: EventDetailPage },
   { path: '/hardware', name: 'hardware', component: HardwarePage },
   { path: '/server', name: 'server', component: ServerPage },
+  { path: '/p2p', name: 'p2p', component: P2PPage },
   { path: '/tools', name: 'tools', component: ToolsPage },
   { path: '/startup', name: 'startup', component: StartupPage },
   { path: '/settings', name: 'settings', component: SettingsPage },

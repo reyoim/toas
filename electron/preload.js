@@ -144,5 +144,21 @@ contextBridge.exposeInMainWorld('electronAPI', {
   sftpMkdir: (sessionId, remotePath) => ipcRenderer.invoke('sftp:mkdir', sessionId, remotePath),
   sftpDelete: (sessionId, remotePath, isDir = false) => ipcRenderer.invoke('sftp:delete', sessionId, remotePath, isDir),
   onSshOutput: (handler) => subscribe('ssh:output', handler),
-  onSshClosed: (handler) => subscribe('ssh:closed', handler)
+  onSshClosed: (handler) => subscribe('ssh:closed', handler),
+
+  // ---------- P2P 远程 ----------
+  p2pGetStatus: () => ipcRenderer.invoke('p2p:get-status'),
+  p2pConnect: (peerId) => ipcRenderer.invoke('p2p:connect', peerId),
+  p2pDisconnect: (peerId) => ipcRenderer.invoke('p2p:disconnect', peerId),
+  p2pFilesList: (peerId, remotePath = '') => ipcRenderer.invoke('p2p:files-list', peerId, remotePath),
+  p2pDownloadFile: (peerId, remotePath) => ipcRenderer.invoke('p2p:file-download', peerId, remotePath),
+  p2pShowInFolder: (localPath) => ipcRenderer.invoke('p2p:show-in-folder', localPath),
+  p2pAddManualPeer: (address) => ipcRenderer.invoke('p2p:add-manual-peer', address),
+  p2pRemoveManualPeer: (peerId) => ipcRenderer.invoke('p2p:remove-manual-peer', peerId),
+  p2pCaptureScreen: (peerId, params) => ipcRenderer.invoke('p2p:screen-capture', peerId, params),
+  p2pRemoteInput: (peerId, event) => ipcRenderer.send('p2p:remote-input', peerId, event),
+  p2pRevokeIncoming: (token) => ipcRenderer.invoke('p2p:revoke-incoming', token),
+  p2pCopyText: (text) => ipcRenderer.invoke('p2p:copy-text', text),
+  onP2PUpdated: (handler) => subscribe('p2p:updated', handler),
+  onP2PDownloadProgress: (handler) => subscribe('p2p:download-progress', handler)
 })
