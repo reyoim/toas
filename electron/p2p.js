@@ -265,16 +265,6 @@ function getInputScriptPath() {
   return unpacked || local
 }
 
-function getInputExePath() {
-  const unpacked = app.isPackaged
-    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'electron', 'p2p-input.exe')
-    : ''
-  if (unpacked && fs.existsSync(unpacked)) return unpacked
-  const local = path.join(__dirname, 'p2p-input.exe')
-  if (fs.existsSync(local)) return local
-  return ''
-}
-
 function buttonName(button) {
   if (button === 1) return 'middle'
   if (button === 2) return 'right'
@@ -380,7 +370,6 @@ function startP2P(options = {}) {
   let discoveryError = ''
   let emitTimer = null
   let inputProcess = null
-  let nativeInputDisabled = false
   let stopped = false
   // 画面流订阅者
   const screenStreams = new Set()
@@ -1037,6 +1026,7 @@ function startP2P(options = {}) {
       }
     }
     outgoingTokens.set(peerId, String(result.token))
+    prewarmInputProcess()
     prewarmScreenCapture()
     if (submitted) {
       peerPasswords.set(peerId, submitted)
@@ -1175,41 +1165,30 @@ function startP2P(options = {}) {
 
   function getInputProcess() {
     if (inputProcess && !inputProcess.killed && inputProcess.exitCode === null) return inputProcess
-    const exePath = nativeInputDisabled ? '' : getInputExePath()
-    const scriptPath = exePath ? '' : getInputScriptPath()
-    if (!exePath && !fs.existsSync(scriptPath)) return null
+    const scriptPath = getInputScriptPath()
+    if (!fs.existsSync(scriptPath)) return null
     try {
-      const useNative = Boolean(exePath)
-      const startedAt = Date.now()
-      inputProcess = useNative
-        ? spawn(exePath, [], { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true })
-        : spawn(
-            'powershell.exe',
-            [
-              '-NoProfile',
-              '-NonInteractive',
-              '-ExecutionPolicy',
-              'Bypass',
-              '-WindowStyle',
-              'Hidden',
-              '-File',
-              scriptPath
-            ],
-            { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true }
-          )
-      inputProcess.on('exit', (code) => {
-        // 原生助手启动后异常快速退出时自动回退 PowerShell 脚本
-        if (useNative && (code !== 0 || Date.now() - startedAt < 1500)) {
-          nativeInputDisabled = true
-        }
+      inputProcess = spawn(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-WindowStyle',
+          'Hidden',
+          '-File',
+          scriptPath
+        ],
+        { stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true }
+      )
+      inputProcess.on('exit', () => {
         inputProcess = null
       })
       inputProcess.on('error', () => {
-        if (useNative) nativeInputDisabled = true
         inputProcess = null
       })
     } catch {
-      if (exePath) nativeInputDisabled = true
       inputProcess = null
     }
     return inputProcess
@@ -1395,6 +1374,7 @@ function startP2P(options = {}) {
       displayIndex: Number.isInteger(displayIndex) ? displayIndex : undefined,
       widthOption: url.searchParams.get('width'),
       qualityOption: url.searchParams.get('quality'),
+      bitrateOption: url.searchParams.get('bitrate'),
       maxFps: fpsOption,
       waitKeyframe: true,
       lastKeyframeRequestAt: 0,
@@ -1621,6 +1601,8 @@ function startP2P(options = {}) {
 
   function applyScreenCaptureInputBitrate(active) {
     if (!screenCaptureConfig || !activeCaptureId) return
+    // 手动码率保持固定，不再随操作自动降低
+    if (screenCaptureConfig.manualBitrate) return
     const baseBitrate = Number(screenCaptureConfig.baseBitrate) || Number(screenCaptureConfig.bitrate) || 0
     if (!baseBitrate) return
     const baseFps = Number(screenCaptureConfig.baseFps) || Number(screenCaptureConfig.fps) || 60
@@ -1741,11 +1723,19 @@ function startP2P(options = {}) {
     height = Math.max(2, height - (height % 2))
     const fps = clampNumber(subscriber.maxFps, 1, STREAM_MAX_FPS, 60)
     const pixelRate = width * height * fps
-    const bitrate = Math.min(
-      24000000,
-      Math.max(2500000, Math.round(pixelRate * (0.075 + Math.max(0, quality - 55) * 0.0016)))
-    )
-    const key = `${display.id}:${index}:${width}x${height}:q${quality}:fps${fps}`
+    // 观看端手动设置的码率优先；未设置时按分辨率、帧率与画质自动计算
+    const requestedBitrate = Number(subscriber.bitrateOption)
+    const manualBitrate =
+      Number.isFinite(requestedBitrate) && requestedBitrate > 0
+        ? clampNumber(requestedBitrate, 1500000, 30000000, 0)
+        : 0
+    const bitrate =
+      manualBitrate ||
+      Math.min(
+        24000000,
+        Math.max(2500000, Math.round(pixelRate * (0.075 + Math.max(0, quality - 55) * 0.0016)))
+      )
+    const key = `${display.id}:${index}:${width}x${height}:q${quality}:fps${fps}:b${bitrate}`
     if (screenCaptureConfig?.key === key && activeCaptureId && screenCaptureWindow && !screenCaptureWindow.isDestroyed()) {
       return true
     }
@@ -1797,7 +1787,8 @@ function startP2P(options = {}) {
       baseBitrate: bitrate,
       currentBitrate: bitrate,
       baseFps: fps,
-      currentMaxFps: fps
+      currentMaxFps: fps,
+      manualBitrate: manualBitrate > 0
     }
     try {
       win.webContents.send('p2p:capture:start', {
@@ -2571,6 +2562,7 @@ function startP2P(options = {}) {
       if (inputEvent.type !== 'reset') notifyInputWarning('输入未发送：尚未获得授权或对方已离线')
       return
     }
+    prewarmInputProcess()
     const stream = ensureInputStream(id)
     if (stream) {
       if (!stream.ready) {
@@ -2709,6 +2701,7 @@ function startP2P(options = {}) {
     if (params?.width) query.set('width', String(params.width))
     if (params?.quality) query.set('quality', String(params.quality))
     if (params?.fps) query.set('fps', String(params.fps))
+    if (params?.bitrate) query.set('bitrate', String(params.bitrate))
     const suffix = query.toString() ? `?${query.toString()}` : ''
     const streamId = `stream-${Date.now().toString(36)}-${++screenStreamClientSeq}`
     return await new Promise((resolve) => {

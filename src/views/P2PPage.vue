@@ -77,6 +77,18 @@ export default {
       desktopQuality: 'balanced',
       desktopFps: 60,
       fpsOptions: FPS_OPTIONS,
+      desktopBitrate: 0,
+      bitrateOptions: [
+        { value: 0, label: '自动' },
+        { value: 2000000, label: '2 Mbps' },
+        { value: 4000000, label: '4 Mbps' },
+        { value: 6000000, label: '6 Mbps' },
+        { value: 8000000, label: '8 Mbps' },
+        { value: 12000000, label: '12 Mbps' },
+        { value: 16000000, label: '16 Mbps' },
+        { value: 20000000, label: '20 Mbps' },
+        { value: 24000000, label: '24 Mbps' }
+      ],
       desktopActive: false,
       streamId: '',
       desktopGeneration: 0,
@@ -102,6 +114,9 @@ export default {
       pointerOverRemote: false,
       fpsTimer: null,
       streamRetryTimer: null,
+      moveTimer: null,
+      lastMoveAt: 0,
+      pendingMove: null,
       lastSentPoint: null,
       pressedButton: null,
       lastRemotePoint: { x: 0, y: 0 },
@@ -681,6 +696,11 @@ export default {
         clearTimeout(this.streamRetryTimer)
         this.streamRetryTimer = null
       }
+      if (this.moveTimer) {
+        clearTimeout(this.moveTimer)
+        this.moveTimer = null
+      }
+      this.pendingMove = null
     },
     clearFrame() {
       this.hasFrame = false
@@ -714,7 +734,12 @@ export default {
     },
     releaseRemoteInputs() {
       if (this.pressedKeyCodes) this.pressedKeyCodes.clear()
+      if (this.moveTimer) {
+        clearTimeout(this.moveTimer)
+        this.moveTimer = null
+      }
       this.pressedButton = null
+      this.pendingMove = null
       this.lastSentPoint = null
       this.pointerOverRemote = false
       this.setDragCursorHidden(false)
@@ -788,6 +813,8 @@ export default {
       const generation = this.desktopGeneration
       const preset = QUALITY_PRESETS[this.desktopQuality] || QUALITY_PRESETS.balanced
       const params = { width: preset.width, quality: preset.quality, fps: Number(this.desktopFps) || preset.fps }
+      const bitrate = Number(this.desktopBitrate) || 0
+      if (bitrate > 0) params.bitrate = bitrate
       if (this.displayInitialized) params.display = this.displayIndex
       this.resetVideoDecoder()
       this.lastScreenFrameAt = Date.now()
@@ -864,6 +891,9 @@ export default {
       this.restartScreenTransport()
     },
     onFpsChange() {
+      this.restartScreenTransport()
+    },
+    onBitrateChange() {
       this.restartScreenTransport()
     },
     requestRemoteKeyframe() {
@@ -1116,6 +1146,28 @@ export default {
       if (!this.activePeerId || !this.api?.p2pRemoteInput) return
       this.api.p2pRemoteInput(this.activePeerId, { ...payload, displayIndex: this.displayIndex })
     },
+    scheduleMove(point) {
+      this.pendingMove = point
+      this.lastRemotePoint = point
+      if (this.moveTimer) return
+      const wait = Math.max(0, 4 - (Date.now() - this.lastMoveAt))
+      this.moveTimer = setTimeout(() => {
+        this.moveTimer = null
+        this.lastMoveAt = Date.now()
+        if (!this.pendingMove || !this.controlEnabled || !this.desktopActive) return
+        const target = this.pendingMove
+        this.pendingMove = null
+        if (
+          this.lastSentPoint &&
+          Math.abs(target.x - this.lastSentPoint.x) < 0.0008 &&
+          Math.abs(target.y - this.lastSentPoint.y) < 0.0008
+        ) {
+          return
+        }
+        this.lastSentPoint = target
+        this.sendInput({ type: 'mouseMove', x: target.x, y: target.y })
+      }, wait)
+    },
     onViewerMouseMove(event) {
       if (event.target?.closest?.('.fullscreen-scale-switch')) return
       if (!this.controlEnabled || !this.desktopActive) {
@@ -1130,24 +1182,16 @@ export default {
       }
       const inside = Boolean(point.inside)
       if (this.pointerOverRemote !== inside) this.pointerOverRemote = inside
-      if (!inside && !dragging) return
-      const last = this.lastSentPoint
-      if (
-        !dragging &&
-        last &&
-        Math.abs(point.x - last.x) < 0.0002 &&
-        Math.abs(point.y - last.y) < 0.0002
-      ) {
+      if (!inside && !dragging) {
+        this.pendingMove = null
         return
       }
-      const target = { x: point.x, y: point.y }
-      this.lastRemotePoint = target
-      this.lastSentPoint = target
-      this.sendInput({ type: 'mouseMove', x: target.x, y: target.y })
+      this.scheduleMove({ x: point.x, y: point.y })
     },
     onViewerMouseLeave() {
       if (this.pressedButton !== null) return
       if (this.pointerOverRemote) this.pointerOverRemote = false
+      this.pendingMove = null
     },
     onViewerMouseDown(event) {
       if (event.target?.closest?.('.fullscreen-scale-switch')) return
@@ -1505,6 +1549,12 @@ export default {
                       <option v-for="fps in fpsOptions" :key="fps" :value="fps">{{ fps }} FPS</option>
                     </select>
                   </label>
+                  <label class="inline-select">
+                    <span>码率</span>
+                    <select v-model.number="desktopBitrate" class="select sm-select" @change="onBitrateChange">
+                      <option v-for="option in bitrateOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+                    </select>
+                  </label>
                   <label v-if="displayCount > 1" class="inline-select">
                     <span>显示器</span>
                     <select v-model.number="displayIndex" class="select sm-select" @change="onDisplayChange">
@@ -1563,6 +1613,13 @@ export default {
                   >
                     {{ option.label }}
                   </button>
+                  <span class="scale-switch-divider" aria-hidden="true"></span>
+                  <label class="scale-switch-bitrate" title="手动设置视频码率，自动模式按画质与帧率计算">
+                    <span>码率</span>
+                    <select v-model.number="desktopBitrate" class="scale-switch-select" @change="onBitrateChange">
+                      <option v-for="option in bitrateOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+                    </select>
+                  </label>
                 </div>
                 <div ref="screenStage" class="screen-stage" :class="{ hidden: !hasFrame }">
                   <canvas ref="screenCanvas" class="screen-canvas" :class="'scale-' + activeScaleMode"></canvas>
@@ -1576,7 +1633,7 @@ export default {
                 </div>
               </div>
               <div class="muted small desktop-tip">
-                开启控制后点击画面即可操作远程鼠标与键盘，也可以直接操作被控端的 ToAS 工具箱窗口，不会自动最小化。输入事件使用原生 Win32 输入接口并通过低延迟长连接实时发送。“原画”档位保留被控端原始分辨率，清晰度最高但占用带宽较大；在“均衡 / 清晰 / 原画”等高码率档位操作时，会自动临时降低视频码率以保证鼠标跟手，停止操作后自动恢复，分辨率和帧率保持不变。90 / 100 / 120 FPS 需要本机与被控端显示器均支持高刷新率，并建议搭配“流畅”或“均衡”画质。
+                开启控制后点击画面即可操作远程鼠标与键盘，也可以直接操作被控端的 ToAS 工具箱窗口，不会自动最小化。“原画”档位保留被控端原始分辨率，清晰度最高但占用带宽较大；“码率”可手动限制视频码率（自动模式按画质与帧率计算），手动码率保持固定，自动模式在高码率档位操作时会临时降低视频码率以保证鼠标跟手，停止操作后自动恢复，分辨率和帧率保持不变。90 / 100 / 120 FPS 需要本机与被控端显示器均支持高刷新率，并建议搭配“流畅”或“均衡”画质。
               </div>
             </div>
           </div>
@@ -2726,6 +2783,40 @@ export default {
   background: var(--primary);
   color: #fff;
   font-weight: 600;
+}
+
+.scale-switch-divider {
+  width: 1px;
+  height: 16px;
+  margin: 0 3px;
+  background: rgba(255, 255, 255, 0.18);
+}
+
+.scale-switch-bitrate {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #cbd5e1;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.scale-switch-select {
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 6px;
+  background: rgba(30, 41, 59, 0.6);
+  color: #e2e8f0;
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+}
+
+.scale-switch-select option {
+  background: #1e293b;
+  color: #e2e8f0;
 }
 
 /* ---------- 远程桌面专注布局 ---------- */
