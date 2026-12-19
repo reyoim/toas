@@ -17,7 +17,7 @@ import org.springframework.stereotype.Service;
 @Service
 public class SiteReleaseService {
 
-    private static final Pattern VERSION_PATTERN = Pattern.compile("^[vV]?(\\d+)(?:\\.(\\d+))?(?:\\.(\\d+))?(.*)$");
+    private static final Pattern VERSION_PATTERN = Pattern.compile("^[vV]?(\\d+(?:\\.\\d+)*)(.*)$");
 
     private final SiteReleaseRepository repository;
     private final SiteConfigRepository configRepository;
@@ -150,8 +150,11 @@ public class SiteReleaseService {
         if (a == null || b == null) {
             return String.valueOf(left).compareTo(String.valueOf(right));
         }
-        for (int i = 0; i < 3; i += 1) {
-            int result = Integer.compare(a.parts[i], b.parts[i]);
+        int length = Math.max(a.parts.size(), b.parts.size());
+        for (int i = 0; i < length; i += 1) {
+            int leftPart = i < a.parts.size() ? a.parts.get(i) : 0;
+            int rightPart = i < b.parts.size() ? b.parts.get(i) : 0;
+            int result = Integer.compare(leftPart, rightPart);
             if (result != 0) {
                 return result;
             }
@@ -174,15 +177,14 @@ public class SiteReleaseService {
         if (!matcher.matches()) {
             return null;
         }
-        int[] parts = new int[3];
-        for (int i = 0; i < 3; i += 1) {
-            String value = matcher.group(i + 1);
-            parts[i] = value == null || value.isEmpty() ? 0 : Integer.parseInt(value);
+        List<Integer> parts = new ArrayList<>();
+        for (String value : matcher.group(1).split("\\.")) {
+            parts.add(value.isEmpty() ? 0 : Integer.parseInt(value));
         }
-        return new ParsedVersion(parts, matcher.group(4) == null ? "" : matcher.group(4));
+        return new ParsedVersion(parts, matcher.group(2) == null ? "" : matcher.group(2));
     }
 
-    private record ParsedVersion(int[] parts, String suffix) {
+    private record ParsedVersion(List<Integer> parts, String suffix) {
     }
 
     private ReleaseDto toDto(ReleaseRow row, List<ReleaseItem> items) {

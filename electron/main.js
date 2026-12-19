@@ -1613,7 +1613,7 @@ function sampleStatus() {
     },
     systemUptime: Math.round(os.uptime()),
     appUptime: Math.round(process.uptime()),
-    appVersion: app.getVersion(),
+    appVersion: getAppVersion(),
     electron: process.versions.electron,
     chrome: process.versions.chrome,
     node: process.versions.node,
@@ -2051,7 +2051,7 @@ async function buildServicePayload(page, includeWindowsServices = false) {
     timestamp: new Date().toISOString(),
     app: {
       name: 'ToAS工具箱',
-      version: status.appVersion || app.getVersion(),
+      version: status.appVersion || getAppVersion(),
       electron: status.electron || process.versions.electron,
       chrome: status.chrome || process.versions.chrome,
       node: status.node || process.versions.node,
@@ -3673,7 +3673,7 @@ function buildBackupPayload() {
   }
   return {
     app: 'toas',
-    version: app.getVersion(),
+    version: getAppVersion(),
     createdAt: new Date().toISOString(),
     dataFiles,
     layoutFiles
@@ -3752,12 +3752,23 @@ function readUpdateResult() {
   }
 }
 
+function getAppVersion() {
+  const raw = String(app.getVersion() || '').trim()
+  // electron-builder 要求 semver 版本号，四段测试版（如 1.2.8.1b）在 package.json 中写作 1.2.8-1b，这里还原展示版本
+  const matched = raw.match(/^(\d+\.\d+\.\d+)-(\d+[a-zA-Z].*)$/)
+  if (matched) return `${matched[1]}.${matched[2]}`
+  return raw
+}
+
 function parseAppVersion(value) {
-  const matched = String(value || '').trim().match(/^[vV]?(\d+)(?:\.(\d+))?(?:\.(\d+))?(.*)$/)
+  const matched = String(value || '').trim().match(/^[vV]?(\d+(?:\.\d+)*)(.*)$/)
   if (!matched) return null
   return {
-    parts: [Number(matched[1] || 0), Number(matched[2] || 0), Number(matched[3] || 0)],
-    suffix: String(matched[4] || '').trim().toLowerCase()
+    parts: matched[1].split('.').map((item) => {
+      const parsed = Number(item)
+      return Number.isFinite(parsed) ? parsed : 0
+    }),
+    suffix: String(matched[2] || '').trim().toLowerCase()
   }
 }
 
@@ -3765,8 +3776,11 @@ function compareAppVersions(left, right) {
   const a = parseAppVersion(left)
   const b = parseAppVersion(right)
   if (!a || !b) return String(left || '').localeCompare(String(right || ''))
-  for (let i = 0; i < 3; i += 1) {
-    if (a.parts[i] !== b.parts[i]) return a.parts[i] > b.parts[i] ? 1 : -1
+  const length = Math.max(a.parts.length, b.parts.length)
+  for (let i = 0; i < length; i += 1) {
+    const leftPart = a.parts[i] || 0
+    const rightPart = b.parts[i] || 0
+    if (leftPart !== rightPart) return leftPart > rightPart ? 1 : -1
   }
   if (!a.suffix && b.suffix) return 1
   if (a.suffix && !b.suffix) return -1
@@ -3793,7 +3807,7 @@ function loadPendingUpdateState() {
       }
       return null
     }
-    if (data.version && compareAppVersions(app.getVersion(), data.version) >= 0) {
+    if (data.version && compareAppVersions(getAppVersion(), data.version) >= 0) {
       try {
         fs.unlinkSync(data.installerPath)
       } catch {
@@ -3846,7 +3860,7 @@ function fetchJsonFromSite(url, redirects = 0) {
           timeout: 10000,
           headers: {
             Accept: 'application/json',
-            'User-Agent': `ToAS/${app.getVersion()}`
+            'User-Agent': `ToAS/${getAppVersion()}`
           }
         },
         (res) => {
@@ -3904,7 +3918,7 @@ function fetchJsonFromSite(url, redirects = 0) {
 }
 
 async function checkForUpdates() {
-  const currentVersion = app.getVersion()
+  const currentVersion = getAppVersion()
   try {
     const endpoint = `${UPDATE_SITE_BASE}/api/site/checkversion?version=${encodeURIComponent(currentVersion)}`
     const data = await fetchJsonFromSite(endpoint)
@@ -3987,7 +4001,7 @@ function downloadUpdateToFile(url, targetPath, onProgress, redirects = 0) {
           timeout: 60000,
           headers: {
             Accept: '*/*',
-            'User-Agent': `ToAS/${app.getVersion()}`
+            'User-Agent': `ToAS/${getAppVersion()}`
           }
         },
         (res) => {
@@ -4344,7 +4358,7 @@ function scheduleUpdateInstallation() {
       exePath: process.execPath,
       parentPid: process.pid,
       version: pending.version,
-      oldVersion: app.getVersion(),
+      oldVersion: getAppVersion(),
       taskName
     }
     fs.writeFileSync(helperPath, buildUpdateHelperScript(), 'utf8')
@@ -4352,7 +4366,7 @@ function scheduleUpdateInstallation() {
     writeUpdateResult({
       status: 'installing',
       version: pending.version,
-      oldVersion: app.getVersion(),
+      oldVersion: getAppVersion(),
       code: 'STARTED',
       message: 'Update helper started',
       installerPath: pending.installerPath
@@ -4362,7 +4376,7 @@ function scheduleUpdateInstallation() {
       writeUpdateResult({
         status: 'failed',
         version: pending.version,
-        oldVersion: app.getVersion(),
+        oldVersion: getAppVersion(),
         code: 'HELPER_START_FAILED',
         message: '无法创建更新后台任务',
         installerPath: pending.installerPath
@@ -4449,7 +4463,7 @@ app.whenReady().then(async () => {
   }
 
   ipcMain.handle('get-system-info', () => ({
-    appVersion: app.getVersion(),
+    appVersion: getAppVersion(),
     electron: process.versions.electron,
     chrome: process.versions.chrome,
     node: process.versions.node,
@@ -5437,7 +5451,7 @@ app.whenReady().then(async () => {
   ipcMain.handle('update:download', () => downloadUpdateFile())
   ipcMain.handle('update:state', () => ({
     ok: true,
-    currentVersion: app.getVersion(),
+    currentVersion: getAppVersion(),
     pending: loadPendingUpdateState(),
     lastInstall: readUpdateResult()
   }))
@@ -6814,7 +6828,7 @@ app.whenReady().then(async () => {
   // P2P 远程：局域网设备发现、远程文件访问与桌面控制
   p2pService = startP2P({
     dataDir: getDataDir(),
-    version: app.getVersion(),
+    version: getAppVersion(),
     getWindow: () => mainWindow
   })
 

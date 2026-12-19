@@ -298,7 +298,12 @@ function resolveVirtualKey(event) {
 
 function startP2P(options = {}) {
   const dataDir = options.dataDir || app.getPath('userData')
-  const appVersion = options.version || app.getVersion()
+  const resolveAppVersion = () => {
+    const raw = String(app.getVersion() || '').trim()
+    const matched = raw.match(/^(\d+\.\d+\.\d+)-(\d+[a-zA-Z].*)$/)
+    return matched ? `${matched[1]}.${matched[2]}` : raw
+  }
+  const appVersion = options.version || resolveAppVersion()
   const getWindow = typeof options.getWindow === 'function' ? options.getWindow : () => null
   const cloudAnnounceUrl = options.cloudUrl !== undefined
     ? String(options.cloudUrl || '')
@@ -1619,10 +1624,10 @@ function startP2P(options = {}) {
     const baseBitrate = Number(screenCaptureConfig.baseBitrate) || Number(screenCaptureConfig.bitrate) || 0
     if (!baseBitrate) return
     const baseFps = Number(screenCaptureConfig.baseFps) || Number(screenCaptureConfig.fps) || 60
-    // 高清/原画等超高码率档位在操作期间临时降低码率与编码帧率，空闲后自动恢复
-    const reduceForInput = active && baseBitrate > 9000000 && baseFps > 30
+    // 高码率档位在操作期间临时降低码率，优先保证鼠标跟手，帧率与分辨率保持不变
+    const reduceForInput = active && baseBitrate > 6000000
     const target = reduceForInput ? Math.min(baseBitrate, CONTROL_INPUT_BITRATE_CAP) : baseBitrate
-    const targetFps = reduceForInput ? Math.min(baseFps, 30) : baseFps
+    const targetFps = baseFps
     if (
       Number(screenCaptureConfig.currentBitrate) === target &&
       Number(screenCaptureConfig.currentMaxFps) === targetFps

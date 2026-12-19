@@ -102,9 +102,6 @@ export default {
       pointerOverRemote: false,
       fpsTimer: null,
       streamRetryTimer: null,
-      moveTimer: null,
-      lastMoveAt: 0,
-      pendingMove: null,
       lastSentPoint: null,
       pressedButton: null,
       lastRemotePoint: { x: 0, y: 0 },
@@ -115,27 +112,6 @@ export default {
     }
   },
   watch: {
-    activeScaleMode() {
-      this.$nextTick(() => this.invalidateViewerMetrics())
-    },
-    fullscreenMode() {
-      this.$nextTick(() => {
-        this.ensureViewerObserver()
-        this.invalidateViewerMetrics()
-      })
-    },
-    desktopMode() {
-      this.$nextTick(() => {
-        this.ensureViewerObserver()
-        this.invalidateViewerMetrics()
-      })
-    },
-    activeTab() {
-      this.$nextTick(() => {
-        this.ensureViewerObserver()
-        this.invalidateViewerMetrics()
-      })
-    },
     actionError(value) {
       if (value) this.armNoticeDismiss('actionError')
     },
@@ -209,8 +185,6 @@ export default {
     this.videoWaitingKeyframe = true
     this.videoTimestamp = 0
     this.screenCtx = null
-    this.viewerMetrics = null
-    this.viewerResizeObserver = null
     this.screenCtxCanvas = null
     this.lastScreenFrameAt = 0
     this.keyframeRequestAt = 0
@@ -249,9 +223,7 @@ export default {
     window.addEventListener('keydown', this.onRemoteKeyDown, true)
     window.addEventListener('keyup', this.onRemoteKeyUp, true)
     window.addEventListener('blur', this.onWindowBlur)
-    window.addEventListener('resize', this.invalidateViewerMetrics)
     document.addEventListener('visibilitychange', this.onVisibilityChange)
-    this.$nextTick(() => this.ensureViewerObserver())
   },
   beforeUnmount() {
     window.removeEventListener('mouseup', this.onWindowMouseUp)
@@ -260,17 +232,8 @@ export default {
     window.removeEventListener('keydown', this.onRemoteKeyDown, true)
     window.removeEventListener('keyup', this.onRemoteKeyUp, true)
     window.removeEventListener('blur', this.onWindowBlur)
-    window.removeEventListener('resize', this.invalidateViewerMetrics)
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
     this.setDragCursorHidden(false)
-    if (this.viewerResizeObserver) {
-      try {
-        this.viewerResizeObserver.disconnect()
-      } catch {
-        // 忽略
-      }
-      this.viewerResizeObserver = null
-    }
     if (this.copiedTimer) {
       clearTimeout(this.copiedTimer)
       this.copiedTimer = null
@@ -718,11 +681,6 @@ export default {
         clearTimeout(this.streamRetryTimer)
         this.streamRetryTimer = null
       }
-      if (this.moveTimer) {
-        clearTimeout(this.moveTimer)
-        this.moveTimer = null
-      }
-      this.pendingMove = null
     },
     clearFrame() {
       this.hasFrame = false
@@ -756,12 +714,7 @@ export default {
     },
     releaseRemoteInputs() {
       if (this.pressedKeyCodes) this.pressedKeyCodes.clear()
-      if (this.moveTimer) {
-        clearTimeout(this.moveTimer)
-        this.moveTimer = null
-      }
       this.pressedButton = null
-      this.pendingMove = null
       this.lastSentPoint = null
       this.pointerOverRemote = false
       this.setDragCursorHidden(false)
@@ -792,7 +745,6 @@ export default {
       this.viewerFocused = false
       this.lastSentPoint = null
       this.lastRemotePoint = { x: 0, y: 0 }
-      this.viewerMetrics = null
     },
     startDesktop() {
       if (!this.activePeerId || typeof this.api?.p2pStartScreenStream !== 'function') return
@@ -828,10 +780,6 @@ export default {
           this.frameError = '画面响应超时，正在重新连接…'
         }
       }, 1000)
-      this.$nextTick(() => {
-        this.ensureViewerObserver()
-        this.invalidateViewerMetrics()
-      })
       this.beginScreenTransport()
     },
     beginScreenTransport() {
@@ -1092,7 +1040,6 @@ export default {
         if (canvas.width !== fw || canvas.height !== fh) {
           canvas.width = fw
           canvas.height = fh
-          this.viewerMetrics = null
         }
         const ctx = this.getScreenContext(canvas)
         if (!ctx) return
@@ -1117,86 +1064,37 @@ export default {
       this.controlEnabled = !this.controlEnabled
       if (this.controlEnabled) {
         this.pointerOverRemote = false
-        this.$nextTick(() => {
-          this.ensureViewerObserver()
-          this.invalidateViewerMetrics()
-          this.$refs.viewer?.focus?.()
-        })
+        this.$nextTick(() => this.$refs.viewer?.focus?.())
         this.enterFullscreenByP2P()
       } else {
         this.releaseRemoteInputs()
         if (this.fullscreenOwned) this.exitFullscreenByP2P()
       }
     },
-    invalidateViewerMetrics() {
-      this.viewerMetrics = null
-    },
-    ensureViewerObserver() {
-      const viewer = this.$refs.viewer
-      if (!viewer || typeof ResizeObserver === 'undefined') return
-      if (this.viewerResizeObserver) {
-        try {
-          this.viewerResizeObserver.disconnect()
-        } catch {
-          // 忽略
-        }
-        this.viewerResizeObserver = null
-      }
-      try {
-        this.viewerResizeObserver = new ResizeObserver(() => {
-          this.viewerMetrics = null
-        })
-        this.viewerResizeObserver.observe(viewer)
-        if (this.$refs.screenStage) this.viewerResizeObserver.observe(this.$refs.screenStage)
-      } catch {
-        this.viewerResizeObserver = null
-      }
-    },
-    refreshViewerMetrics() {
+    getViewerPoint(event, allowOutside = false) {
       const canvas = this.$refs.screenCanvas
-      if (!canvas) {
-        this.viewerMetrics = null
-        return null
-      }
-      if (!this.viewerResizeObserver) this.ensureViewerObserver()
+      if (!canvas) return null
       const rect = canvas.getBoundingClientRect()
-      if (rect.width <= 0 || rect.height <= 0) {
-        this.viewerMetrics = null
-        return null
-      }
-      let contentRect = {
-        left: rect.left,
-        top: rect.top,
-        width: rect.width,
-        height: rect.height
-      }
-      // “缩放”模式使用 object-fit: contain 居中显示，需要按实际画面区域换算坐标
+      if (rect.width <= 0 || rect.height <= 0) return null
+      let left = rect.left
+      let top = rect.top
+      let width = rect.width
+      let height = rect.height
+      // “缩放”模式使用 object-fit: contain 居中显示，按实际画面区域换算坐标
       if (this.activeScaleMode === 'fit') {
         const contentWidth = Number(canvas.width) || this.frameWidth || 1
         const contentHeight = Number(canvas.height) || this.frameHeight || 1
         const ratio = contentWidth / contentHeight
-        let width = rect.width
-        let height = rect.height
         if (width / height > ratio) {
           width = height * ratio
         } else {
           height = width / ratio
         }
-        contentRect = {
-          left: rect.left + (rect.width - width) / 2,
-          top: rect.top + (rect.height - height) / 2,
-          width,
-          height
-        }
+        left = rect.left + (rect.width - width) / 2
+        top = rect.top + (rect.height - height) / 2
       }
-      this.viewerMetrics = contentRect
-      return contentRect
-    },
-    getViewerPoint(event, allowOutside = false) {
-      const rect = this.viewerMetrics || this.refreshViewerMetrics()
-      if (!rect) return null
-      const nx = (event.clientX - rect.left) / rect.width
-      const ny = (event.clientY - rect.top) / rect.height
+      const nx = (event.clientX - left) / width
+      const ny = (event.clientY - top) / height
       if (!Number.isFinite(nx) || !Number.isFinite(ny)) return null
       const inside = nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1
       if (!inside && !allowOutside) return { inside: false, x: 0, y: 0 }
@@ -1209,7 +1107,6 @@ export default {
     setScreenScaleMode(mode) {
       if (!this.scaleModeOptions.some((item) => item.value === mode)) return
       this.screenScaleMode = mode
-      this.$nextTick(() => this.invalidateViewerMetrics())
     },
     setDragCursorHidden(hidden) {
       if (typeof document === 'undefined' || !document.body) return
@@ -1218,43 +1115,6 @@ export default {
     sendInput(payload) {
       if (!this.activePeerId || !this.api?.p2pRemoteInput) return
       this.api.p2pRemoteInput(this.activePeerId, { ...payload, displayIndex: this.displayIndex })
-    },
-    sendRemoteMove(point, now) {
-      if (!point || !this.controlEnabled || !this.desktopActive) return
-      this.lastMoveAt = now
-      if (
-        this.lastSentPoint &&
-        Math.abs(point.x - this.lastSentPoint.x) < 0.0002 &&
-        Math.abs(point.y - this.lastSentPoint.y) < 0.0002
-      ) {
-        return
-      }
-      this.lastSentPoint = { x: point.x, y: point.y }
-      this.sendInput({ type: 'mouseMove', x: point.x, y: point.y })
-    },
-    queueRemoteMove(point) {
-      this.lastRemotePoint = { x: point.x, y: point.y }
-      if (!this.controlEnabled || !this.desktopActive) return
-      const now = performance.now()
-      const minInterval = 4
-      if (now - (this.lastMoveAt || 0) >= minInterval) {
-        if (this.moveTimer) {
-          clearTimeout(this.moveTimer)
-          this.moveTimer = null
-        }
-        this.pendingMove = null
-        this.sendRemoteMove(point, now)
-        return
-      }
-      this.pendingMove = point
-      if (this.moveTimer) return
-      this.moveTimer = setTimeout(() => {
-        this.moveTimer = null
-        const target = this.pendingMove
-        this.pendingMove = null
-        if (!target || !this.controlEnabled || !this.desktopActive) return
-        this.sendRemoteMove(target, performance.now())
-      }, Math.max(0, minInterval - (now - this.lastMoveAt)))
     },
     onViewerMouseMove(event) {
       if (event.target?.closest?.('.fullscreen-scale-switch')) return
@@ -1270,21 +1130,28 @@ export default {
       }
       const inside = Boolean(point.inside)
       if (this.pointerOverRemote !== inside) this.pointerOverRemote = inside
-      if (!inside && !dragging) {
-        this.pendingMove = null
+      if (!inside && !dragging) return
+      const last = this.lastSentPoint
+      if (
+        !dragging &&
+        last &&
+        Math.abs(point.x - last.x) < 0.0002 &&
+        Math.abs(point.y - last.y) < 0.0002
+      ) {
         return
       }
-      this.queueRemoteMove(point)
+      const target = { x: point.x, y: point.y }
+      this.lastRemotePoint = target
+      this.lastSentPoint = target
+      this.sendInput({ type: 'mouseMove', x: target.x, y: target.y })
     },
     onViewerMouseLeave() {
       if (this.pressedButton !== null) return
       if (this.pointerOverRemote) this.pointerOverRemote = false
-      this.pendingMove = null
     },
     onViewerMouseDown(event) {
       if (event.target?.closest?.('.fullscreen-scale-switch')) return
       if (!this.controlEnabled || !this.desktopActive) return
-      this.viewerMetrics = null
       const point = this.getViewerPoint(event, false)
       if (!point || !point.inside) return
       event.preventDefault()
@@ -1304,7 +1171,7 @@ export default {
       this.pointerOverRemote = true
       this.setDragCursorHidden(true)
       this.lastRemotePoint = { x: point.x, y: point.y }
-      this.lastSentPoint = null
+      this.lastSentPoint = { x: point.x, y: point.y }
       this.sendInput({ type: 'mouseDown', button: event.button, x: point.x, y: point.y })
     },
     onWindowMouseUp(event) {
@@ -1320,6 +1187,7 @@ export default {
       this.pointerOverRemote = Boolean(point?.inside)
       if (!point) return
       this.lastRemotePoint = { x: point.x, y: point.y }
+      this.lastSentPoint = { x: point.x, y: point.y }
       this.sendInput({ type: 'mouseUp', button, x: point.x, y: point.y })
     },
     onViewerWheel(event) {
@@ -1708,7 +1576,7 @@ export default {
                 </div>
               </div>
               <div class="muted small desktop-tip">
-                开启控制后点击画面即可操作远程鼠标与键盘，也可以直接操作被控端的 ToAS 工具箱窗口，不会自动最小化。输入事件使用原生 Win32 输入接口并通过低延迟长连接实时发送。“原画”档位保留被控端原始分辨率，清晰度最高但占用带宽较大；在“清晰 / 原画”等高码率档位操作时，会自动临时降低码率与编码帧率以保证鼠标跟手，停止操作后自动恢复。90 / 100 / 120 FPS 需要本机与被控端显示器均支持高刷新率，并建议搭配“流畅”或“均衡”画质。
+                开启控制后点击画面即可操作远程鼠标与键盘，也可以直接操作被控端的 ToAS 工具箱窗口，不会自动最小化。输入事件使用原生 Win32 输入接口并通过低延迟长连接实时发送。“原画”档位保留被控端原始分辨率，清晰度最高但占用带宽较大；在“均衡 / 清晰 / 原画”等高码率档位操作时，会自动临时降低视频码率以保证鼠标跟手，停止操作后自动恢复，分辨率和帧率保持不变。90 / 100 / 120 FPS 需要本机与被控端显示器均支持高刷新率，并建议搭配“流畅”或“均衡”画质。
               </div>
             </div>
           </div>
