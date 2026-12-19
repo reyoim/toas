@@ -1,6 +1,6 @@
 {
   "name": "toas",
-  "version": "1.2.7b",
+  "version": "1.2.8b",
   "description": "ToAS工具箱（toas）",
   "author": "ToAS",
   "license": "GPL-3.0",
@@ -36,6 +36,7 @@
     "files": [
       "dist/**/*",
       "electron/**/*",
+      "!electron/*.cs",
       "build/icon.png",
       "package.json"
     ],
@@ -44,6 +45,7 @@
       "electron/cpu-worker.js",
       "electron/ocr.ps1",
       "electron/p2p-input.ps1",
+      "electron/p2p-input.exe",
       "electron/screenshot-helper.ps1",
       "electron/p2p-capture.html",
       "electron/p2p-capture-preload.js"

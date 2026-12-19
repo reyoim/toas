@@ -140,6 +140,17 @@ textarea {
   overflow: hidden;
 }
 
+/* P2P 页面固定为一屏高度，由页面内部区域自行滚动 */
+.content.content-fixed {
+  overflow: hidden;
+}
+
+/* 远程控制拖动期间在窗口任意位置隐藏真实鼠标指针 */
+body.p2p-hide-cursor,
+body.p2p-hide-cursor * {
+  cursor: none !important;
+}
+
 /* 页面内容统一宽度 */
 .page {
   width: 100%;

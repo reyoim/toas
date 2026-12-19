@@ -1351,7 +1351,7 @@ export default {
     />
 
     <transition name="page" mode="out-in">
-      <main v-if="!isIOnly" :key="$route.fullPath" class="content">
+      <main v-if="!isIOnly" :key="$route.fullPath" class="content" :class="{ 'content-fixed': $route.name === 'p2p' }">
         <router-view v-slot="{ Component }">
           <component :is="Component" v-bind="viewProps" v-on="viewEvents" />
         </router-view>

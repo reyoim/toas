@@ -92,7 +92,14 @@ export default {
       displayCount: 1,
       displayInitialized: false,
       controlEnabled: false,
+      screenScaleMode: 'fit',
+      scaleModeOptions: [
+        { value: 'fit', label: '缩放', title: '按原始比例缩放以适应窗口' },
+        { value: 'fill', label: '占满', title: '拉伸填满整个显示区域' },
+        { value: 'actual', label: '实际大小', title: '实际大小，超出窗口时自动缩小以适应窗口' }
+      ],
       viewerFocused: false,
+      pointerOverRemote: false,
       fpsTimer: null,
       streamRetryTimer: null,
       moveTimer: null,
@@ -108,6 +115,27 @@ export default {
     }
   },
   watch: {
+    activeScaleMode() {
+      this.$nextTick(() => this.invalidateViewerMetrics())
+    },
+    fullscreenMode() {
+      this.$nextTick(() => {
+        this.ensureViewerObserver()
+        this.invalidateViewerMetrics()
+      })
+    },
+    desktopMode() {
+      this.$nextTick(() => {
+        this.ensureViewerObserver()
+        this.invalidateViewerMetrics()
+      })
+    },
+    activeTab() {
+      this.$nextTick(() => {
+        this.ensureViewerObserver()
+        this.invalidateViewerMetrics()
+      })
+    },
     actionError(value) {
       if (value) this.armNoticeDismiss('actionError')
     },
@@ -154,6 +182,12 @@ export default {
     fullscreenMode() {
       return this.isFullscreen && Boolean(this.activePeer) && this.activeTab === 'desktop'
     },
+    activeScaleMode() {
+      return this.fullscreenMode ? this.screenScaleMode : 'fit'
+    },
+    hideLocalCursor() {
+      return Boolean((this.controlEnabled && this.pointerOverRemote) || this.pressedButton !== null)
+    },
     desktopMode() {
       return Boolean(this.activePeer) && this.activeTab === 'desktop'
     },
@@ -175,6 +209,8 @@ export default {
     this.videoWaitingKeyframe = true
     this.videoTimestamp = 0
     this.screenCtx = null
+    this.viewerMetrics = null
+    this.viewerResizeObserver = null
     this.screenCtxCanvas = null
     this.lastScreenFrameAt = 0
     this.keyframeRequestAt = 0
@@ -213,7 +249,9 @@ export default {
     window.addEventListener('keydown', this.onRemoteKeyDown, true)
     window.addEventListener('keyup', this.onRemoteKeyUp, true)
     window.addEventListener('blur', this.onWindowBlur)
+    window.addEventListener('resize', this.invalidateViewerMetrics)
     document.addEventListener('visibilitychange', this.onVisibilityChange)
+    this.$nextTick(() => this.ensureViewerObserver())
   },
   beforeUnmount() {
     window.removeEventListener('mouseup', this.onWindowMouseUp)
@@ -222,7 +260,17 @@ export default {
     window.removeEventListener('keydown', this.onRemoteKeyDown, true)
     window.removeEventListener('keyup', this.onRemoteKeyUp, true)
     window.removeEventListener('blur', this.onWindowBlur)
+    window.removeEventListener('resize', this.invalidateViewerMetrics)
     document.removeEventListener('visibilitychange', this.onVisibilityChange)
+    this.setDragCursorHidden(false)
+    if (this.viewerResizeObserver) {
+      try {
+        this.viewerResizeObserver.disconnect()
+      } catch {
+        // 忽略
+      }
+      this.viewerResizeObserver = null
+    }
     if (this.copiedTimer) {
       clearTimeout(this.copiedTimer)
       this.copiedTimer = null
@@ -708,9 +756,15 @@ export default {
     },
     releaseRemoteInputs() {
       if (this.pressedKeyCodes) this.pressedKeyCodes.clear()
+      if (this.moveTimer) {
+        clearTimeout(this.moveTimer)
+        this.moveTimer = null
+      }
       this.pressedButton = null
       this.pendingMove = null
       this.lastSentPoint = null
+      this.pointerOverRemote = false
+      this.setDragCursorHidden(false)
       if (!this.activePeerId) return
       this.sendInput({ type: 'reset' })
     },
@@ -733,9 +787,12 @@ export default {
       this.displayInitialized = false
       this.controlEnabled = false
       this.pressedButton = null
+      this.pointerOverRemote = false
+      this.setDragCursorHidden(false)
       this.viewerFocused = false
       this.lastSentPoint = null
       this.lastRemotePoint = { x: 0, y: 0 }
+      this.viewerMetrics = null
     },
     startDesktop() {
       if (!this.activePeerId || typeof this.api?.p2pStartScreenStream !== 'function') return
@@ -771,6 +828,10 @@ export default {
           this.frameError = '画面响应超时，正在重新连接…'
         }
       }, 1000)
+      this.$nextTick(() => {
+        this.ensureViewerObserver()
+        this.invalidateViewerMetrics()
+      })
       this.beginScreenTransport()
     },
     beginScreenTransport() {
@@ -1031,6 +1092,7 @@ export default {
         if (canvas.width !== fw || canvas.height !== fh) {
           canvas.width = fw
           canvas.height = fh
+          this.viewerMetrics = null
         }
         const ctx = this.getScreenContext(canvas)
         if (!ctx) return
@@ -1054,59 +1116,177 @@ export default {
       if (!this.desktopActive) return
       this.controlEnabled = !this.controlEnabled
       if (this.controlEnabled) {
-        this.$nextTick(() => this.$refs.viewer?.focus?.())
+        this.pointerOverRemote = false
+        this.$nextTick(() => {
+          this.ensureViewerObserver()
+          this.invalidateViewerMetrics()
+          this.$refs.viewer?.focus?.()
+        })
         this.enterFullscreenByP2P()
       } else {
         this.releaseRemoteInputs()
         if (this.fullscreenOwned) this.exitFullscreenByP2P()
       }
     },
-    viewerPoint(event) {
+    invalidateViewerMetrics() {
+      this.viewerMetrics = null
+    },
+    ensureViewerObserver() {
+      const viewer = this.$refs.viewer
+      if (!viewer || typeof ResizeObserver === 'undefined') return
+      if (this.viewerResizeObserver) {
+        try {
+          this.viewerResizeObserver.disconnect()
+        } catch {
+          // 忽略
+        }
+        this.viewerResizeObserver = null
+      }
+      try {
+        this.viewerResizeObserver = new ResizeObserver(() => {
+          this.viewerMetrics = null
+        })
+        this.viewerResizeObserver.observe(viewer)
+        if (this.$refs.screenStage) this.viewerResizeObserver.observe(this.$refs.screenStage)
+      } catch {
+        this.viewerResizeObserver = null
+      }
+    },
+    refreshViewerMetrics() {
       const canvas = this.$refs.screenCanvas
-      if (!canvas) return null
+      if (!canvas) {
+        this.viewerMetrics = null
+        return null
+      }
+      if (!this.viewerResizeObserver) this.ensureViewerObserver()
       const rect = canvas.getBoundingClientRect()
-      if (rect.width <= 0 || rect.height <= 0) return null
-      const x = (event.clientX - rect.left) / rect.width
-      const y = (event.clientY - rect.top) / rect.height
-      if (!Number.isFinite(x) || !Number.isFinite(y)) return null
-      return { x: Math.min(1, Math.max(0, x)), y: Math.min(1, Math.max(0, y)) }
+      if (rect.width <= 0 || rect.height <= 0) {
+        this.viewerMetrics = null
+        return null
+      }
+      let contentRect = {
+        left: rect.left,
+        top: rect.top,
+        width: rect.width,
+        height: rect.height
+      }
+      // “缩放”模式使用 object-fit: contain 居中显示，需要按实际画面区域换算坐标
+      if (this.activeScaleMode === 'fit') {
+        const contentWidth = Number(canvas.width) || this.frameWidth || 1
+        const contentHeight = Number(canvas.height) || this.frameHeight || 1
+        const ratio = contentWidth / contentHeight
+        let width = rect.width
+        let height = rect.height
+        if (width / height > ratio) {
+          width = height * ratio
+        } else {
+          height = width / ratio
+        }
+        contentRect = {
+          left: rect.left + (rect.width - width) / 2,
+          top: rect.top + (rect.height - height) / 2,
+          width,
+          height
+        }
+      }
+      this.viewerMetrics = contentRect
+      return contentRect
+    },
+    getViewerPoint(event, allowOutside = false) {
+      const rect = this.viewerMetrics || this.refreshViewerMetrics()
+      if (!rect) return null
+      const nx = (event.clientX - rect.left) / rect.width
+      const ny = (event.clientY - rect.top) / rect.height
+      if (!Number.isFinite(nx) || !Number.isFinite(ny)) return null
+      const inside = nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1
+      if (!inside && !allowOutside) return { inside: false, x: 0, y: 0 }
+      return {
+        inside,
+        x: Math.min(1, Math.max(0, nx)),
+        y: Math.min(1, Math.max(0, ny))
+      }
+    },
+    setScreenScaleMode(mode) {
+      if (!this.scaleModeOptions.some((item) => item.value === mode)) return
+      this.screenScaleMode = mode
+      this.$nextTick(() => this.invalidateViewerMetrics())
+    },
+    setDragCursorHidden(hidden) {
+      if (typeof document === 'undefined' || !document.body) return
+      document.body.classList.toggle('p2p-hide-cursor', Boolean(hidden))
     },
     sendInput(payload) {
       if (!this.activePeerId || !this.api?.p2pRemoteInput) return
       this.api.p2pRemoteInput(this.activePeerId, { ...payload, displayIndex: this.displayIndex })
     },
-    scheduleMove(point) {
+    sendRemoteMove(point, now) {
+      if (!point || !this.controlEnabled || !this.desktopActive) return
+      this.lastMoveAt = now
+      if (
+        this.lastSentPoint &&
+        Math.abs(point.x - this.lastSentPoint.x) < 0.0002 &&
+        Math.abs(point.y - this.lastSentPoint.y) < 0.0002
+      ) {
+        return
+      }
+      this.lastSentPoint = { x: point.x, y: point.y }
+      this.sendInput({ type: 'mouseMove', x: point.x, y: point.y })
+    },
+    queueRemoteMove(point) {
+      this.lastRemotePoint = { x: point.x, y: point.y }
+      if (!this.controlEnabled || !this.desktopActive) return
+      const now = performance.now()
+      const minInterval = 4
+      if (now - (this.lastMoveAt || 0) >= minInterval) {
+        if (this.moveTimer) {
+          clearTimeout(this.moveTimer)
+          this.moveTimer = null
+        }
+        this.pendingMove = null
+        this.sendRemoteMove(point, now)
+        return
+      }
       this.pendingMove = point
-      this.lastRemotePoint = point
       if (this.moveTimer) return
-      const wait = Math.max(0, 4 - (Date.now() - this.lastMoveAt))
       this.moveTimer = setTimeout(() => {
         this.moveTimer = null
-        this.lastMoveAt = Date.now()
-        if (!this.pendingMove || !this.controlEnabled || !this.desktopActive) return
         const target = this.pendingMove
         this.pendingMove = null
-        if (
-          this.lastSentPoint &&
-          Math.abs(target.x - this.lastSentPoint.x) < 0.0008 &&
-          Math.abs(target.y - this.lastSentPoint.y) < 0.0008
-        ) {
-          return
-        }
-        this.lastSentPoint = target
-        this.sendInput({ type: 'mouseMove', x: target.x, y: target.y })
-      }, wait)
+        if (!target || !this.controlEnabled || !this.desktopActive) return
+        this.sendRemoteMove(target, performance.now())
+      }, Math.max(0, minInterval - (now - this.lastMoveAt)))
     },
     onViewerMouseMove(event) {
-      if (!this.controlEnabled || !this.desktopActive) return
-      const point = this.viewerPoint(event)
-      if (!point) return
-      this.scheduleMove(point)
+      if (event.target?.closest?.('.fullscreen-scale-switch')) return
+      if (!this.controlEnabled || !this.desktopActive) {
+        if (this.pointerOverRemote) this.pointerOverRemote = false
+        return
+      }
+      const dragging = this.pressedButton !== null
+      const point = this.getViewerPoint(event, dragging)
+      if (!point) {
+        if (this.pointerOverRemote) this.pointerOverRemote = false
+        return
+      }
+      const inside = Boolean(point.inside)
+      if (this.pointerOverRemote !== inside) this.pointerOverRemote = inside
+      if (!inside && !dragging) {
+        this.pendingMove = null
+        return
+      }
+      this.queueRemoteMove(point)
+    },
+    onViewerMouseLeave() {
+      if (this.pressedButton !== null) return
+      if (this.pointerOverRemote) this.pointerOverRemote = false
+      this.pendingMove = null
     },
     onViewerMouseDown(event) {
+      if (event.target?.closest?.('.fullscreen-scale-switch')) return
       if (!this.controlEnabled || !this.desktopActive) return
-      const point = this.viewerPoint(event)
-      if (!point) return
+      this.viewerMetrics = null
+      const point = this.getViewerPoint(event, false)
+      if (!point || !point.inside) return
       event.preventDefault()
       try {
         if (event.currentTarget?.setPointerCapture && Number.isInteger(event.pointerId)) {
@@ -1121,7 +1301,9 @@ export default {
         this.sendInput({ type: 'mouseUp', button: previous, x: point.x, y: point.y })
       }
       this.pressedButton = event.button
-      this.lastRemotePoint = point
+      this.pointerOverRemote = true
+      this.setDragCursorHidden(true)
+      this.lastRemotePoint = { x: point.x, y: point.y }
       this.lastSentPoint = null
       this.sendInput({ type: 'mouseDown', button: event.button, x: point.x, y: point.y })
     },
@@ -1129,8 +1311,15 @@ export default {
       if (this.pressedButton === null) return
       const button = this.pressedButton
       this.pressedButton = null
-      if (!this.desktopActive || !this.controlEnabled) return
-      const point = this.viewerPoint(event) || this.lastRemotePoint
+      this.setDragCursorHidden(false)
+      if (!this.desktopActive || !this.controlEnabled) {
+        this.pointerOverRemote = false
+        return
+      }
+      const point = this.getViewerPoint(event, true) || this.lastRemotePoint || { x: 0, y: 0 }
+      this.pointerOverRemote = Boolean(point?.inside)
+      if (!point) return
+      this.lastRemotePoint = { x: point.x, y: point.y }
       this.sendInput({ type: 'mouseUp', button, x: point.x, y: point.y })
     },
     onViewerWheel(event) {
@@ -1293,7 +1482,7 @@ export default {
       </aside>
 
       <main class="p2p-main">
-        <section class="card remote-settings-card">
+        <section v-if="!activePeer" class="card remote-settings-card">
           <div class="card-header remote-settings-head">
             <div class="remote-settings-title">
               <span class="card-title">远程设置</span>
@@ -1474,18 +1663,41 @@ export default {
               <div
                 ref="viewer"
                 class="screen-viewer"
-                :class="{ controlling: controlEnabled, focused: viewerFocused, 'hide-local-cursor': controlEnabled }"
+                :class="{ controlling: controlEnabled, focused: viewerFocused, 'hide-local-cursor': hideLocalCursor }"
                 tabindex="0"
                 @focus="viewerFocused = true"
                 @blur="viewerFocused = false"
                 @pointermove="onViewerMouseMove"
                 @pointerdown="onViewerMouseDown"
+                @pointerleave="onViewerMouseLeave"
                 @wheel="onViewerWheel"
                 @contextmenu.prevent
               >
                 <span v-if="hasFrame" class="viewer-badge" :class="{ live: controlEnabled }">{{ controlEnabled ? '控制中' : '仅查看' }}</span>
+                <div
+                  v-if="fullscreenMode"
+                  class="fullscreen-scale-switch"
+                  role="group"
+                  aria-label="画面显示模式"
+                  @pointerdown.stop
+                  @pointermove.stop
+                  @pointerrawupdate.stop
+                  @wheel.stop
+                >
+                  <button
+                    v-for="option in scaleModeOptions"
+                    :key="option.value"
+                    class="scale-switch-btn"
+                    :class="{ active: screenScaleMode === option.value }"
+                    type="button"
+                    :title="option.title"
+                    @click.stop="setScreenScaleMode(option.value)"
+                  >
+                    {{ option.label }}
+                  </button>
+                </div>
                 <div ref="screenStage" class="screen-stage" :class="{ hidden: !hasFrame }">
-                  <canvas ref="screenCanvas" class="screen-canvas"></canvas>
+                  <canvas ref="screenCanvas" class="screen-canvas" :class="'scale-' + activeScaleMode"></canvas>
                 </div>
                 <div v-if="!hasFrame" class="screen-placeholder">
                   <span v-if="frameError" class="screen-error">{{ frameError }}</span>
@@ -1496,7 +1708,7 @@ export default {
                 </div>
               </div>
               <div class="muted small desktop-tip">
-                开启控制后点击画面即可操作远程鼠标与键盘，也可以直接操作被控端的 ToAS 工具箱窗口，不会自动最小化。输入事件会通过低延迟长连接实时发送。“原画”档位保留被控端原始分辨率，清晰度最高但占用带宽较大，建议在 5G / 有线局域网下使用。90 / 100 / 120 FPS 需要本机与被控端显示器均支持高刷新率，并建议搭配“流畅”或“均衡”画质。
+                开启控制后点击画面即可操作远程鼠标与键盘，也可以直接操作被控端的 ToAS 工具箱窗口，不会自动最小化。输入事件使用原生 Win32 输入接口并通过低延迟长连接实时发送。“原画”档位保留被控端原始分辨率，清晰度最高但占用带宽较大；在“清晰 / 原画”等高码率档位操作时，会自动临时降低码率与编码帧率以保证鼠标跟手，停止操作后自动恢复。90 / 100 / 120 FPS 需要本机与被控端显示器均支持高刷新率，并建议搭配“流畅”或“均衡”画质。
               </div>
             </div>
           </div>
@@ -1690,11 +1902,27 @@ export default {
   transform: translate(-50%, -8px);
 }
 
+.p2p-page {
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
+  padding: 14px 24px;
+  box-sizing: border-box;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
 .p2p-layout {
+  flex: 1;
+  min-height: 0;
   display: grid;
   grid-template-columns: minmax(0, 25fr) minmax(0, 75fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 14px;
-  align-items: start;
+  align-items: stretch;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .p2p-sidebar {
@@ -1702,8 +1930,9 @@ export default {
   flex-direction: column;
   gap: 14px;
   min-width: 0;
-  height: calc(100vh - 110px);
-  min-height: 460px;
+  height: 100%;
+  max-height: 100%;
+  min-height: 0;
 }
 
 .p2p-device-card {
@@ -1741,6 +1970,13 @@ export default {
   flex-direction: column;
   gap: 14px;
   min-width: 0;
+  min-height: 0;
+  height: 100%;
+  overflow: hidden;
+}
+
+.remote-settings-card {
+  flex: 0 0 auto;
 }
 
 .remote-settings-head {
@@ -2019,8 +2255,10 @@ export default {
 
 /* ---------- 工作区 ---------- */
 .workspace-card {
+  flex: 1 1 auto;
   overflow: hidden;
-  min-height: 540px;
+  min-height: 0;
+  max-height: 100%;
   display: flex;
   flex-direction: column;
 }
@@ -2075,6 +2313,9 @@ export default {
   padding: 14px 16px 16px;
   flex: 1;
   min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .workspace-empty {
@@ -2095,6 +2336,14 @@ export default {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.files-panel > .p2p-empty {
+  flex: 1;
+  min-height: 0;
 }
 
 .files-toolbar {
@@ -2102,6 +2351,7 @@ export default {
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
+  flex: 0 0 auto;
 }
 
 .path-bar {
@@ -2132,6 +2382,7 @@ export default {
   display: flex;
   flex-direction: column;
   gap: 6px;
+  flex: 0 0 auto;
   padding: 9px 11px;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
@@ -2180,6 +2431,7 @@ export default {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
+  flex: 0 0 auto;
   padding: 8px 10px;
   border: 1px solid rgba(22, 163, 74, 0.25);
   border-radius: var(--radius-sm);
@@ -2189,10 +2441,13 @@ export default {
 }
 
 .file-table {
+  flex: 1;
+  min-height: 0;
   border: 1px solid var(--border);
   border-radius: var(--radius-sm);
-  overflow: auto;
-  max-height: 460px;
+  overflow-y: auto;
+  overflow-x: hidden;
+  max-height: none;
 }
 
 .file-row {
@@ -2255,6 +2510,7 @@ export default {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+  flex: 0 0 auto;
 }
 
 /* ---------- 远程桌面 ---------- */
@@ -2262,6 +2518,9 @@ export default {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden;
 }
 
 .desktop-toolbar {
@@ -2270,6 +2529,7 @@ export default {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
+  flex: 0 0 auto;
 }
 
 .desktop-info {
@@ -2300,14 +2560,16 @@ export default {
   display: flex;
   align-items: center;
   justify-content: center;
-  min-height: 420px;
-  max-height: 68vh;
+  flex: 1;
+  min-height: 0;
+  max-height: none;
   padding: 10px;
   border: 1px solid var(--border-strong);
   border-radius: var(--radius-sm);
   background: #111827;
-  overflow: auto;
+  overflow: hidden;
   outline: none;
+  box-sizing: border-box;
 }
 
 .screen-viewer.controlling {
@@ -2342,8 +2604,15 @@ export default {
 
 .screen-stage {
   position: relative;
-  display: inline-flex;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
   max-width: 100%;
+  max-height: 100%;
 }
 
 .screen-stage.hidden {
@@ -2353,7 +2622,10 @@ export default {
 .screen-canvas {
   display: block;
   max-width: 100%;
+  max-height: 100%;
+  width: auto;
   height: auto;
+  object-fit: contain;
   user-select: none;
   -webkit-user-drag: none;
 }
@@ -2380,6 +2652,7 @@ export default {
 
 .desktop-tip {
   line-height: 1.5;
+  flex: 0 0 auto;
 }
 
 .form-row {
@@ -2445,8 +2718,8 @@ export default {
 .p2p-page.fullscreen-mode {
   width: 100%;
   max-width: none;
-  height: 100vh;
-  max-height: 100vh;
+  height: 100%;
+  max-height: 100%;
   padding: 8px 10px;
   gap: 0;
   overflow: hidden;
@@ -2482,6 +2755,7 @@ export default {
 .p2p-page.fullscreen-mode .workspace-card {
   flex: 1;
   height: 100%;
+  max-height: none;
   min-height: 0;
 }
 
@@ -2491,6 +2765,7 @@ export default {
   flex: 1;
   min-height: 0;
   padding: 8px;
+  overflow: hidden;
 }
 
 .p2p-page.fullscreen-mode .desktop-panel {
@@ -2520,6 +2795,71 @@ export default {
   max-width: 100%;
 }
 
+.p2p-page.fullscreen-mode .screen-canvas.scale-fit {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.p2p-page.fullscreen-mode .screen-canvas.scale-fill {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: fill;
+}
+
+.p2p-page.fullscreen-mode .screen-canvas.scale-actual {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: 100%;
+  object-fit: contain;
+}
+
+.fullscreen-scale-switch {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.78);
+  backdrop-filter: blur(6px);
+  cursor: default;
+}
+
+.scale-switch-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: #cbd5e1;
+  font-size: 12px;
+  line-height: 24px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background var(--transition), color var(--transition);
+}
+
+.scale-switch-btn:hover {
+  background: rgba(255, 255, 255, 0.12);
+  color: #fff;
+}
+
+.scale-switch-btn.active {
+  background: var(--primary);
+  color: #fff;
+  font-weight: 600;
+}
+
 /* ---------- 远程桌面专注布局 ---------- */
 .p2p-page.desktop-mode:not(.fullscreen-mode) .p2p-layout {
   grid-template-columns: minmax(0, 22fr) minmax(0, 78fr);
@@ -2530,8 +2870,10 @@ export default {
 }
 
 .p2p-page.desktop-mode:not(.fullscreen-mode) .workspace-card {
-  height: calc(100vh - 110px);
-  min-height: 460px;
+  flex: 1 1 auto;
+  height: auto;
+  max-height: 100%;
+  min-height: 0;
 }
 
 .p2p-page.desktop-mode:not(.fullscreen-mode) .workspace-body {
@@ -2539,6 +2881,7 @@ export default {
   flex-direction: column;
   flex: 1;
   min-height: 0;
+  overflow: hidden;
 }
 
 .p2p-page.desktop-mode:not(.fullscreen-mode) .desktop-panel {
@@ -2573,10 +2916,20 @@ export default {
 @media (max-width: 720px) {
   .p2p-layout {
     grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto;
   }
 
   .p2p-sidebar {
     height: 560px;
+  }
+
+  .p2p-main {
+    height: auto;
+    overflow: visible;
+  }
+
+  .workspace-card {
+    min-height: 460px;
   }
 
   .p2p-page.desktop-mode:not(.fullscreen-mode) .p2p-layout {
@@ -2589,10 +2942,6 @@ export default {
 
   .p2p-page.desktop-mode:not(.fullscreen-mode) .workspace-card {
     height: auto;
-  }
-
-  .workspace-card {
-    min-height: 460px;
   }
 
   .workspace-empty {
