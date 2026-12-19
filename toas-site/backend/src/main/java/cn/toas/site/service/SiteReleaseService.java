@@ -19,6 +19,14 @@ public class SiteReleaseService {
 
     private static final Pattern VERSION_PATTERN = Pattern.compile("^[vV]?(\\d+(?:\\.\\d+)*)(.*)$");
 
+    private static boolean isLegacy128BClient(String currentVersion) {
+        String normalized = String.valueOf(currentVersion == null ? "" : currentVersion).trim().toLowerCase();
+        if (normalized.startsWith("v")) {
+            normalized = normalized.substring(1);
+        }
+        return "1.2.8b".equals(normalized) || "1.2.8-b".equals(normalized);
+    }
+
     private final SiteReleaseRepository repository;
     private final SiteConfigRepository configRepository;
 
@@ -78,11 +86,17 @@ public class SiteReleaseService {
         boolean hasUpdate = parsedCurrent == null
                 ? !latest.versionName().equalsIgnoreCase(current)
                 : compareVersions(latest.versionName(), current) > 0;
+        // 1.2.8b 客户端只解析三段版本号，会把四段版本 1.2.8.1b 误判为更旧并删除已下载更新包；
+        // 对该旧版本返回兼容版本别名，保证自动更新流程可以正常进入安装。
+        String responseVersion = latest.versionName();
+        if (isLegacy128BClient(current) && compareVersions(latest.versionName(), current) > 0) {
+            responseVersion = "v1.2.8b.1";
+        }
         Map<String, Object> result = new java.util.LinkedHashMap<>();
         result.put("ok", true);
         result.put("currentVersion", current);
-        result.put("latestVersion", latest.versionName());
-        result.put("version", latest.versionName());
+        result.put("latestVersion", responseVersion);
+        result.put("version", responseVersion);
         result.put("versionTitle", latest.versionTitle());
         result.put("releaseDate", latest.releaseDate());
         result.put("date", latest.releaseDate());
