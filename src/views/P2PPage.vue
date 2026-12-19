@@ -174,8 +174,6 @@ export default {
     this.videoLastSeq = 0
     this.videoWaitingKeyframe = true
     this.videoTimestamp = 0
-    this.pendingVideoFrame = null
-    this.videoDrawRaf = 0
     this.screenCtx = null
     this.screenCtxCanvas = null
     this.lastScreenFrameAt = 0
@@ -875,18 +873,6 @@ export default {
       this.handleVideoChunk(payload)
     },
     resetVideoDecoder() {
-      if (this.videoDrawRaf) {
-        cancelAnimationFrame(this.videoDrawRaf)
-        this.videoDrawRaf = 0
-      }
-      if (this.pendingVideoFrame) {
-        try {
-          this.pendingVideoFrame.close()
-        } catch {
-          // 忽略
-        }
-        this.pendingVideoFrame = null
-      }
       if (this.videoDecoder) {
         try {
           this.videoDecoder.close()
@@ -917,17 +903,8 @@ export default {
             }
             return
           }
-          // 只保留最新一帧，由 requestAnimationFrame 与屏幕刷新对齐绘制
-          const previous = this.pendingVideoFrame
-          this.pendingVideoFrame = frame
-          if (previous) {
-            try {
-              previous.close()
-            } catch {
-              // 忽略
-            }
-          }
-          this.scheduleVideoFrameDraw()
+          // 解码完成后立即绘制，减少等待下一帧刷新带来的额外延迟
+          this.drawVideoFrame(frame)
         },
         error: () => {
           if (this.videoDecoder !== decoder) return
@@ -1043,19 +1020,9 @@ export default {
       }
       return this.screenCtx
     },
-    scheduleVideoFrameDraw() {
-      if (this.videoDrawRaf) return
-      this.videoDrawRaf = requestAnimationFrame(() => {
-        this.videoDrawRaf = 0
-        this.drawPendingVideoFrame()
-      })
-    },
-    drawPendingVideoFrame() {
-      const frame = this.pendingVideoFrame
-      this.pendingVideoFrame = null
-      if (!frame) return
+    drawVideoFrame(frame) {
       try {
-        if (!this.desktopActive) return
+        if (!this.desktopActive || !frame) return
         const canvas = this.$refs.screenCanvas
         if (!canvas) return
         const fw = frame.displayWidth || this.videoDecoderWidth
@@ -1077,7 +1044,7 @@ export default {
         // 忽略单帧绘制异常
       } finally {
         try {
-          frame.close()
+          frame?.close()
         } catch {
           // 忽略
         }
@@ -1112,7 +1079,7 @@ export default {
       this.pendingMove = point
       this.lastRemotePoint = point
       if (this.moveTimer) return
-      const wait = Math.max(0, 8 - (Date.now() - this.lastMoveAt))
+      const wait = Math.max(0, 4 - (Date.now() - this.lastMoveAt))
       this.moveTimer = setTimeout(() => {
         this.moveTimer = null
         this.lastMoveAt = Date.now()
@@ -1529,7 +1496,7 @@ export default {
                 </div>
               </div>
               <div class="muted small desktop-tip">
-                开启控制后点击画面即可操作远程鼠标与键盘；为免遮挡，被控端 ToAS 窗口会在远程点击或输入时自动最小化，退出后自动恢复。“原画”档位保留被控端原始分辨率，清晰度最高但占用带宽较大，建议在 5G / 有线局域网下使用。90 / 100 / 120 FPS 需要本机与被控端显示器均支持高刷新率，并建议搭配“流畅”或“均衡”画质。
+                开启控制后点击画面即可操作远程鼠标与键盘，也可以直接操作被控端的 ToAS 工具箱窗口，不会自动最小化。输入事件会通过低延迟长连接实时发送。“原画”档位保留被控端原始分辨率，清晰度最高但占用带宽较大，建议在 5G / 有线局域网下使用。90 / 100 / 120 FPS 需要本机与被控端显示器均支持高刷新率，并建议搭配“流畅”或“均衡”画质。
               </div>
             </div>
           </div>

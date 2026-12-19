@@ -384,13 +384,15 @@ function startP2P(options = {}) {
   const pressedButtons = new Set()
   // 远端输入批量队列（保证顺序并合并连续的鼠标移动）
   const inputQueues = new Map()
+  // 低延迟输入长连接：控制端持续发送 NDJSON 输入事件
+  const inputStreams = new Map()
+  const inputStreamBackoff = new Map()
+  const inputStreamUnsupported = new Set()
+  // 被控端当前活跃的输入流
+  const activeInputStreams = new Set()
   // 控制端画面流连接
   const screenStreamClients = new Map()
   let screenStreamClientSeq = 0
-  // 被控端自动最小化与恢复
-  let minimizedForRemoteControl = false
-  let lastRemoteInputAt = 0
-  let restoreWindowTimer = null
   let lastInputWarningAt = 0
 
   function localAnnounce() {
@@ -1201,69 +1203,6 @@ function startP2P(options = {}) {
     pressedKeys.clear()
   }
 
-  function restoreControllerWindow() {
-    if (restoreWindowTimer) {
-      clearTimeout(restoreWindowTimer)
-      restoreWindowTimer = null
-    }
-    if (!minimizedForRemoteControl) return
-    minimizedForRemoteControl = false
-    const win = getWindow()
-    if (win && !win.isDestroyed()) {
-      try {
-        win.restore()
-        win.show()
-      } catch {
-        // 忽略
-      }
-    }
-  }
-
-  function scheduleRestoreControllerWindow() {
-    if (!minimizedForRemoteControl) return
-    if (restoreWindowTimer) {
-      clearTimeout(restoreWindowTimer)
-      restoreWindowTimer = null
-    }
-    restoreWindowTimer = setTimeout(() => {
-      restoreWindowTimer = null
-      if (!minimizedForRemoteControl) return
-      if (screenStreams.size > 0) return
-      if (Date.now() - lastRemoteInputAt < 3000) {
-        scheduleRestoreControllerWindow()
-        return
-      }
-      restoreControllerWindow()
-    }, 2500)
-  }
-
-  // 被控端 ToAS 窗口若位于最前会拦截注入的鼠标/键盘事件，此时自动最小化让输入落到实际桌面程序
-  function minimizeControllerWindowForInput(pointDip) {
-    const win = getWindow()
-    if (!win || win.isDestroyed()) return false
-    try {
-      if (win.isMinimized() || !win.isVisible()) return false
-      let shouldMinimize = win.isFocused()
-      if (!shouldMinimize && pointDip) {
-        const bounds = win.getBounds()
-        if (
-          pointDip.x >= bounds.x &&
-          pointDip.x <= bounds.x + bounds.width &&
-          pointDip.y >= bounds.y &&
-          pointDip.y <= bounds.y + bounds.height
-        ) {
-          shouldMinimize = true
-        }
-      }
-      if (!shouldMinimize) return false
-      win.minimize()
-      minimizedForRemoteControl = true
-      return true
-    } catch {
-      return false
-    }
-  }
-
   const inputDisplayMetricsCache = new Map()
 
   function getInputDisplayMetrics(displayIndex) {
@@ -1310,19 +1249,13 @@ function startP2P(options = {}) {
       releaseAllInputs()
       return
     }
-    lastRemoteInputAt = Date.now()
     if (event.type === 'mouseMove' || event.type === 'mouseDown' || event.type === 'mouseUp') {
       const nx = Number(event.x)
       const ny = Number(event.y)
       if (!Number.isFinite(nx) || !Number.isFinite(ny)) return
       const clampedX = Math.min(1, Math.max(0, nx))
       const clampedY = Math.min(1, Math.max(0, ny))
-      const { bounds, size, rect } = getInputDisplayMetrics(displayIndex)
-      const dipX = Math.round(bounds.x + clampedX * size.width)
-      const dipY = Math.round(bounds.y + clampedY * size.height)
-      if (event.type === 'mouseDown') {
-        minimizeControllerWindowForInput({ x: dipX, y: dipY })
-      }
+      const { rect } = getInputDisplayMetrics(displayIndex)
       const pointX = Math.round(rect.x + clampedX * rect.width)
       const pointY = Math.round(rect.y + clampedY * rect.height)
       sendInputLine(`move ${pointX} ${pointY}`)
@@ -1349,7 +1282,6 @@ function startP2P(options = {}) {
       const vk = resolveVirtualKey(event)
       if (!vk) return
       if (event.type === 'keyDown') {
-        minimizeControllerWindowForInput(null)
         pressedKeys.add(vk)
         sendInputLine(`keydown ${vk}`)
       } else {
@@ -1361,7 +1293,6 @@ function startP2P(options = {}) {
     if (event.type === 'keydown') {
       const vk = resolveVirtualKey(event)
       if (!vk) return
-      minimizeControllerWindowForInput(null)
       let mods = 0
       if (event.ctrlKey) mods |= 1
       if (event.altKey) mods |= 2
@@ -1371,12 +1302,14 @@ function startP2P(options = {}) {
     }
   }
 
-  function buildStreamPacket(header, jpeg) {
+  function buildStreamPacket(header, payload) {
     const headerBuffer = Buffer.from(JSON.stringify(header), 'utf8')
-    const prefix = Buffer.alloc(4)
-    prefix.writeUInt32BE(headerBuffer.length, 0)
-    if (!jpeg || !jpeg.length) return Buffer.concat([prefix, headerBuffer])
-    return Buffer.concat([prefix, headerBuffer, jpeg])
+    const payloadLength = payload && payload.length ? payload.length : 0
+    const packet = Buffer.allocUnsafe(4 + headerBuffer.length + payloadLength)
+    packet.writeUInt32BE(headerBuffer.length, 0)
+    headerBuffer.copy(packet, 4)
+    if (payloadLength) payload.copy(packet, 4 + headerBuffer.length)
+    return packet
   }
 
   function removeScreenStream(subscriber) {
@@ -1414,6 +1347,7 @@ function startP2P(options = {}) {
       qualityOption: url.searchParams.get('quality'),
       maxFps: fpsOption,
       waitKeyframe: true,
+      lastKeyframeRequestAt: 0,
       closed: false
     }
     screenStreams.add(subscriber)
@@ -1421,17 +1355,12 @@ function startP2P(options = {}) {
       // 已有采集会话时新加入的观看端立即请求关键帧，避免等待周期关键帧
       setTimeout(() => requestScreenCaptureKeyframe(), 0)
     }
-    if (restoreWindowTimer) {
-      clearTimeout(restoreWindowTimer)
-      restoreWindowTimer = null
-    }
     const cleanup = () => {
       if (subscriber.closed) return
       subscriber.closed = true
       screenStreams.delete(subscriber)
       if (!screenStreams.size) {
         stopScreenCaptureSession()
-        scheduleRestoreControllerWindow()
       } else {
         scheduleScreenCaptureSync()
       }
@@ -1471,10 +1400,19 @@ function startP2P(options = {}) {
     if (closedAny) {
       if (!screenStreams.size) {
         stopScreenCaptureSession()
-        scheduleRestoreControllerWindow()
       } else {
         scheduleScreenCaptureSync()
       }
+    }
+  }
+
+  function closeActiveInputStreamsForToken(token, message) {
+    const key = String(token || '')
+    const text = message || '访问授权已撤销，请重新连接'
+    for (const item of [...activeInputStreams]) {
+      if (!item || item.closed) continue
+      if (key && item.token !== key) continue
+      item.close(text)
     }
   }
 
@@ -1482,9 +1420,10 @@ function startP2P(options = {}) {
     const key = String(token || '')
     if (!key || !incomingTokens.has(key)) return false
     incomingTokens.delete(key)
-    closeScreenStreamsForToken(key, message || '访问授权已撤销，请重新连接')
+    const text = message || '访问授权已撤销，请重新连接'
+    closeScreenStreamsForToken(key, text)
+    closeActiveInputStreamsForToken(key, text)
     releaseAllInputs()
-    if (!screenStreams.size) restoreControllerWindow()
     emitUpdatedSoon()
     return true
   }
@@ -1612,7 +1551,6 @@ function startP2P(options = {}) {
         // 忽略
       }
     }
-    scheduleRestoreControllerWindow()
   }
 
   function requestScreenCaptureKeyframe() {
@@ -1783,7 +1721,13 @@ function startP2P(options = {}) {
       screenCaptureStartTimer = null
     }
     const config = screenCaptureConfig
-    const data = Buffer.isBuffer(payload.data) ? payload.data : Buffer.from(payload.data || [])
+    let data
+    if (Buffer.isBuffer(payload.data)) data = payload.data
+    else if (payload.data instanceof Uint8Array) {
+      data = Buffer.from(payload.data.buffer, payload.data.byteOffset, payload.data.byteLength)
+    } else {
+      data = Buffer.from(payload.data || [])
+    }
     if (!data.length) return
     const isKey = Boolean(payload.key)
     const seq = ++screenStreamSeq
@@ -1807,13 +1751,23 @@ function startP2P(options = {}) {
       if (subscriber.displayIndex !== undefined && subscriber.displayIndex !== config.displayIndex) continue
       if (subscriber.waitKeyframe && !isKey) continue
       const buffered = Number(subscriber.res.writableLength) || 0
-      if (!isKey && buffered > 524288) {
-        subscriber.waitKeyframe = true
-        requestScreenCaptureKeyframe()
-        continue
+      if (!isKey) {
+        if (subscriber.waitKeyframe) continue
+        if (buffered > 131072) {
+          subscriber.waitKeyframe = true
+          const now = Date.now()
+          if (now - (subscriber.lastKeyframeRequestAt || 0) > 800) {
+            subscriber.lastKeyframeRequestAt = now
+            requestScreenCaptureKeyframe()
+          }
+          continue
+        }
+      } else {
+        // 关键帧体积较大，队列压力很高时先跳过，等待队列排空后的关键帧
+        if (buffered > 1048576) continue
+        subscriber.waitKeyframe = false
       }
       if (buffered > 2097152) continue
-      if (isKey) subscriber.waitKeyframe = false
       try {
         subscriber.res.write(packet)
       } catch {
@@ -1827,6 +1781,101 @@ function startP2P(options = {}) {
     if (!screenCaptureWindow || event.sender !== screenCaptureWindow.webContents) return
     if (!payload || String(payload.captureId || '') !== activeCaptureId) return
     handleScreenCaptureFailure(String(payload.message || '屏幕采集失败'))
+  }
+
+  function handleInputStream(req, res, token) {
+    const tokenKey = String(token || '')
+    let buffer = ''
+    let closed = false
+    const item = {
+      token: tokenKey,
+      req,
+      res,
+      closed: false,
+      close: () => cleanup(true)
+    }
+    const cleanup = (destroyRequest) => {
+      if (closed) return
+      closed = true
+      item.closed = true
+      activeInputStreams.delete(item)
+      if (!activeInputStreams.size) releaseAllInputs()
+      try {
+        if (!res.writableEnded) res.end()
+      } catch {
+        // 忽略
+      }
+      if (destroyRequest) {
+        try {
+          if (!req.destroyed) req.destroy()
+        } catch {
+          // 忽略
+        }
+      }
+    }
+    activeInputStreams.add(item)
+    try {
+      req.socket?.setNoDelay?.(true)
+      req.socket?.setKeepAlive?.(true, 5000)
+      req.socket?.setTimeout?.(0)
+    } catch {
+      // 忽略
+    }
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff',
+      Connection: 'keep-alive'
+    })
+    try {
+      res.flushHeaders()
+    } catch {
+      // 忽略
+    }
+    const processLine = (line) => {
+      const text = String(line || '').trim()
+      if (!text) return
+      let payload
+      try {
+        payload = JSON.parse(text)
+      } catch {
+        return
+      }
+      if (!payload || typeof payload !== 'object') return
+      const hasItemDisplay = payload.displayIndex !== undefined && payload.displayIndex !== null
+      const itemDisplay =
+        hasItemDisplay && Number.isInteger(Number(payload.displayIndex))
+          ? Number(payload.displayIndex)
+          : undefined
+      applyLocalInput(payload, itemDisplay)
+    }
+    req.on('data', (chunk) => {
+      if (closed) return
+      if (!incomingTokens.has(tokenKey)) {
+        cleanup(true)
+        return
+      }
+      buffer += chunk.toString('utf8')
+      if (buffer.length > MAX_JSON_BODY) {
+        buffer = ''
+        cleanup(true)
+        return
+      }
+      let idx
+      while ((idx = buffer.indexOf('\n')) >= 0) {
+        const line = buffer.slice(0, idx)
+        buffer = buffer.slice(idx + 1)
+        processLine(line)
+      }
+    })
+    req.on('end', () => {
+      if (buffer.trim()) processLine(buffer)
+      cleanup(false)
+    })
+    req.on('aborted', () => cleanup(true))
+    req.on('error', () => cleanup(true))
+    res.on('close', () => cleanup(true))
+    res.on('error', () => cleanup(true))
   }
 
   async function handleHttpRequest(req, res) {
@@ -1884,6 +1933,10 @@ function startP2P(options = {}) {
           ok: true,
           active: Boolean(activeCaptureId)
         })
+        return
+      }
+      if (pathname === '/api/p2p/input-stream' && req.method === 'POST') {
+        handleInputStream(req, res, token)
         return
       }
       if (pathname === '/api/p2p/input' && req.method === 'POST') {
@@ -2056,6 +2109,12 @@ function startP2P(options = {}) {
         })
       })
       httpServer = server
+      // 输入长连接需要长期保持，禁用请求超时
+      try {
+        server.requestTimeout = 0
+      } catch {
+        // 忽略
+      }
       const listen = (port) => {
         server.once('error', (error) => {
           if (error.code === 'EADDRINUSE' && port !== 0) {
@@ -2204,9 +2263,40 @@ function startP2P(options = {}) {
     inputProcess = null
   }
 
+  function closeInputStream(peerId) {
+    const id = String(peerId || '')
+    if (!id) return
+    const item = inputStreams.get(id)
+    if (!item) return
+    inputStreams.delete(id)
+    item.closed = true
+    item.ready = false
+    try {
+      item.req?.destroy()
+    } catch {
+      // 忽略
+    }
+    try {
+      item.res?.destroy()
+    } catch {
+      // 忽略
+    }
+  }
+
   function clearInputQueue(peerId) {
-    if (peerId) inputQueues.delete(String(peerId))
-    else inputQueues.clear()
+    if (peerId) {
+      const id = String(peerId)
+      inputQueues.delete(id)
+      closeInputStream(id)
+      inputStreamBackoff.delete(id)
+      inputStreamUnsupported.delete(id)
+    } else {
+      for (const id of [...inputStreams.keys()]) closeInputStream(id)
+      inputStreams.clear()
+      inputQueues.clear()
+      inputStreamBackoff.clear()
+      inputStreamUnsupported.clear()
+    }
   }
 
   function notifyInputWarning(message) {
@@ -2216,16 +2306,18 @@ function startP2P(options = {}) {
     sendToRenderers('p2p:input-warning', { message })
   }
 
-  function enqueueRemoteInput(peerId, inputEvent) {
-    if (!inputEvent || typeof inputEvent !== 'object') return
-    const id = String(peerId || '')
-    const peer = peers.get(id)
-    const token = outgoingTokens.get(id)
-    if (!peer || !token) {
-      if (inputEvent.type !== 'reset') notifyInputWarning('输入未发送：尚未获得授权或对方已离线')
-      return
+  function writeInputStreamEvent(item, inputEvent) {
+    if (!item || item.closed || !item.req || item.req.destroyed || item.req.writableEnded) return false
+    try {
+      item.req.write(`${JSON.stringify(inputEvent)}\n`)
+      return true
+    } catch {
+      return false
     }
-    prewarmInputProcess()
+  }
+
+  function enqueueBatchInput(peerId, inputEvent) {
+    const id = String(peerId || '')
     let queue = inputQueues.get(id)
     if (!queue) {
       queue = { items: [], sending: false }
@@ -2243,6 +2335,155 @@ function startP2P(options = {}) {
       queue.items.push(inputEvent)
     }
     if (!queue.sending) flushInputQueue(id)
+  }
+
+  function ensureInputStream(peerId) {
+    const id = String(peerId || '')
+    if (!id || inputStreamUnsupported.has(id)) return null
+    const existing = inputStreams.get(id)
+    if (existing && !existing.closed) return existing
+    if ((inputStreamBackoff.get(id) || 0) > Date.now()) return null
+    const peer = peers.get(id)
+    const token = outgoingTokens.get(id)
+    if (!peer || !token) return null
+    const item = {
+      req: null,
+      res: null,
+      ready: false,
+      closed: false,
+      pending: [],
+      token,
+      fail: null
+    }
+    inputStreams.set(id, item)
+    const handleFailure = (markUnsupported, invalidate, extraEvent) => {
+      if (item.closed) return
+      item.closed = true
+      item.ready = false
+      if (inputStreams.get(id) === item) inputStreams.delete(id)
+      const pending = item.pending.splice(0)
+      if (extraEvent) pending.push(extraEvent)
+      try {
+        item.req?.destroy()
+      } catch {
+        // 忽略
+      }
+      try {
+        item.res?.destroy()
+      } catch {
+        // 忽略
+      }
+      if (markUnsupported) inputStreamUnsupported.add(id)
+      else inputStreamBackoff.set(id, Date.now() + 1500)
+      if (invalidate) {
+        setTimeout(() => invalidateOutgoingSession(id, '访问授权已失效，请重新连接'), 0)
+        return
+      }
+      if (pending.length && outgoingTokens.get(id) && peers.get(id)) {
+        for (const ev of pending) enqueueBatchInput(id, ev)
+      }
+    }
+    item.fail = (extraEvent) => handleFailure(false, false, extraEvent)
+    let req
+    try {
+      req = http.request(
+        {
+          host: peer.ip,
+          port: peer.port,
+          path: '/api/p2p/input-stream',
+          method: 'POST',
+          agent: false,
+          headers: {
+            'x-toas-p2p': PROTOCOL_HEADER,
+            'x-toas-token': token,
+            'Content-Type': 'application/x-ndjson',
+            Accept: 'application/json',
+            Connection: 'keep-alive',
+            'Transfer-Encoding': 'chunked'
+          }
+        },
+        (res) => {
+          item.res = res
+          if (res.statusCode !== 200) {
+            res.resume()
+            handleFailure(
+              res.statusCode === 400 || res.statusCode === 404 || res.statusCode === 405,
+              res.statusCode === 403,
+              null
+            )
+            return
+          }
+          res.on('data', () => {})
+          res.on('end', () => handleFailure(false, false, null))
+          res.on('close', () => handleFailure(false, false, null))
+          res.on('error', () => handleFailure(false, false, null))
+          if (item.closed) return
+          item.ready = true
+          // 服务端已接受流式输入，之前写入的事件已确认送达，无需再回退批量发送
+          item.pending.length = 0
+        }
+      )
+    } catch {
+      inputStreams.delete(id)
+      item.closed = true
+      inputStreamBackoff.set(id, Date.now() + 1500)
+      return null
+    }
+    req.on('socket', (socket) => {
+      try {
+        socket.setNoDelay(true)
+        socket.setKeepAlive(true, 5000)
+      } catch {
+        // 忽略
+      }
+    })
+    req.on('error', () => handleFailure(false, false, null))
+    req.on('close', () => {
+      if (!item.closed && !item.ready) handleFailure(false, false, null)
+    })
+    item.req = req
+    try {
+      req.flushHeaders()
+    } catch {
+      // 忽略
+    }
+    return item
+  }
+
+  function enqueueRemoteInput(peerId, inputEvent) {
+    if (!inputEvent || typeof inputEvent !== 'object') return
+    const id = String(peerId || '')
+    const peer = peers.get(id)
+    const token = outgoingTokens.get(id)
+    if (!peer || !token) {
+      if (inputEvent.type !== 'reset') notifyInputWarning('输入未发送：尚未获得授权或对方已离线')
+      return
+    }
+    prewarmInputProcess()
+    const stream = ensureInputStream(id)
+    if (stream) {
+      if (!stream.ready) {
+        const pending = stream.pending
+        const last = pending[pending.length - 1]
+        if (
+          last &&
+          last.type === 'mouseMove' &&
+          inputEvent.type === 'mouseMove' &&
+          last.displayIndex === inputEvent.displayIndex
+        ) {
+          pending[pending.length - 1] = inputEvent
+        } else if (pending.length < 128) {
+          pending.push(inputEvent)
+        } else {
+          const idx = pending.findIndex((ev) => ev.type === 'mouseMove')
+          if (idx >= 0) pending[idx] = inputEvent
+        }
+      }
+      if (writeInputStreamEvent(stream, inputEvent)) return
+      stream.fail?.(stream.ready ? inputEvent : null)
+      return
+    }
+    enqueueBatchInput(id, inputEvent)
   }
 
   async function flushInputQueue(peerId) {
@@ -2472,7 +2713,7 @@ function startP2P(options = {}) {
                 }
                 const size = Math.max(0, Number(header?.size) || 0)
                 if (pending.length < 4 + headerLen + size) break
-                const payloadBuffer = Buffer.from(pending.subarray(4 + headerLen, 4 + headerLen + size))
+                const payloadBuffer = pending.subarray(4 + headerLen, 4 + headerLen + size)
                 pending = pending.subarray(4 + headerLen + size)
                 if (!sender.isDestroyed()) {
                   try {
@@ -2767,10 +3008,6 @@ function startP2P(options = {}) {
       clearInterval(cloudTimer)
       cloudTimer = null
     }
-    if (restoreWindowTimer) {
-      clearTimeout(restoreWindowTimer)
-      restoreWindowTimer = null
-    }
     try {
       udpSocket?.close()
     } catch {
@@ -2788,6 +3025,7 @@ function startP2P(options = {}) {
     } catch {
       // 忽略
     }
+    closeActiveInputStreamsForToken('', '服务已停止')
     for (const subscriber of [...screenStreams]) {
       removeScreenStream(subscriber)
     }
@@ -2814,7 +3052,7 @@ function startP2P(options = {}) {
     stopRendererScreenStreams()
     releaseAllInputs()
     stopInputProcess()
-    inputQueues.clear()
+    clearInputQueue()
     for (const item of [...pendingConfirmations.values()]) {
       item.finish(false)
     }
