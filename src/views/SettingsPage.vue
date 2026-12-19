@@ -810,7 +810,7 @@ export default {
     <section class="card setting-card">
       <div class="card-header">
         <span class="card-title">软件更新</span>
-        <span class="badge" :class="{ success: pendingUpdate }">当前 v{{ info?.appVersion || '1.2.6b' }}</span>
+        <span class="badge" :class="{ success: pendingUpdate }">当前 v{{ info?.appVersion || '1.2.7b' }}</span>
       </div>
       <div class="card-body setting-body">
         <div class="setting-row">
@@ -917,7 +917,7 @@ export default {
 
         <div class="about-row">
           <div class="muted small">
-            ToAS工具箱 v{{ info?.appVersion || '1.2.6b' }} · Electron {{ info?.electron || '—' }} · Chromium {{ info?.chrome || '—' }}
+            ToAS工具箱 v{{ info?.appVersion || '1.2.7b' }} · Electron {{ info?.electron || '—' }} · Chromium {{ info?.chrome || '—' }}
           </div>
           <button class="btn" type="button" @click="$emit('show-about')">关于</button>
         </div>

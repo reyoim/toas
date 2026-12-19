@@ -1,7 +1,7 @@
 const { app, BrowserWindow, ipcMain, Menu, dialog, shell, screen, desktopCapturer, Notification, clipboard, Tray, globalShortcut, nativeImage } = require('electron')
 const crypto = require('node:crypto')
 const { Worker } = require('node:worker_threads')
-const { execFile, execFileSync, spawn } = require('node:child_process')
+const { execFile, execFileSync, spawn, spawnSync } = require('node:child_process')
 const http = require('node:http')
 const https = require('node:https')
 const net = require('node:net')
@@ -3702,6 +3702,10 @@ function getUpdateLogFile() {
   return path.join(getUpdateDir(), 'update-install.log')
 }
 
+function getUpdateJobFile() {
+  return path.join(getUpdateDir(), 'update-job.json')
+}
+
 function clearUpdateResult() {
   try {
     const file = getUpdateResultFile()
@@ -4186,37 +4190,48 @@ function isPackagedInstall() {
 function buildUpdateHelperScript() {
   return [
     "$ErrorActionPreference = 'Stop'",
-    '$logFile = $env:TOAS_UPDATE_LOG',
-    "function Write-Log([string]$message) {",
+    "$ProgressPreference = 'SilentlyContinue'",
+    '$jobFile = Join-Path $PSScriptRoot "update-job.json"',
+    '$job = $null',
+    'try { $job = Get-Content -LiteralPath $jobFile -Raw -Encoding UTF8 | ConvertFrom-Json } catch {}',
+    'if (-not $job) { exit 1 }',
+    '$logFile = [string]$job.logPath',
+    'function Write-Log([string]$message) {',
     '  try { Add-Content -LiteralPath $logFile -Value ("[" + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "] " + $message) -Encoding UTF8 } catch {}',
     '}',
     'function Write-Result([string]$status, [string]$code, [string]$message) {',
     '  try {',
     '    $payload = [ordered]@{',
     '      status = $status',
-    '      version = $env:TOAS_UPDATE_VERSION',
-    '      oldVersion = $env:TOAS_UPDATE_OLD_VERSION',
+    '      version = [string]$job.version',
+    '      oldVersion = [string]$job.oldVersion',
     '      code = $code',
     '      message = $message',
-    '      installerPath = $env:TOAS_UPDATE_INSTALLER',
+    '      installerPath = [string]$job.installerPath',
     '      updatedAt = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()',
     '    }',
     '    $json = $payload | ConvertTo-Json -Compress',
-    '    [System.IO.File]::WriteAllText($env:TOAS_UPDATE_RESULT, $json, (New-Object System.Text.UTF8Encoding($false)))',
+    '    [System.IO.File]::WriteAllText([string]$job.resultPath, $json, (New-Object System.Text.UTF8Encoding($false)))',
     '  } catch {}',
     '}',
     'function Start-OldApp {',
     '  try {',
-    '    if ($env:TOAS_UPDATE_EXE -and (Test-Path -LiteralPath $env:TOAS_UPDATE_EXE)) {',
-    '      Start-Process -FilePath $env:TOAS_UPDATE_EXE',
+    '    $oldExe = [string]$job.exePath',
+    '    if ($oldExe -and (Test-Path -LiteralPath $oldExe)) {',
+    '      Start-Process -FilePath $oldExe',
     '    }',
+    '  } catch {}',
+    '}',
+    'function Remove-UpdateTask {',
+    '  try {',
+    '    if ($job.taskName) { & schtasks.exe /Delete /TN ([string]$job.taskName) /F *> $null }',
     '  } catch {}',
     '}',
     "try {",
     '  Set-Content -LiteralPath $logFile -Value ("[" + (Get-Date -Format "yyyy-MM-dd HH:mm:ss") + "] helper started") -Encoding UTF8',
     "  Write-Result 'installing' 'STARTED' 'Update helper started'",
     '  $parentPid = 0',
-    '  [void][int]::TryParse($env:TOAS_UPDATE_PID, [ref]$parentPid)',
+    '  [void][int]::TryParse([string]$job.parentPid, [ref]$parentPid)',
     '  if ($parentPid -gt 0) { Wait-Process -Id $parentPid -Timeout 45 -ErrorAction SilentlyContinue }',
     '  Start-Sleep -Milliseconds 900',
     '  Write-Log "parent wait finished"',
@@ -4230,16 +4245,23 @@ function buildUpdateHelperScript() {
     "    $left | Stop-Process -Force -ErrorAction SilentlyContinue",
     '    Start-Sleep -Milliseconds 900',
     '  }',
-    '  $installer = $env:TOAS_UPDATE_INSTALLER',
+    '  $installer = [string]$job.installerPath',
     "  if (-not $installer -or -not (Test-Path -LiteralPath $installer)) { throw 'INSTALLER_MISSING' }",
     "  Write-Log ('launching installer: ' + $installer)",
     '  $installerProc = $null',
+    '  $isAdmin = $false',
+    "  try { $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) } catch {}",
     '  try {',
-    "    $installerProc = Start-Process -FilePath $installer -ArgumentList '/S' -Verb RunAs -PassThru -ErrorAction Stop",
+    '    if ($isAdmin) {',
+    "      $installerProc = Start-Process -FilePath $installer -ArgumentList '/S --updated' -PassThru -ErrorAction Stop",
+    '    } else {',
+    "      $installerProc = Start-Process -FilePath $installer -ArgumentList '/S --updated' -Verb RunAs -PassThru -ErrorAction Stop",
+    '    }',
     '  } catch {',
     "    Write-Log ('elevation failed: ' + $_.Exception.Message)",
     "    Write-Result 'failed' 'ELEVATION_FAILED' $_.Exception.Message",
     '    Start-OldApp',
+    '    Remove-UpdateTask',
     '    exit 1',
     '  }',
     '  if ($installerProc) { $installerProc.WaitForExit() }',
@@ -4249,28 +4271,59 @@ function buildUpdateHelperScript() {
     '  if ($exitCode -ne 0) {',
     "    Write-Result 'failed' ('INSTALLER_EXIT_' + $exitCode) ('Installer exited with code ' + $exitCode)",
     '    Start-OldApp',
+    '    Remove-UpdateTask',
     '    exit 1',
     '  }',
-    '  if (Test-Path -LiteralPath $env:TOAS_UPDATE_PENDING) {',
-    '    Remove-Item -LiteralPath $env:TOAS_UPDATE_PENDING -Force -ErrorAction SilentlyContinue',
+    '  if (Test-Path -LiteralPath ([string]$job.pendingPath)) {',
+    '    Remove-Item -LiteralPath ([string]$job.pendingPath) -Force -ErrorAction SilentlyContinue',
     '  }',
     "  Write-Result 'success' 'OK' 'Update installed'",
     '  Start-Sleep -Milliseconds 1200',
-    '  $targetExe = $env:TOAS_UPDATE_EXE',
+    '  $targetExe = [string]$job.exePath',
     "  if (-not (Test-Path -LiteralPath $targetExe)) {",
     "    $apps = Get-ItemProperty -Path 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*','HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*' -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -like '*ToAS*' -and $_.InstallLocation } | Select-Object -First 1",
     "    if ($apps -and (Test-Path -LiteralPath (Join-Path $apps.InstallLocation 'toas.exe'))) { $targetExe = Join-Path $apps.InstallLocation 'toas.exe' }",
     '  }',
     "  $alreadyRunning = Get-Process -Name 'toas' -ErrorAction SilentlyContinue",
     "  if (-not $alreadyRunning -and $targetExe -and (Test-Path -LiteralPath $targetExe)) { Start-Process -FilePath $targetExe }",
+    '  Remove-UpdateTask',
     '  exit 0',
     '} catch {',
     "  Write-Log ('helper error: ' + $_.Exception.Message)",
     "  Write-Result 'failed' 'HELPER_ERROR' $_.Exception.Message",
     '  Start-OldApp',
+    '  Remove-UpdateTask',
     '  exit 1',
     '}'
   ].join('\n')
+}
+
+function escapePowerShellSingleQuoted(value) {
+  return String(value || '').replace(/'/g, "''")
+}
+
+function launchUpdateTask(helperPath, taskName) {
+  const script = [
+    "$ProgressPreference = 'SilentlyContinue'",
+    `$taskName = '${escapePowerShellSingleQuoted(taskName)}'`,
+    `$helper = '${escapePowerShellSingleQuoted(helperPath)}'`,
+    "$action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File \"' + $helper + '\"')",
+    '$trigger = New-ScheduledTaskTrigger -Once -At ((Get-Date).AddYears(10))',
+    '$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit (New-TimeSpan -Minutes 10) -MultipleInstances IgnoreNew',
+    'Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null',
+    'Start-ScheduledTask -TaskName $taskName'
+  ].join('\n')
+  try {
+    const encoded = Buffer.from(script, 'utf16le').toString('base64')
+    const result = spawnSync(
+      'powershell.exe',
+      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-EncodedCommand', encoded],
+      { windowsHide: true, timeout: 15000, encoding: 'utf8' }
+    )
+    return Boolean(result && result.status === 0)
+  } catch {
+    return false
+  }
 }
 
 function scheduleUpdateInstallation() {
@@ -4282,7 +4335,20 @@ function scheduleUpdateInstallation() {
     const dir = getUpdateDir()
     fs.mkdirSync(dir, { recursive: true })
     const helperPath = path.join(dir, 'install-update.ps1')
+    const taskName = `ToASUpdate_${Date.now()}_${process.pid}`
+    const job = {
+      installerPath: pending.installerPath,
+      pendingPath: getPendingUpdateFile(),
+      resultPath: getUpdateResultFile(),
+      logPath: getUpdateLogFile(),
+      exePath: process.execPath,
+      parentPid: process.pid,
+      version: pending.version,
+      oldVersion: app.getVersion(),
+      taskName
+    }
     fs.writeFileSync(helperPath, buildUpdateHelperScript(), 'utf8')
+    fs.writeFileSync(getUpdateJobFile(), JSON.stringify(job, null, 2), 'utf8')
     writeUpdateResult({
       status: 'installing',
       version: pending.version,
@@ -4291,36 +4357,18 @@ function scheduleUpdateInstallation() {
       message: 'Update helper started',
       installerPath: pending.installerPath
     })
-    const helper = spawn(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-WindowStyle',
-        'Hidden',
-        '-File',
-        helperPath
-      ],
-      {
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-        env: {
-          ...process.env,
-          TOAS_UPDATE_INSTALLER: pending.installerPath,
-          TOAS_UPDATE_PENDING: getPendingUpdateFile(),
-          TOAS_UPDATE_RESULT: getUpdateResultFile(),
-          TOAS_UPDATE_LOG: getUpdateLogFile(),
-          TOAS_UPDATE_EXE: process.execPath,
-          TOAS_UPDATE_PID: String(process.pid),
-          TOAS_UPDATE_VERSION: pending.version,
-          TOAS_UPDATE_OLD_VERSION: app.getVersion()
-        }
-      }
-    )
-    helper.unref()
+    if (!launchUpdateTask(helperPath, taskName)) {
+      updateInstallScheduled = false
+      writeUpdateResult({
+        status: 'failed',
+        version: pending.version,
+        oldVersion: app.getVersion(),
+        code: 'HELPER_START_FAILED',
+        message: '无法创建更新后台任务',
+        installerPath: pending.installerPath
+      })
+      return false
+    }
     updateInstallScheduled = true
     return true
   } catch {
@@ -5400,23 +5448,23 @@ app.whenReady().then(async () => {
     if (process.platform !== 'win32') return { ok: false, error: '当前系统暂不支持自动安装更新' }
     if (!isPackagedInstall()) return { ok: false, error: '开发模式不会自动安装更新，请使用安装版' }
     if (updateQuitTimer) return { ok: true, version: pending.version }
-    if (!scheduleUpdateInstallation()) return { ok: false, error: '无法启动更新安装程序' }
+    if (!scheduleUpdateInstallation()) return { ok: false, error: '无法启动更新安装任务，请重试或手动打开安装包' }
     const version = pending.version
-    sendUpdateProgress({ phase: 'installing', percent: 15, version, message: '正在校验更新包并准备安装' })
+    sendUpdateProgress({ phase: 'installing', percent: 80, version, message: '正在校验更新包并准备安装' })
     setTimeout(() => {
-      sendUpdateProgress({ phase: 'installing', percent: 42, version, message: '正在准备安装程序' })
+      sendUpdateProgress({ phase: 'installing', percent: 86, version, message: '正在后台准备安装任务' })
     }, 520)
     setTimeout(() => {
-      sendUpdateProgress({ phase: 'installing', percent: 68, version, message: '正在重启并启动安装程序' })
+      sendUpdateProgress({ phase: 'installing', percent: 92, version, message: '正在关闭工具箱并启动安装程序' })
     }, 1050)
     setTimeout(() => {
-      sendUpdateProgress({ phase: 'installing', percent: 88, version, message: '正在安装更新，请稍候' })
+      sendUpdateProgress({ phase: 'installing', percent: 96, version, message: '安装程序即将接管，完成后会自动打开新版本' })
     }, 1600)
     updateQuitTimer = setTimeout(() => {
       updateQuitTimer = null
       isQuitting = true
       app.quit()
-    }, 2200)
+    }, 2400)
     return { ok: true, version }
   })
   ipcMain.handle('update:open-installer', async () => {

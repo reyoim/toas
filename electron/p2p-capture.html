@@ -92,6 +92,23 @@
           })
         }
 
+        // 远程操作输入期间动态调整编码码率（不改变分辨率与帧率）
+        function applyEncoderBitrate(payload) {
+          const current = session
+          if (!current || !current.encoder) return
+          const captureId = payload?.captureId ? String(payload.captureId) : ''
+          if (captureId && captureId !== current.captureId) return
+          const target = Math.max(1500000, Math.min(30000000, Math.round(Number(payload?.bitrate) || 0)))
+          if (!target || target === current.bitrate) return
+          current.bitrate = target
+          try {
+            current.encoder.configure({ ...current.config, bitrate: target })
+            current.forceKeyframe = true
+          } catch {
+            // 忽略重配置失败，保留原码率
+          }
+        }
+
         async function startVideoEncoder({ captureId, stream, fps, bitrate, currentGeneration }) {
           if (typeof VideoEncoder === 'undefined') {
             throw new Error('VIDEO_CODEC_UNAVAILABLE')
@@ -132,6 +149,8 @@
             width,
             height,
             fps: targetFps,
+            config,
+            bitrate: config.bitrate,
             forceKeyframe: true,
             frameIndex: 0,
             encoder: null
@@ -307,6 +326,8 @@
             width,
             height,
             fps: targetFps,
+            config,
+            bitrate: config.bitrate,
             forceKeyframe: true,
             frameIndex: 0,
             encoder: null,
@@ -532,6 +553,9 @@
         bridge.onKeyframeRequest((captureId) => {
           if (!session) return
           if (!captureId || captureId === session.captureId) session.forceKeyframe = true
+        })
+        bridge.onBitrateChange((payload) => {
+          applyEncoderBitrate(payload)
         })
       })()
     </script>

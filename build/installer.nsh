@@ -5,6 +5,21 @@
 
 !include "LogicLib.nsh"
 
+; 覆盖 electron-builder 默认进程检查，静默更新时不再弹出任何隐藏对话框
+!macro customCheckAppRunning
+  ${If} ${Silent}
+    nsExec::ExecToLog 'cmd /c taskkill /F /IM "${APP_EXECUTABLE_FILENAME}" >nul 2>nul'
+    Sleep 800
+  ${Else}
+    nsExec::ExecToLog 'cmd /c tasklist /FI "IMAGENAME eq ${APP_EXECUTABLE_FILENAME}" /NH | find /I "${APP_EXECUTABLE_FILENAME}" >nul'
+    Pop $0
+    ${If} $0 == 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "检测到 ToAS工具箱 正在运行，请先完全退出后再继续安装。" /SD IDOK
+      Quit
+    ${EndIf}
+  ${EndIf}
+!macroend
+
 ; 旧版本（1.0.0 ~ 1.0.6a）使用 appId com.toas.app，对应的 NSIS 安装注册表 GUID 与当前不同
 !define TOAS_LEGACY_INSTALL_KEY "Software\6bb6a92f-b054-54fc-8b50-986b91e1b997"
 !define TOAS_LEGACY_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\6bb6a92f-b054-54fc-8b50-986b91e1b997"

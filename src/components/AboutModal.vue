@@ -48,7 +48,7 @@ export default {
           <div class="about-grid">
             <div class="about-item">
               <span>版本</span>
-              <strong>v{{ info?.appVersion || '1.2.6b' }}</strong>
+              <strong>v{{ info?.appVersion || '1.2.7b' }}</strong>
             </div>
             <div class="about-item">
               <span>Electron</span>

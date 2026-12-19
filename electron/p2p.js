@@ -378,6 +378,9 @@ function startP2P(options = {}) {
   let screenCaptureStartTimer = null
   let screenCaptureSyncing = false
   let screenCaptureSyncAgain = false
+  // 远程控制输入时临时降低视频码率，优先保证鼠标/键盘跟手性
+  let lastRemoteInputAt = 0
+  let captureBitrateRestoreTimer = null
   const pendingConnectRequests = new Map()
   // 输入注入状态（用于释放长按按键与鼠标按键）
   const pressedKeys = new Set()
@@ -1249,6 +1252,7 @@ function startP2P(options = {}) {
       releaseAllInputs()
       return
     }
+    noteRemoteInputActivity()
     if (event.type === 'mouseMove' || event.type === 'mouseDown' || event.type === 'mouseUp') {
       const nx = Number(event.x)
       const ny = Number(event.y)
@@ -1521,6 +1525,10 @@ function startP2P(options = {}) {
       clearTimeout(screenCaptureStartTimer)
       screenCaptureStartTimer = null
     }
+    if (captureBitrateRestoreTimer) {
+      clearTimeout(captureBitrateRestoreTimer)
+      captureBitrateRestoreTimer = null
+    }
     const id = activeCaptureId
     activeCaptureId = ''
     screenCaptureConfig = null
@@ -1561,6 +1569,49 @@ function startP2P(options = {}) {
     } catch {
       // 忽略
     }
+  }
+
+  const CONTROL_INPUT_BITRATE_CAP = 5000000
+
+  function applyScreenCaptureInputBitrate(active) {
+    if (!screenCaptureConfig || !activeCaptureId) return
+    const baseBitrate = Number(screenCaptureConfig.baseBitrate) || Number(screenCaptureConfig.bitrate) || 0
+    if (!baseBitrate) return
+    const target =
+      active && baseBitrate > 6000000
+        ? Math.min(baseBitrate, CONTROL_INPUT_BITRATE_CAP)
+        : baseBitrate
+    if (Number(screenCaptureConfig.currentBitrate) === target) return
+    screenCaptureConfig.currentBitrate = target
+    if (!screenCaptureWindow || screenCaptureWindow.isDestroyed()) return
+    try {
+      screenCaptureWindow.webContents.send('p2p:capture:bitrate', {
+        captureId: activeCaptureId,
+        bitrate: target
+      })
+    } catch {
+      // 忽略
+    }
+  }
+
+  function scheduleCaptureBitrateRestore() {
+    if (captureBitrateRestoreTimer) return
+    captureBitrateRestoreTimer = setTimeout(() => {
+      captureBitrateRestoreTimer = null
+      if (!screenCaptureConfig) return
+      if (Date.now() - lastRemoteInputAt < 1200) {
+        scheduleCaptureBitrateRestore()
+        return
+      }
+      applyScreenCaptureInputBitrate(false)
+    }, 1300)
+  }
+
+  function noteRemoteInputActivity() {
+    lastRemoteInputAt = Date.now()
+    if (!screenCaptureConfig) return
+    applyScreenCaptureInputBitrate(true)
+    scheduleCaptureBitrateRestore()
   }
 
   function scheduleScreenCaptureSync() {
@@ -1688,7 +1739,9 @@ function startP2P(options = {}) {
       width,
       height,
       fps,
-      bitrate
+      bitrate,
+      baseBitrate: bitrate,
+      currentBitrate: bitrate
     }
     try {
       win.webContents.send('p2p:capture:start', {
@@ -1703,6 +1756,9 @@ function startP2P(options = {}) {
       activeCaptureId = ''
       screenCaptureConfig = null
       return false
+    }
+    if (Date.now() - lastRemoteInputAt < 1500) {
+      applyScreenCaptureInputBitrate(true)
     }
     if (screenCaptureStartTimer) clearTimeout(screenCaptureStartTimer)
     screenCaptureStartTimer = setTimeout(() => {
