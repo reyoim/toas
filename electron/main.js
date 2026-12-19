@@ -26,8 +26,8 @@ function sleepSync(ms) {
 
 // Windows 应用标识，避免使用 Electron 默认的 electron.app.Electron
 app.setAppUserModelId('toas.cn.Toolkit')
-// i3-3240 等老平台多搭配旧款 Intel 核显，开启硬件加速容易出现白屏/闪烁，故关闭
-app.disableHardwareAcceleration()
+// i3-3240 等老平台多搭配旧款 Intel 核显，开启硬件加速容易出现白屏/闪烁，默认关闭；
+// 可在设置页开启硬件加速，启动前读取配置后再决定是否禁用（见下方 settings 定义之后）
 // 应用为纯本地工具，禁用 HTTP 磁盘缓存，避免用户目录 Cache 持续增长
 app.commandLine.appendSwitch('disable-http-cache')
 
@@ -198,6 +198,7 @@ let settings = {
   autoStart: false,
   requireAdmin: false,
   autoFullscreenIOnly: false,
+  hardwareAcceleration: false,
   hideCursorFullscreen: true,
   confirmLeaveServer: true,
   autoConnectServer: true,
@@ -215,6 +216,74 @@ let settings = {
   miniWidgetOpen: false,
   monitorAlerts: { ...DEFAULT_MONITOR_ALERTS }
 }
+
+// 启动早期读取是否开启硬件加速：必须早于 app ready / 创建窗口执行
+function readHardwareAccelerationPreference() {
+  try {
+    const defaultDir = app.isPackaged
+      ? path.join(path.dirname(process.execPath), 'data')
+      : path.join(app.getAppPath(), 'data')
+    const defaultFile = path.join(defaultDir, SETTINGS_FILE_NAME)
+    let defaultStores = null
+    if (fs.existsSync(defaultFile)) {
+      defaultStores = parseStoreSections(fs.readFileSync(defaultFile, 'utf8'))
+    }
+    let customDir = ''
+    if (defaultStores) {
+      const location = Array.isArray(defaultStores.location) ? defaultStores.location[0] : null
+      if (location && typeof location.dataDir === 'string') customDir = location.dataDir.trim()
+      if (!customDir) {
+        const defaultSettings = Array.isArray(defaultStores.settings) ? defaultStores.settings[0] : null
+        if (defaultSettings && typeof defaultSettings.dataDir === 'string') {
+          customDir = defaultSettings.dataDir.trim()
+        }
+      }
+    }
+    if (!customDir) {
+      // 兼容旧版独立的 location.ryiod
+      const legacyLocationFile = path.join(defaultDir, LEGACY_LOCATION_FILE_NAME)
+      if (fs.existsSync(legacyLocationFile)) {
+        const legacyStores = parseStoreSections(fs.readFileSync(legacyLocationFile, 'utf8'))
+        const savedLocation = Array.isArray(legacyStores.location) ? legacyStores.location[0] : null
+        if (savedLocation && typeof savedLocation.dataDir === 'string') {
+          customDir = savedLocation.dataDir.trim()
+        }
+      }
+    }
+    let legacySettings = null
+    try {
+      const legacyFile = path.join(app.getPath('userData'), 'settings.json')
+      if (fs.existsSync(legacyFile)) {
+        legacySettings = JSON.parse(fs.readFileSync(legacyFile, 'utf8'))
+      }
+    } catch {
+      legacySettings = null
+    }
+    if (!customDir && legacySettings && typeof legacySettings.dataDir === 'string') {
+      customDir = legacySettings.dataDir.trim()
+    }
+    let saved = null
+    if (customDir) {
+      const customFile = path.join(path.resolve(customDir), SETTINGS_FILE_NAME)
+      if (fs.existsSync(customFile)) {
+        const customStores = parseStoreSections(fs.readFileSync(customFile, 'utf8'))
+        saved = Array.isArray(customStores.settings) ? customStores.settings[0] : null
+      }
+    }
+    if (!saved && defaultStores) {
+      saved = Array.isArray(defaultStores.settings) ? defaultStores.settings[0] : null
+    }
+    if (!saved && legacySettings) saved = legacySettings
+    return Boolean(saved && saved.hardwareAcceleration === true)
+  } catch {
+    return false
+  }
+}
+
+if (!readHardwareAccelerationPreference()) {
+  app.disableHardwareAcceleration()
+}
+
 let tray = null
 let miniWindow = null
 let isQuitting = false

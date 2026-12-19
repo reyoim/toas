@@ -60,6 +60,13 @@ public static class ToasP2PInput
     public static void Run()
     {
         EnsureDpi();
+        try
+        {
+            System.Diagnostics.Process.GetCurrentProcess().PriorityClass = System.Diagnostics.ProcessPriorityClass.High;
+        }
+        catch
+        {
+        }
         string line;
         while ((line = Console.In.ReadLine()) != null)
         {

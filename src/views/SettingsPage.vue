@@ -444,6 +444,21 @@ export default {
 
         <div class="setting-row">
           <div class="setting-info">
+            <div class="setting-name">硬件加速</div>
+            <div class="setting-desc">
+              使用 GPU 加速界面与远程画布渲染，提升高分屏和高帧率画面的流畅度；老平台核显如出现白屏或闪烁请关闭。重启工具箱后生效
+            </div>
+          </div>
+          <button
+            class="switch"
+            :class="{ on: settings.hardwareAcceleration }"
+            type="button"
+            @click="toggle('hardwareAcceleration', settings.hardwareAcceleration)"
+          ></button>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
             <div class="setting-name">请求管理员权限</div>
             <div class="setting-desc">
               开启后双击程序或快捷方式会自动弹出 UAC 请求管理员权限

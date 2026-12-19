@@ -176,6 +176,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   p2pStopScreenStream: (streamId) => ipcRenderer.invoke('p2p:screen-stream-stop', streamId),
   p2pRequestScreenKeyframe: (streamId) => ipcRenderer.invoke('p2p:screen-stream-keyframe', streamId),
   p2pRemoteInput: (peerId, event) => ipcRenderer.send('p2p:remote-input', peerId, event),
+  p2pSetWinKeyCapture: (peerId, enabled) => ipcRenderer.invoke('p2p:win-key-capture', peerId, enabled),
   onP2PScreenFrame: (handler) => subscribe('p2p:screen-frame', handler),
   onP2PScreenStreamEnded: (handler) => subscribe('p2p:screen-stream-ended', handler),
   onP2PInputWarning: (handler) => subscribe('p2p:input-warning', handler),

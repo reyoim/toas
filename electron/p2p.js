@@ -265,6 +265,16 @@ function getInputScriptPath() {
   return unpacked || local
 }
 
+function getWinKeyHookScriptPath() {
+  const unpacked = app.isPackaged
+    ? path.join(process.resourcesPath, 'app.asar.unpacked', 'electron', 'p2p-win-key-hook.ps1')
+    : ''
+  if (unpacked && fs.existsSync(unpacked)) return unpacked
+  const local = path.join(__dirname, 'p2p-win-key-hook.ps1')
+  if (fs.existsSync(local)) return local
+  return unpacked || local
+}
+
 function buttonName(button) {
   if (button === 1) return 'middle'
   if (button === 2) return 'right'
@@ -371,6 +381,14 @@ function startP2P(options = {}) {
   let emitTimer = null
   let inputProcess = null
   let stopped = false
+  // 控制端低级键盘钩子：开启远程控制时拦截本机 Win 键并转发到被控端
+  let winKeyHookProcess = null
+  let winKeyHookReady = false
+  let winKeyHookEnabled = false
+  let winKeyCaptureEnabled = false
+  let winKeyCapturePeerId = ''
+  const winKeyHookReadyWaiters = []
+  const winKeyHookEnabledWaiters = []
   // 画面流订阅者
   const screenStreams = new Set()
   let screenStreamSeq = 0
@@ -2366,6 +2384,225 @@ function startP2P(options = {}) {
     inputProcess = null
   }
 
+  function ensureWinKeyHookProcess() {
+    if (process.platform !== 'win32') return null
+    if (winKeyHookProcess && !winKeyHookProcess.killed && winKeyHookProcess.exitCode === null) {
+      return winKeyHookProcess
+    }
+    const scriptPath = getWinKeyHookScriptPath()
+    if (!scriptPath || !fs.existsSync(scriptPath)) return null
+    try {
+      const child = spawn(
+        'powershell.exe',
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-WindowStyle',
+          'Hidden',
+          '-File',
+          scriptPath
+        ],
+        { stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true }
+      )
+      winKeyHookProcess = child
+      winKeyHookReady = false
+      winKeyHookEnabled = false
+      let buffer = ''
+      child.stdout.setEncoding('utf8')
+      child.stdout.on('data', (chunk) => {
+        buffer += chunk
+        let index = buffer.indexOf('\n')
+        while (index >= 0) {
+          const line = buffer.slice(0, index).trim()
+          buffer = buffer.slice(index + 1)
+          if (line === 'ready') {
+            winKeyHookReady = true
+            syncWinKeyHookState()
+            for (const waiter of winKeyHookReadyWaiters.splice(0)) {
+              try {
+                waiter(true)
+              } catch {
+                // 忽略
+              }
+            }
+          } else if (line === 'enabled') {
+            winKeyHookEnabled = true
+            for (const waiter of winKeyHookEnabledWaiters.splice(0)) {
+              try {
+                waiter(true)
+              } catch {
+                // 忽略
+              }
+            }
+          } else if (line === 'disabled') {
+            winKeyHookEnabled = false
+          } else if (line.startsWith('win ')) {
+            const parts = line.split(' ')
+            const action = parts[1]
+            const vk = Number(parts[2]) || 91
+            if (action === 'down' || action === 'up') forwardCapturedWinKey(action, vk)
+          }
+          index = buffer.indexOf('\n')
+        }
+      })
+      const handleHookClosed = () => {
+        if (winKeyHookProcess !== child) return
+        winKeyHookProcess = null
+        winKeyHookReady = false
+        winKeyHookEnabled = false
+        for (const waiter of winKeyHookReadyWaiters.splice(0)) {
+          try {
+            waiter(false)
+          } catch {
+            // 忽略
+          }
+        }
+        for (const waiter of winKeyHookEnabledWaiters.splice(0)) {
+          try {
+            waiter(false)
+          } catch {
+            // 忽略
+          }
+        }
+      }
+      child.on('exit', handleHookClosed)
+      child.on('error', handleHookClosed)
+    } catch {
+      winKeyHookProcess = null
+      winKeyHookReady = false
+    }
+    return winKeyHookProcess
+  }
+
+  function writeWinKeyHook(line) {
+    const child = winKeyHookProcess
+    if (!child?.stdin || child.stdin.destroyed) return
+    try {
+      child.stdin.write(`${line}\n`)
+    } catch {
+      // 忽略
+    }
+  }
+
+  function syncWinKeyHookState() {
+    if (!winKeyHookProcess || !winKeyHookReady) return
+    writeWinKeyHook(winKeyCaptureEnabled && winKeyCapturePeerId ? 'enable' : 'disable')
+  }
+
+  function setWinKeyCapture(peerId, enabled) {
+    const nextPeerId = enabled ? String(peerId || '') : ''
+    const nextEnabled = Boolean(enabled && nextPeerId)
+    if (!nextEnabled) {
+      for (const waiter of winKeyHookEnabledWaiters.splice(0)) {
+        try {
+          waiter(false)
+        } catch {
+          // 忽略
+        }
+      }
+    }
+    if (winKeyCaptureEnabled === nextEnabled && winKeyCapturePeerId === nextPeerId) {
+      if (nextEnabled) {
+        ensureWinKeyHookProcess()
+        syncWinKeyHookState()
+      }
+      return
+    }
+    winKeyCaptureEnabled = nextEnabled
+    winKeyCapturePeerId = nextPeerId
+    if (nextEnabled) ensureWinKeyHookProcess()
+    syncWinKeyHookState()
+  }
+
+  function waitForWinKeyHookReady(timeoutMs = 3000) {
+    if (process.platform !== 'win32') return Promise.resolve(false)
+    if (winKeyHookReady && winKeyHookProcess) return Promise.resolve(true)
+    ensureWinKeyHookProcess()
+    if (winKeyHookReady && winKeyHookProcess) return Promise.resolve(true)
+    if (!winKeyHookProcess) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      let settled = false
+      let timer = null
+      const finish = (ok) => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        const idx = winKeyHookReadyWaiters.indexOf(finish)
+        if (idx >= 0) winKeyHookReadyWaiters.splice(idx, 1)
+        resolve(ok)
+      }
+      timer = setTimeout(() => finish(false), timeoutMs)
+      winKeyHookReadyWaiters.push(finish)
+    })
+  }
+
+  function waitForWinKeyHookEnabled(timeoutMs = 2000) {
+    if (winKeyHookEnabled && winKeyCaptureEnabled && winKeyCapturePeerId) return Promise.resolve(true)
+    if (!winKeyHookProcess || !winKeyHookReady) return Promise.resolve(false)
+    return new Promise((resolve) => {
+      let settled = false
+      let timer = null
+      const finish = (ok) => {
+        if (settled) return
+        settled = true
+        if (timer) clearTimeout(timer)
+        const idx = winKeyHookEnabledWaiters.indexOf(finish)
+        if (idx >= 0) winKeyHookEnabledWaiters.splice(idx, 1)
+        resolve(ok)
+      }
+      timer = setTimeout(() => finish(false), timeoutMs)
+      winKeyHookEnabledWaiters.push(finish)
+    })
+  }
+
+  function forwardCapturedWinKey(action, vk) {
+    if (!winKeyCaptureEnabled || !winKeyCapturePeerId) return
+    const event = {
+      type: action === 'down' ? 'keyDown' : 'keyUp',
+      key: 'Meta',
+      code: vk === 92 ? 'MetaRight' : 'MetaLeft',
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      metaKey: true
+    }
+    try {
+      enqueueRemoteInput(winKeyCapturePeerId, event)
+    } catch {
+      // 忽略输入转发异常
+    }
+  }
+
+  function stopWinKeyHook() {
+    winKeyCaptureEnabled = false
+    winKeyCapturePeerId = ''
+    winKeyHookEnabled = false
+    for (const waiter of winKeyHookReadyWaiters.splice(0)) {
+      try {
+        waiter(false)
+      } catch {
+        // 忽略
+      }
+    }
+    for (const waiter of winKeyHookEnabledWaiters.splice(0)) {
+      try {
+        waiter(false)
+      } catch {
+        // 忽略
+      }
+    }
+    if (!winKeyHookProcess) return
+    try {
+      winKeyHookProcess.kill()
+    } catch {
+      // 忽略
+    }
+    winKeyHookProcess = null
+    winKeyHookReady = false
+  }
+
   function closeInputStream(peerId) {
     const id = String(peerId || '')
     if (!id) return
@@ -2688,6 +2925,8 @@ function startP2P(options = {}) {
   async function startRemoteScreenStream(sender, peerId, params) {
     const id = String(peerId || '')
     const senderId = sender?.id
+    // 进入远程桌面前提前拉起 Win 键拦截辅助进程（默认不拦截），开启控制时零延迟生效
+    ensureWinKeyHookProcess()
     stopRendererScreenStreams(senderId)
     if (!sender || sender.isDestroyed()) return { ok: false, error: '窗口已关闭' }
     const tokenRes = await ensureOutgoingToken(id, undefined, true)
@@ -3058,6 +3297,26 @@ function startP2P(options = {}) {
         // 忽略输入处理异常
       }
     })
+    ipcMain.handle('p2p:win-key-capture', async (_event, peerId, enabled) => {
+      try {
+        if (process.platform !== 'win32') return { ok: true, ready: false, unsupported: true }
+        const want = Boolean(enabled)
+        const id = String(peerId || '')
+        if (!want) {
+          setWinKeyCapture(id, false)
+          return { ok: true, ready: true }
+        }
+        if (!id) return { ok: false, ready: false }
+        setWinKeyCapture(id, true)
+        const ready = await waitForWinKeyHookReady()
+        if (!ready) return { ok: false, ready: false }
+        if (!winKeyCaptureEnabled || !winKeyCapturePeerId) return { ok: false, ready: false }
+        const enabledOk = await waitForWinKeyHookEnabled()
+        return { ok: enabledOk, ready: enabledOk }
+      } catch (error) {
+        return { ok: false, ready: false, error: error?.message || 'Win 键拦截启动失败' }
+      }
+    })
     ipcMain.handle('p2p:revoke-incoming', (_event, token) => {
       revokeIncomingToken(String(token || ''), '访问授权已撤销，请重新连接')
       return { ok: true }
@@ -3079,6 +3338,8 @@ function startP2P(options = {}) {
 
   async function start() {
     if (stopped) return
+    // 应用启动即预热 Win 键拦截进程（默认不拦截），首次开启控制时可立即生效
+    ensureWinKeyHookProcess()
     await startHttpServer()
     await startDiscovery()
     if (cloudAnnounceUrl) {
@@ -3156,6 +3417,7 @@ function startP2P(options = {}) {
     stopRendererScreenStreams()
     releaseAllInputs()
     stopInputProcess()
+    stopWinKeyHook()
     clearInputQueue()
     for (const item of [...pendingConfirmations.values()]) {
       item.finish(false)

@@ -132,6 +132,7 @@ export default {
         autoStart: false,
         requireAdmin: false,
         autoFullscreenIOnly: false,
+        hardwareAcceleration: false,
         hideCursorFullscreen: true,
         confirmLeaveServer: true,
         autoConnectServer: true,
@@ -1028,6 +1029,7 @@ export default {
         autoStart: Boolean(data.autoStart),
         requireAdmin: Boolean(data.requireAdmin),
         autoFullscreenIOnly: Boolean(data.autoFullscreenIOnly),
+        hardwareAcceleration: Boolean(data.hardwareAcceleration),
         hideCursorFullscreen: data.hideCursorFullscreen !== false,
         confirmLeaveServer: data.confirmLeaveServer !== false,
         autoConnectServer: data.autoConnectServer !== false,
@@ -1085,6 +1087,11 @@ export default {
         this.settingsMessage = value
           ? '已开启：双击程序将自动请求管理员权限，点击「以管理员重启」可立即生效'
           : '已关闭：下次启动将按普通权限运行'
+      }
+      if (key === 'hardwareAcceleration') {
+        this.settingsMessage = value
+          ? '已开启硬件加速，重启 ToAS工具箱 后生效'
+          : '已关闭硬件加速，重启 ToAS工具箱 后生效'
       }
     },
     async pickDataDir() {
