@@ -21,6 +21,33 @@ const CATEGORY_OPTIONS = [
   { value: 'power', label: '电源' }
 ]
 
+// 自定义模式默认固定槽位（含机箱），只需填写型号、数量与价格
+const CUSTOM_FIXED_SLOTS = [
+  ...FIXED_SLOTS,
+  { slot: 'case', category: 'case', label: '机箱' }
+]
+
+const CUSTOM_CATEGORY_OPTIONS = [
+  ...CATEGORY_OPTIONS,
+  { value: 'case', label: '机箱' }
+]
+
+const BUILD_MODES = [
+  { value: 'library', label: '工具箱读取' },
+  { value: 'custom', label: '自定义硬件' }
+]
+
+const MODEL_PLACEHOLDERS = {
+  cpu: '例如 i5-12400F',
+  cooling: '例如 利民 AX120 R SE',
+  motherboard: '例如 B760M 迫击炮',
+  gpu: '例如 RTX 4060',
+  ram: '例如 DDR5 16G×2',
+  rom: '例如 1TB NVMe',
+  power: '例如 650W 金牌',
+  case: '例如 先马 平头哥 M1'
+}
+
 function makeRow(category, partId = '', quantity = 1, custom = false) {
   return {
     id: `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
@@ -31,16 +58,33 @@ function makeRow(category, partId = '', quantity = 1, custom = false) {
   }
 }
 
+function makeCustomRow(category = 'cpu', name = '', quantity = 1, price = 0, id = '', slot = '', label = '') {
+  return {
+    id: id || `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`,
+    slot,
+    label,
+    category: CUSTOM_CATEGORY_OPTIONS.some((option) => option.value === category) ? category : 'cpu',
+    name: String(name || ''),
+    quantity: Math.max(1, Math.round(Number(quantity) || 1)),
+    price: Math.max(0, Number(price) || 0)
+  }
+}
+
 export default {
   name: 'BuildPage',
   data() {
     return {
+      mode: 'library',
+      modes: BUILD_MODES,
       parts: { cpu: [], gpu: [], motherboard: [], ram: [], rom: [], power: [], cooling: [] },
       fixedRows: [],
       extraRows: [],
+      customFixedRows: [],
+      customExtraRows: [],
       loaded: false,
       saving: false,
-      categoryOptions: CATEGORY_OPTIONS
+      categoryOptions: CATEGORY_OPTIONS,
+      customCategoryOptions: CUSTOM_CATEGORY_OPTIONS
     }
   },
   computed: {
@@ -49,6 +93,19 @@ export default {
     },
     total() {
       return this.allRows.reduce((sum, row) => sum + this.rowSubtotal(row), 0)
+    },
+    allCustomRows() {
+      return [...this.customFixedRows, ...this.customExtraRows]
+    },
+    customTotal() {
+      return this.allCustomRows.reduce((sum, row) => sum + this.customRowSubtotal(row), 0)
+    },
+    displayTotal() {
+      return this.mode === 'custom' ? this.customTotal : this.total
+    },
+    displayCount() {
+      if (this.mode === 'custom') return this.allCustomRows.filter((row) => this.customRowHasContent(row)).length
+      return this.allRows.filter((row) => row.partId).length
     },
     allRows() {
       return [...this.fixedRows, ...this.extraRows]
@@ -188,8 +245,11 @@ export default {
     }
   },
   watch: {
+    mode() { this.scheduleSave() },
     fixedRows: { handler() { this.scheduleSave() }, deep: true },
-    extraRows: { handler() { this.scheduleSave() }, deep: true }
+    extraRows: { handler() { this.scheduleSave() }, deep: true },
+    customFixedRows: { handler() { this.scheduleSave() }, deep: true },
+    customExtraRows: { handler() { this.scheduleSave() }, deep: true }
   },
   async mounted() {
     const api = window.electronAPI
@@ -206,23 +266,50 @@ export default {
       }
     }
 
-    let saved = []
-    if (api?.getBuild) saved = (await api.getBuild()) || []
+    let savedRaw = []
+    if (api?.getBuild) savedRaw = await api.getBuild()
+    const wrapped = savedRaw && !Array.isArray(savedRaw) && typeof savedRaw === 'object'
+    const saved = wrapped ? (Array.isArray(savedRaw.items) ? savedRaw.items : []) : (Array.isArray(savedRaw) ? savedRaw : [])
 
     this.fixedRows = FIXED_SLOTS.map((slot) => {
-      const row = Array.isArray(saved)
-        ? saved.find((item) => item && (item.slot === slot.slot || item.category === slot.category))
-        : null
+      const row = saved.find((item) => item && (item.slot === slot.slot || item.category === slot.category))
       const partId = row?.partId || (slot.slot === 'cooler' ? row?.cooler || row?.cool1 : '') || ''
       return { ...makeRow(slot.category, partId, Number(row?.quantity) || 1, false), slot: slot.slot }
     })
 
-    this.extraRows = (Array.isArray(saved) ? saved : [])
+    this.extraRows = saved
       .filter((item) => item && (item.custom || (item.slot && !FIXED_SLOTS.some((fixed) => fixed.slot === item.slot))))
       .map((item) => makeRow(item.category || 'rom', item.partId || '', Number(item.quantity) || 1, true))
 
     // 配件栏位默认显示 1 个
     if (!this.extraRows.length) this.extraRows.push(makeRow('rom', '', 1, true))
+
+    const savedCustom = wrapped && Array.isArray(savedRaw.customItems) ? savedRaw.customItems : []
+    const usedCustomItems = new Set()
+    this.customFixedRows = CUSTOM_FIXED_SLOTS.map((slot) => {
+      let item = savedCustom.find((entry) => entry && entry.slot === slot.slot)
+      if (!item) {
+        // 兼容上一版无 slot 的自定义配件：按分类匹配到默认槽位
+        item = savedCustom.find(
+          (entry) => entry && !entry.slot && !usedCustomItems.has(entry) && entry.category === slot.category
+        )
+      }
+      if (item) usedCustomItems.add(item)
+      return makeCustomRow(
+        slot.category,
+        item?.name || '',
+        item?.quantity,
+        item?.price,
+        item?.id || '',
+        slot.slot,
+        slot.label
+      )
+    })
+    this.customExtraRows = savedCustom
+      .filter((item) => item && !usedCustomItems.has(item))
+      .map((item) => makeCustomRow(item.category, item.name, item.quantity, item.price, item.id, '', ''))
+    this.mode = wrapped && savedRaw.mode === 'custom' ? 'custom' : 'library'
+
     this.loaded = true
   },
   beforeUnmount() {
@@ -253,8 +340,28 @@ export default {
     rowSubtotal(row) {
       return this.rowPrice(row) * Math.max(1, Number(row.quantity) || 1)
     },
+    customRowSubtotal(row) {
+      return (Number(row.price) || 0) * Math.max(1, Number(row.quantity) || 1)
+    },
+    customRowHasContent(row) {
+      return Boolean(String(row.name || '').trim() || Number(row.price) > 0)
+    },
+    modelPlaceholder(category) {
+      return MODEL_PLACEHOLDERS[category] || '输入型号'
+    },
+    switchMode(nextMode) {
+      if (!BUILD_MODES.some((item) => item.value === nextMode) || nextMode === this.mode) return
+      this.mode = nextMode
+    },
+    addCurrentRow() {
+      if (this.mode === 'custom') this.addCustomRow()
+      else this.addRow()
+    },
     addRow() {
       this.extraRows.push(makeRow('rom', '', 1, true))
+    },
+    addCustomRow() {
+      this.customExtraRows.push(makeCustomRow('cpu'))
     },
     async removeRow(row) {
       const index = this.extraRows.indexOf(row)
@@ -268,6 +375,20 @@ export default {
       const currentIndex = this.extraRows.indexOf(row)
       if (currentIndex >= 0) this.extraRows.splice(currentIndex, 1)
     },
+    async removeCustomRow(row) {
+      const index = this.customExtraRows.indexOf(row)
+      if (index < 0) return
+      if (this.customRowHasContent(row)) {
+        const confirmed = await showDialog({
+          title: '删除配件',
+          message: `确定删除「${String(row.name || '').trim() || '未填写型号的配件'}」吗？`,
+          confirmText: '删除'
+        })
+        if (!confirmed) return
+      }
+      const currentIndex = this.customExtraRows.indexOf(row)
+      if (currentIndex >= 0) this.customExtraRows.splice(currentIndex, 1)
+    },
     scheduleSave() {
       if (!this.loaded) return
       if (this.saveTimer) clearTimeout(this.saveTimer)
@@ -276,17 +397,31 @@ export default {
     async saveNow() {
       if (!this.loaded || !window.electronAPI?.saveBuild) return
       this.saving = true
-      const payload = this.allRows.map((row) => ({
-        slot: row.slot || '',
-        category: row.category,
-        partId: row.partId,
-        quantity: Number(row.quantity) || 1,
-        // 散热栏位以 cooler 字段存储，兼容旧版 cool1
-        ...(row.category === 'cooling' ? { cooler: row.partId, cool1: row.partId } : {}),
-        custom: Boolean(row.custom)
-      }))
-      await window.electronAPI.saveBuild(payload)
-      this.saving = false
+      try {
+        const payload = {
+          mode: this.mode,
+          items: this.allRows.map((row) => ({
+            slot: row.slot || '',
+            category: row.category,
+            partId: row.partId,
+            quantity: Number(row.quantity) || 1,
+            // 散热栏位以 cooler 字段存储，兼容旧版 cool1
+            ...(row.category === 'cooling' ? { cooler: row.partId, cool1: row.partId } : {}),
+            custom: Boolean(row.custom)
+          })),
+          customItems: this.allCustomRows.map((row) => ({
+            id: row.id,
+            slot: row.slot || '',
+            category: row.category,
+            name: String(row.name || '').trim(),
+            quantity: Math.max(1, Math.round(Number(row.quantity) || 1)),
+            price: Math.max(0, Number(row.price) || 0)
+          }))
+        }
+        await window.electronAPI.saveBuild(payload)
+      } finally {
+        this.saving = false
+      }
     },
     formatPrice(value) {
       return `￥${(Number(value) || 0).toLocaleString('zh-CN')}`
@@ -297,93 +432,165 @@ export default {
 
 <template>
   <div class="page">
-    <div class="page-title">
-      <div>
-        <h2>电脑组装</h2>
-        <div class="desc">选择配件自动汇总价格，修改后 600ms 自动保存</div>
+    <div class="build-mode-bar">
+      <div class="tabs build-mode-tabs" role="tablist" aria-label="电脑组装模式">
+        <button
+          v-for="item in modes"
+          :key="item.value"
+          class="tab"
+          :class="{ active: mode === item.value }"
+          type="button"
+          role="tab"
+          :aria-selected="mode === item.value"
+          @click="switchMode(item.value)"
+        >{{ item.label }}</button>
       </div>
-      <div class="row">
+      <div class="build-mode-meta">
         <span v-if="saving" class="muted small">保存中…</span>
-        <button class="btn primary" type="button" @click="addRow">添加配件栏位</button>
+        <span class="muted small">{{ mode === 'library' ? '显示兼容性与功耗检查' : '仅统计价格，不进行兼容性检查' }}</span>
       </div>
     </div>
 
     <div class="card build-card">
-      <div class="build-head">
-        <span>配件</span>
-        <span class="col-category">分类</span>
-        <span class="col-part">型号</span>
-        <span class="col-qty">数量</span>
-        <span class="col-price">单价</span>
-        <span class="col-subtotal">小计</span>
-        <span class="col-action"></span>
-      </div>
+      <template v-if="mode === 'library'">
+        <div class="build-head">
+          <span>配件</span>
+          <span class="col-category">分类</span>
+          <span class="col-part">型号</span>
+          <span class="col-qty">数量</span>
+          <span class="col-price">单价</span>
+          <span class="col-subtotal">小计</span>
+          <span class="col-action"></span>
+        </div>
 
-      <div
-        v-for="row in fixedRows"
-        :key="`${row.slot}-${row.id}`"
-        class="build-row"
-      >
-        <span class="slot-label">{{ labelFor(row) }}</span>
-        <span class="col-category">
-          <span class="badge">{{ row.category === 'cooling' ? '散热' : labelFor(row) }}</span>
-        </span>
-        <span class="col-part">
-          <select v-model="row.partId" class="select">
-            <option value="">未选择</option>
-            <option v-for="option in optionsFor(row.category)" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
-        </span>
-        <span class="col-qty">
-          <input v-model.number="row.quantity" class="input qty" type="number" min="1" step="1" />
-        </span>
-        <span class="col-price mono">{{ row.partId ? formatPrice(rowPrice(row)) : '—' }}</span>
-        <span class="col-subtotal mono">{{ row.partId ? formatPrice(rowSubtotal(row)) : '—' }}</span>
-        <span class="col-action"></span>
-      </div>
+        <div
+          v-for="row in fixedRows"
+          :key="`${row.slot}-${row.id}`"
+          class="build-row"
+        >
+          <span class="slot-label">{{ labelFor(row) }}</span>
+          <span class="col-category">
+            <span class="badge">{{ row.category === 'cooling' ? '散热' : labelFor(row) }}</span>
+          </span>
+          <span class="col-part">
+            <select v-model="row.partId" class="select">
+              <option value="">未选择</option>
+              <option v-for="option in optionsFor(row.category)" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+          </span>
+          <span class="col-qty">
+            <input v-model.number="row.quantity" class="input qty" type="number" min="1" step="1" />
+          </span>
+          <span class="col-price mono">{{ row.partId ? formatPrice(rowPrice(row)) : '—' }}</span>
+          <span class="col-subtotal mono">{{ row.partId ? formatPrice(rowSubtotal(row)) : '—' }}</span>
+          <span class="col-action"></span>
+        </div>
 
-      <div
-        v-for="(row, index) in extraRows"
-        :key="row.id"
-        class="build-row extra"
-      >
-        <span class="slot-label">配件 {{ index + 1 }}</span>
-        <span class="col-category">
-          <select v-model="row.category" class="select category-select">
-            <option v-for="option in categoryOptions" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
-        </span>
-        <span class="col-part">
-          <select v-model="row.partId" class="select">
-            <option value="">未选择</option>
-            <option v-for="option in optionsFor(row.category)" :key="option.value" :value="option.value">
-              {{ option.label }}
-            </option>
-          </select>
-        </span>
-        <span class="col-qty">
-          <input v-model.number="row.quantity" class="input qty" type="number" min="1" step="1" />
-        </span>
-        <span class="col-price mono">{{ row.partId ? formatPrice(rowPrice(row)) : '—' }}</span>
-        <span class="col-subtotal mono">{{ row.partId ? formatPrice(rowSubtotal(row)) : '—' }}</span>
-        <span class="col-action">
-          <button class="icon-btn" type="button" title="删除栏位" @click="removeRow(row)">✕</button>
-        </span>
-      </div>
+        <div
+          v-for="(row, index) in extraRows"
+          :key="row.id"
+          class="build-row extra"
+        >
+          <span class="slot-label">配件 {{ index + 1 }}</span>
+          <span class="col-category">
+            <select v-model="row.category" class="select category-select">
+              <option v-for="option in categoryOptions" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+          </span>
+          <span class="col-part">
+            <select v-model="row.partId" class="select">
+              <option value="">未选择</option>
+              <option v-for="option in optionsFor(row.category)" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+          </span>
+          <span class="col-qty">
+            <input v-model.number="row.quantity" class="input qty" type="number" min="1" step="1" />
+          </span>
+          <span class="col-price mono">{{ row.partId ? formatPrice(rowPrice(row)) : '—' }}</span>
+          <span class="col-subtotal mono">{{ row.partId ? formatPrice(rowSubtotal(row)) : '—' }}</span>
+          <span class="col-action">
+            <button class="icon-btn" type="button" title="删除栏位" @click="removeRow(row)">✕</button>
+          </span>
+        </div>
+      </template>
+
+      <template v-else>
+        <div class="build-head custom-grid">
+          <span>配件</span>
+          <span class="col-category">分类</span>
+          <span class="col-part">型号</span>
+          <span class="col-qty">数量</span>
+          <span class="col-price">单价</span>
+          <span class="col-subtotal">小计</span>
+          <span class="col-action"></span>
+        </div>
+
+        <div
+          v-for="row in customFixedRows"
+          :key="`${row.slot}-${row.id}`"
+          class="build-row custom custom-grid"
+        >
+          <span class="slot-label">{{ row.label }}</span>
+          <span class="col-category">
+            <span class="badge">{{ row.label }}</span>
+          </span>
+          <span class="col-part">
+            <input v-model.trim="row.name" class="input model-input" type="text" :placeholder="modelPlaceholder(row.category)" />
+          </span>
+          <span class="col-qty">
+            <input v-model.number="row.quantity" class="input qty" type="number" min="1" step="1" />
+          </span>
+          <span class="col-price">
+            <input v-model.number="row.price" class="input price-input" type="number" min="0" step="0.01" placeholder="0" />
+          </span>
+          <span class="col-subtotal mono">{{ customRowHasContent(row) ? formatPrice(customRowSubtotal(row)) : '—' }}</span>
+          <span class="col-action"></span>
+        </div>
+
+        <div
+          v-for="(row, index) in customExtraRows"
+          :key="row.id"
+          class="build-row custom extra custom-grid"
+        >
+          <span class="slot-label">配件 {{ index + 1 }}</span>
+          <span class="col-category">
+            <select v-model="row.category" class="select category-select">
+              <option v-for="option in customCategoryOptions" :key="option.value" :value="option.value">
+                {{ option.label }}
+              </option>
+            </select>
+          </span>
+          <span class="col-part">
+            <input v-model.trim="row.name" class="input model-input" type="text" :placeholder="modelPlaceholder(row.category)" />
+          </span>
+          <span class="col-qty">
+            <input v-model.number="row.quantity" class="input qty" type="number" min="1" step="1" />
+          </span>
+          <span class="col-price">
+            <input v-model.number="row.price" class="input price-input" type="number" min="0" step="0.01" placeholder="0" />
+          </span>
+          <span class="col-subtotal mono">{{ customRowHasContent(row) ? formatPrice(customRowSubtotal(row)) : '—' }}</span>
+          <span class="col-action">
+            <button class="icon-btn" type="button" title="删除配件" @click="removeCustomRow(row)">✕</button>
+          </span>
+        </div>
+      </template>
 
       <div class="build-total">
-        <span class="muted">共 {{ allRows.filter((row) => row.partId).length }} 件配件</span>
+        <span class="muted">共 {{ displayCount }} 件配件</span>
         <div class="total-value">
-          合计 <strong>{{ formatPrice(total) }}</strong>
+          合计 <strong>{{ formatPrice(displayTotal) }}</strong>
         </div>
       </div>
     </div>
 
-    <section class="card compat-card">
+    <section v-if="mode === 'library'" class="card compat-card">
       <div class="compat-head">
         <div>
           <div class="compat-title">兼容性与功耗</div>
@@ -417,6 +624,25 @@ export default {
 </template>
 
 <style scoped>
+.build-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.build-mode-tabs {
+  margin: 0;
+}
+
+.build-mode-meta {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .build-card {
   overflow: hidden;
 }
@@ -428,6 +654,11 @@ export default {
   align-items: center;
   gap: 10px;
   padding: 11px 16px;
+}
+
+.build-head.custom-grid,
+.build-row.custom-grid {
+  grid-template-columns: 76px 90px minmax(160px, 1fr) 78px 112px 106px 34px;
 }
 
 .build-head {
@@ -473,6 +704,17 @@ export default {
   text-align: center;
 }
 
+.model-input,
+.price-input {
+  width: 100%;
+  height: 30px;
+  font-size: 12px;
+}
+
+.price-input {
+  text-align: right;
+}
+
 .category-select {
   height: 30px;
   font-size: 12px;
@@ -486,6 +728,12 @@ export default {
 .col-action {
   display: flex;
   justify-content: flex-end;
+}
+
+.build-empty {
+  padding: 26px 16px;
+  text-align: center;
+  font-size: 12.5px;
 }
 
 .compat-card {
@@ -612,6 +860,11 @@ export default {
     grid-template-columns: 64px 80px minmax(140px, 1fr) 64px 76px 88px 30px;
     gap: 8px;
     padding: 10px;
+  }
+
+  .build-head.custom-grid,
+  .build-row.custom-grid {
+    grid-template-columns: 64px 80px minmax(120px, 1fr) 64px 90px 88px 30px;
   }
 }
 </style>

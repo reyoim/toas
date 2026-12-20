@@ -12,6 +12,7 @@ export default {
     layoutFiles: { type: Array, default: () => [] },
     currentLayoutFile: { type: String, default: '' },
     layoutDirty: { type: Boolean, default: false },
+    layoutSaving: { type: Boolean, default: false },
     layoutColumns: { type: Array, default: () => [] },
     bottomSlots: { type: Array, default: () => [] },
     layout: { type: Object, required: true },
@@ -110,10 +111,16 @@ export default {
         <select class="select layout-select" :value="currentLayoutFile" @change="onChange">
           <option v-for="file in layoutFiles" :key="file" :value="file">{{ file }}</option>
         </select>
-        <button class="btn sm" type="button" @click="$emit('create-layout')">新增</button>
-        <button class="btn sm" type="button" @click="$emit('import-layout')">导入</button>
-        <button class="btn sm" type="button" @click="$emit('export-layout')">导出</button>
-        <button class="btn sm primary" type="button" @click="$emit('save-layout')">保存</button>
+        <button class="btn sm" type="button" :disabled="layoutSaving" @click="$emit('create-layout')">新增</button>
+        <button class="btn sm" type="button" :disabled="layoutSaving" @click="$emit('import-layout')">导入</button>
+        <button class="btn sm" type="button" :disabled="layoutSaving" @click="$emit('export-layout')">导出</button>
+        <button
+          class="btn sm primary"
+          type="button"
+          :disabled="!layoutDirty || layoutSaving"
+          :title="layoutDirty ? '保存当前布局到文件' : '当前没有未保存的修改'"
+          @click="$emit('save-layout')"
+        >{{ layoutSaving ? '保存中…' : '保存' }}</button>
         <span v-if="layoutDirty" class="badge warning">未保存</span>
       </div>
       <div class="row wrap toolbar-meta">

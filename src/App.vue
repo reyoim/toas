@@ -130,6 +130,8 @@ export default {
       diaryLogs: [],
       appSettings: {
         autoStart: false,
+        autoStartMinimized: false,
+        startedHidden: false,
         requireAdmin: false,
         autoFullscreenIOnly: false,
         hardwareAcceleration: false,
@@ -207,6 +209,7 @@ export default {
       quickCommands: {},
       previousRoute: '',
       iOnlyEditing: false,
+      layoutSaving: false,
       menus: APP_MENUS
     }
   },
@@ -376,7 +379,7 @@ export default {
     viewProps() {
       const name = this.$route.name
       if (name === 'home') return { count: this.count, info: this.info }
-      if (name === 'cpu') {
+      if (name === 'hardware') {
         return {
           status: this.status,
           running: this.benchmarkRunning,
@@ -403,7 +406,7 @@ export default {
       if (name === 'home') {
         return { increment: () => { this.count += 1 } }
       }
-      if (name === 'cpu') {
+      if (name === 'hardware') {
         return { run: this.runCpuBenchmark }
       }
       if (name === 'events') {
@@ -450,6 +453,7 @@ export default {
         layoutFiles: this.layoutFiles,
         currentLayoutFile: this.currentLayoutFile,
         layoutDirty: this.layoutDirty,
+        layoutSaving: this.layoutSaving,
         layoutColumns: this.layoutColumns,
         bottomSlots: BOTTOM_SLOTS,
         layout: this.layout,
@@ -563,7 +567,7 @@ export default {
     await this.loadLayouts()
 
     // 开启“开机自动进入全屏 IOnly”时，启动后直接进入全屏预览
-    if (this.appSettings.autoFullscreenIOnly && this.isIOnly && !this.isFullscreen) {
+    if (this.appSettings.autoFullscreenIOnly && this.isIOnly && !this.isFullscreen && !this.appSettings.startedHidden) {
       this.api.enterFullscreen?.()
     }
 
@@ -727,6 +731,14 @@ export default {
       this.paletteOpen = true
     },
     async openPaletteRoute(route) {
+      if (route === '/cpu') {
+        await this.runAction('openHardware', { tab: 'cpu' })
+        return
+      }
+      if (route === '/build') {
+        await this.runAction('openHardware', { tab: 'build' })
+        return
+      }
       const page = PAGE_BY_ROUTE[route]
       if (page?.action) await this.runAction(page.action)
     },
@@ -854,11 +866,34 @@ export default {
       // 以主进程采样时间为基准，避免缓存造成运行时长跳变
       this.statusReceivedAt = this.status?.time ? Date.parse(this.status.time) : Date.now()
     },
-    // 首页 编辑/取消 按钮：切换显示/隐藏布局编辑控件，布局未保存时不允许退出编辑
-    toggleIOnlyEdit() {
+    // 首页 编辑/取消 按钮：取消时若有未保存修改先确认，并恢复为上次保存的布局
+    async toggleIOnlyEdit() {
       this.activeMenu = ''
-      if (this.iOnlyEditing && this.layoutDirty) return
-      this.iOnlyEditing = !this.iOnlyEditing
+      if (!this.iOnlyEditing) {
+        this.iOnlyEditing = true
+        this.layoutMessage = ''
+        return
+      }
+      if (this.layoutDirty) {
+        const confirmed = await showDialog({
+          title: '放弃未保存的布局修改',
+          message: '当前布局有未保存的修改，取消编辑后将恢复为上次保存的布局，是否继续？',
+          confirmText: '放弃修改',
+          cancelText: '继续编辑'
+        })
+        if (!confirmed) return
+        await this.loadLayouts(this.currentLayoutFile)
+      }
+      this.iOnlyEditing = false
+    },
+    async confirmLayoutDiscard(message) {
+      if (!this.layoutDirty) return true
+      return await showDialog({
+        title: '未保存的布局',
+        message,
+        confirmText: '继续',
+        cancelText: '取消'
+      })
     },
     async loadLayouts(name) {
       if (!this.api?.loadLayout) return
@@ -875,40 +910,59 @@ export default {
     async changeLayout(event) {
       const name = event.target.value
       if (!name || name === this.currentLayoutFile) return
-      if (this.layoutDirty && !(await showDialog({ message: '当前布局有未保存的修改，切换后将丢失，是否继续？' }))) {
+      if (name && !(await this.confirmLayoutDiscard('当前布局有未保存的修改，切换后将丢失，是否继续？'))) {
         event.target.value = this.currentLayoutFile
         return
       }
       await this.loadLayouts(name)
     },
     async saveLayout() {
-      if (!this.api?.saveLayout) return
-      const data = await this.api.saveLayout(this.currentLayoutFile, clone(this.layout))
-      if (!data?.ok) {
-        this.layoutMessage = data?.error || '保存失败'
-        return
+      if (!this.api?.saveLayout || this.layoutSaving) return
+      this.layoutSaving = true
+      try {
+        const data = await this.api.saveLayout(this.currentLayoutFile, clone(this.layout))
+        if (!data?.ok) {
+          this.layoutMessage = data?.error || '保存失败'
+          return
+        }
+        this.layoutFiles = Array.isArray(data.files) ? data.files : this.layoutFiles
+        this.currentLayoutFile = data.current || this.currentLayoutFile
+        this.layoutDirty = false
+        this.layoutMessage = '布局已保存'
+      } finally {
+        this.layoutSaving = false
       }
-      this.layoutFiles = Array.isArray(data.files) ? data.files : this.layoutFiles
-      this.currentLayoutFile = data.current || this.currentLayoutFile
-      this.layoutDirty = false
-      this.layoutMessage = '布局已保存'
     },
     async createLayout() {
-      if (!this.api?.createLayout) return
-      const data = await this.api.createLayout()
-      if (!data?.ok) {
-        this.layoutMessage = data?.error || '新增布局失败'
-        return
+      if (!this.api?.createLayout || this.layoutSaving) return
+      if (!(await this.confirmLayoutDiscard('当前布局有未保存的修改，新增布局将丢失这些修改，是否继续？'))) return
+      this.layoutSaving = true
+      try {
+        const data = await this.api.createLayout()
+        if (!data?.ok) {
+          this.layoutMessage = data?.error || '新增布局失败'
+          return
+        }
+        this.layoutFiles = Array.isArray(data.files) ? data.files : []
+        this.currentLayoutFile = data.current || ''
+        Object.assign(this.layout, this.normalizeLayout(data.layout))
+        this.layoutDirty = false
+        this.layoutMessage = `已新增 ${data.current}`
+        await this.loadQuickCommands()
+      } finally {
+        this.layoutSaving = false
       }
-      this.layoutFiles = Array.isArray(data.files) ? data.files : []
-      this.currentLayoutFile = data.current || ''
-      Object.assign(this.layout, this.normalizeLayout(data.layout))
-      this.layoutDirty = false
-      this.layoutMessage = `已新增 ${data.current}`
     },
     async importLayout() {
-      if (!this.api?.importLayout) return
-      const data = await this.api.importLayout()
+      if (!this.api?.importLayout || this.layoutSaving) return
+      if (!(await this.confirmLayoutDiscard('当前布局有未保存的修改，导入布局将丢失这些修改，是否继续？'))) return
+      this.layoutSaving = true
+      let data = null
+      try {
+        data = await this.api.importLayout()
+      } finally {
+        this.layoutSaving = false
+      }
       if (data?.canceled) return
       if (!data?.ok) {
         this.layoutMessage = data?.error || '导入失败'
@@ -1027,6 +1081,8 @@ export default {
     applySettings(data) {
       this.appSettings = {
         autoStart: Boolean(data.autoStart),
+        autoStartMinimized: Boolean(data.autoStartMinimized),
+        startedHidden: Boolean(data.startedHidden),
         requireAdmin: Boolean(data.requireAdmin),
         autoFullscreenIOnly: Boolean(data.autoFullscreenIOnly),
         hardwareAcceleration: Boolean(data.hardwareAcceleration),
@@ -1347,11 +1403,13 @@ export default {
       :show-i-only="isIOnly"
       :i-only-editing="iOnlyEditMode"
       :i-only-dirty="layoutDirty"
+      :settings-active="$route.name === 'settings'"
       :is-maximized="isMaximized"
       @toggle-menu="toggleMenu"
       @run-action="runAction"
       @enter-ionly="toggleIOnlyEdit"
       @open-palette="openPalette"
+      @open-settings="runAction('openSettings')"
       @minimize="api?.minimize()"
       @toggle-maximize="api?.toggleMaximize()"
       @close="api?.close()"

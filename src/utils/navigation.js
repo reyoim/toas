@@ -25,7 +25,20 @@ export const NAV_PAGES = [
     badge: '事件',
     keywords: '定时 提醒 条件 自动 触发 日历 日志 邮件 动作 流程'
   },
+
   {
+    id: 'p2p',
+    menu: { label: '远程' },
+    route: '/p2p',
+    routeNames: ['p2p'],
+    aliases: ['/p2p'],
+    title: '远程',
+    sub: '局域网发现设备、访问文件与远程桌面控制',
+    action: 'openP2P',
+    badge: 'P2P',
+    keywords: 'p2p 远程 局域网 发现 授权 桌面 控制 文件 传输 键盘 鼠标'
+  },
+    {
     id: 'server',
     menu: { label: '服务器' },
     route: '/server',
@@ -38,52 +51,16 @@ export const NAV_PAGES = [
     keywords: 'ssh 终端 sftp 文件 上传 下载 批量 命令 片段 tab 补全 监控 密钥 服务器'
   },
   {
-    id: 'p2p',
-    menu: { label: 'P2P远程' },
-    route: '/p2p',
-    routeNames: ['p2p'],
-    aliases: ['/p2p'],
-    title: 'P2P远程',
-    sub: '局域网发现设备、访问文件与远程桌面控制',
-    action: 'openP2P',
-    badge: 'P2P',
-    keywords: 'p2p 远程 局域网 发现 授权 桌面 控制 文件 传输 键盘 鼠标'
-  },
-  {
-    id: 'cpu',
-    menu: { label: '工具', itemLabel: '性能测试' },
-    route: '/cpu',
-    routeNames: ['cpu'],
-    aliases: ['/cpu'],
-    title: '性能测试',
-    sub: 'CPU 单核与多核跑分',
-    action: 'openCpuTest',
-    badge: 'CPU',
-    keywords: 'cpu 跑分 性能 基准 测试 单核 多核'
-  },
-  {
-    id: 'build',
-    menu: { label: '工具', itemLabel: '电脑组装' },
-    route: '/build',
-    routeNames: ['build'],
-    aliases: ['/build'],
-    title: '电脑组装',
-    sub: '配件清单、兼容性与功耗估算',
-    action: 'openBuild',
-    badge: '装机',
-    keywords: '装机 电脑 配置 配件 兼容 功耗 主板 显卡 电源 机箱'
-  },
-  {
     id: 'hardware',
-    menu: { label: '工具', itemLabel: '硬件信息' },
+    menu: { label: '工具', itemLabel: '硬件与性能' },
     route: '/hardware',
-    routeNames: ['hardware'],
-    aliases: ['/hardware'],
-    title: '硬件信息',
-    sub: '处理器、内存、显卡、存储与运行环境',
+    routeNames: ['hardware', 'cpu', 'build'],
+    aliases: ['/hardware', '/cpu', '/build'],
+    title: '硬件与性能',
+    sub: '硬件信息、电脑组装与 CPU 性能测试',
     action: 'openHardware',
     badge: '硬件',
-    keywords: '硬件 处理器 cpu 内存 显卡 存储 显示器 网络 系统 主板'
+    keywords: '硬件 处理器 cpu 跑分 性能 基准 测试 单核 多核 装机 电脑 配置 配件 兼容 功耗 主板 显卡 电源 内存 存储 显示器 网络 系统'
   },
   {
     id: 'tools',
@@ -111,7 +88,6 @@ export const NAV_PAGES = [
   },
   {
     id: 'settings',
-    menu: { label: '设置' },
     route: '/settings',
     routeNames: ['settings'],
     aliases: ['/settings'],

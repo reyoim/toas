@@ -118,17 +118,32 @@ export default {
       if (!confirmed) return
       this.busyKey = `startup-${item.name}`
       try {
-        const result = await window.electronAPI?.removeStartupItem?.(item)
+        // 传给 IPC 的必须是普通对象，直接传 Vue 响应式 Proxy 会导致结构化克隆失败
+        const payload = {
+          name: item.name,
+          command: item.command,
+          location: item.location,
+          user: item.user
+        }
+        const result = await window.electronAPI?.removeStartupItem?.(payload)
         if (!result?.ok) {
           await showDialog({
             title: '移除失败',
             message: result?.error || '无法移除该启动项',
             confirmText: '知道了',
-            cancelText: '取消'
+            cancelText: '关闭'
           })
           return
         }
         await this.loadStartup()
+      } catch (error) {
+        console.error('[Startup] 移除启动项异常:', error)
+        await showDialog({
+          title: '移除失败',
+          message: `移除启动项时发生异常：${error?.message || error || '未知错误'}`,
+          confirmText: '知道了',
+          cancelText: '关闭'
+        })
       } finally {
         this.busyKey = ''
       }
@@ -174,15 +189,10 @@ export default {
 
 <template>
   <div class="page">
-    <div class="page-title">
-      <div>
-        <h2>启动与服务</h2>
-        <div class="desc">查看并管理 Windows 开机启动项与系统服务</div>
-      </div>
-      <button class="btn" type="button" :disabled="loading || Boolean(busyKey)" @click="refresh">{{ loading ? '读取中…' : busyKey ? '处理中…' : '刷新' }}</button>
-    </div>
 
     <div class="startup-toolbar">
+      <input v-model="search" class="input startup-search" :placeholder="activeTab === 'startup' ? '搜索启动项名称或命令' : '搜索服务名称或显示名称'" />
+
       <div class="startup-tabs">
         <button
           class="btn sm"
@@ -196,8 +206,10 @@ export default {
           type="button"
           @click="activeTab = 'services'"
         >系统服务</button>
+      <button class="btn sm" type="button" :disabled="loading || Boolean(busyKey)" @click="refresh">{{ loading ? '读取中…' : busyKey ? '处理中…' : '刷新' }}</button>
+
       </div>
-      <input v-model="search" class="input startup-search" :placeholder="activeTab === 'startup' ? '搜索启动项名称或命令' : '搜索服务名称或显示名称'" />
+
     </div>
 
     <div v-if="error" class="notice error">{{ error }}</div>

@@ -2,6 +2,7 @@
 import { TOOLS } from '../utils/tools'
 import { showDialog } from '../utils/dialog'
 import { filterSearchItems } from '../utils/search'
+import { parseLooseJson } from '../utils/looseJson'
 
 // 逐行文本差异（LCS），超过上限时退化为逐行对比，避免页面卡顿
 function computeLineDiff(leftText, rightText) {
@@ -347,12 +348,12 @@ export default {
     diffJsonError() {
       if (this.diffTab !== 'json') return ''
       try {
-        JSON.parse(this.diffLeft || '')
+        parseLooseJson(this.diffLeft || '')
       } catch (error) {
         return `左侧 JSON 解析失败：${error.message}`
       }
       try {
-        JSON.parse(this.diffRight || '')
+        parseLooseJson(this.diffRight || '')
       } catch (error) {
         return `右侧 JSON 解析失败：${error.message}`
       }
@@ -361,8 +362,14 @@ export default {
     diffRows() {
       if (this.diffTab === 'json') {
         if (this.diffJsonError) return []
-        const left = JSON.parse(this.diffLeft || 'null')
-        const right = JSON.parse(this.diffRight || 'null')
+        let left = null
+        let right = null
+        try {
+          left = parseLooseJson(this.diffLeft || 'null')
+          right = parseLooseJson(this.diffRight || 'null')
+        } catch {
+          return []
+        }
         return computeJsonDiff(left, right)
       }
       return computeLineDiff(this.diffLeft, this.diffRight)
@@ -643,7 +650,7 @@ export default {
         return
       }
       try {
-        const parsed = JSON.parse(text)
+        const parsed = parseLooseJson(text)
         this.jsonOutput = JSON.stringify(parsed, null, compact ? 0 : 2)
         this.jsonError = ''
       } catch (error) {
@@ -676,13 +683,24 @@ export default {
     },
     encodeUnicode() {
       this.encOutput = Array.from(this.encInput)
-        .map((char) => `\\u${char.charCodeAt(0).toString(16).toUpperCase().padStart(4, '0')}`)
+        .map((char) => {
+          const codePoint = char.codePointAt(0)
+          if (codePoint > 0xffff) {
+            // 补充平面字符（如 emoji）输出 UTF-16 代理对，保证可还原
+            return Array.from({ length: char.length }, (_, index) =>
+              `\\u${char.charCodeAt(index).toString(16).toUpperCase().padStart(4, '0')}`
+            ).join('')
+          }
+          return `\\u${codePoint.toString(16).toUpperCase().padStart(4, '0')}`
+        })
         .join('')
     },
     decodeUnicode() {
-      this.encOutput = String(this.encInput).replace(/\\u([0-9a-fA-F]{4})/g, (_, hex) =>
-        String.fromCharCode(Number.parseInt(hex, 16))
-      )
+      this.encOutput = String(this.encInput).replace(/\\u\{([0-9a-fA-F]{1,6})\}|\\u([0-9a-fA-F]{4})/g, (match, code, hex) => {
+        const codePoint = Number.parseInt(code || hex, 16)
+        if (!Number.isFinite(codePoint) || codePoint > 0x10ffff) return match
+        return String.fromCodePoint(codePoint)
+      })
     },
     timestampToTime() {
       const raw = String(this.timeInput || '').trim()
@@ -695,7 +713,8 @@ export default {
         this.timeResult = '时间戳格式不正确'
         return
       }
-      const ms = raw.replace(/^-/, '').length >= 13 ? numeric : numeric * 1000
+      // 按数量级区分秒与毫秒，兼容带小数的秒级时间戳
+      const ms = Math.abs(numeric) >= 1e11 ? numeric : numeric * 1000
       const date = new Date(ms)
       if (Number.isNaN(date.getTime())) {
         this.timeResult = '时间戳超出范围'
@@ -714,7 +733,10 @@ export default {
         this.dateResult = '请输入时间'
         return
       }
-      const date = new Date(raw.replace(/-/g, '/'))
+      // 仅对 YYYY-MM-DD [HH:mm:ss] 格式做斜杠替换，保留 ISO 字符串的 T / Z 解析规则
+      const normalized =
+        /^\d{4}[-/]\d{1,2}[-/]\d{1,2}(?:$|\s)/.test(raw) && !raw.includes('T') ? raw.replace(/-/g, '/') : raw
+      const date = new Date(normalized)
       if (Number.isNaN(date.getTime())) {
         this.dateResult = '时间格式不正确，例如 2026-01-01 12:00:00'
         return
@@ -731,7 +753,9 @@ export default {
     },
     decodeBase64() {
       try {
-        const binary = atob(String(this.base64Input || '').trim())
+        const raw = String(this.base64Input || '').replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/')
+        const normalized = raw + '='.repeat((4 - (raw.length % 4)) % 4)
+        const binary = atob(normalized)
         const bytes = Uint8Array.from(binary, (char) => char.charCodeAt(0))
         this.base64Output = new TextDecoder('utf-8').decode(bytes)
       } catch {
@@ -1036,12 +1060,12 @@ export default {
 
 <template>
   <div v-if="!activeTool" class="page tools-page">
-    <div class="page-title">
+    <!-- <div class="page-title">
       <div>
         <h2>实用工具</h2>
         <div class="desc">常用开发与日常小工具，输入关键词快速查找</div>
       </div>
-    </div>
+    </div> -->
 
     <div class="search-bar">
       <input
@@ -1172,7 +1196,7 @@ export default {
 
             <!-- JSON 格式化 -->
             <template v-else-if="activeTool.id === 'json'">
-              <textarea v-model="jsonInput" class="textarea code-area" rows="8" placeholder="粘贴 JSON 内容"></textarea>
+              <textarea v-model="jsonInput" class="textarea code-area" rows="8" placeholder="粘贴 JSON 内容（支持未加引号的键名、单引号、尾随逗号与注释，可直接粘贴 JS 对象片段）"></textarea>
               <div class="row wrap tool-actions">
                 <button class="btn primary" type="button" @click="formatJson(false)">格式化</button>
                 <button class="btn" type="button" @click="formatJson(true)">压缩</button>

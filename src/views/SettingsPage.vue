@@ -3,9 +3,7 @@ const PAGE_HOTKEY_PAGES = [
   { route: '/ionly', label: '首页 / IOnly', desc: '打开首页与 IOnly 布局页面' },
   { route: '/events', label: '事件', desc: '打开事件与触发日志页面' },
   { route: '/server', label: '服务器', desc: '打开服务器与 SSH 页面' },
-  { route: '/cpu', label: '性能测试', desc: '打开 CPU 性能测试页面' },
-  { route: '/build', label: '电脑组装', desc: '打开装机兼容性与功耗估算页面' },
-  { route: '/hardware', label: '硬件信息', desc: '打开硬件信息页面' },
+  { route: '/hardware', label: '硬件与性能', desc: '打开硬件信息、电脑组装与性能测试页面' },
   { route: '/tools', label: '实用工具', desc: '打开实用工具页面' },
   { route: '/startup', label: '启动与服务', desc: '打开启动项与服务管理页面' },
   { route: '/settings', label: '设置', desc: '打开设置页面' }
@@ -411,9 +409,22 @@ export default {
         <div class="setting-row">
           <div class="setting-info">
             <div class="setting-name">开机自动启动</div>
-            <div class="setting-desc">登录 Windows 后自动在后台启动 ToAS工具箱</div>
+            <div class="setting-desc">登录 Windows 后自动启动 ToAS工具箱</div>
           </div>
           <button class="switch" :class="{ on: settings.autoStart }" type="button" @click="toggle('autoStart', settings.autoStart)"></button>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-name">开机自启时自动最小化到托盘</div>
+            <div class="setting-desc">仅在 Windows 开机自动启动时隐藏主窗口到系统托盘，手动正常启动不会隐藏；需要开启上面的“开机自动启动”</div>
+          </div>
+          <button
+            class="switch"
+            :class="{ on: settings.autoStartMinimized }"
+            type="button"
+            @click="toggle('autoStartMinimized', settings.autoStartMinimized)"
+          ></button>
         </div>
 
         <div class="setting-row">

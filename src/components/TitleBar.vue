@@ -8,9 +8,10 @@ export default {
     showIOnly: { type: Boolean, default: false },
     iOnlyEditing: { type: Boolean, default: false },
     iOnlyDirty: { type: Boolean, default: false },
+    settingsActive: { type: Boolean, default: false },
     isMaximized: { type: Boolean, default: false }
   },
-  emits: ['toggle-menu', 'run-action', 'enter-ionly', 'open-palette', 'minimize', 'toggle-maximize', 'close'],
+  emits: ['toggle-menu', 'run-action', 'enter-ionly', 'open-palette', 'open-settings', 'minimize', 'toggle-maximize', 'close'],
   methods: {
     onMenuClick(menu) {
       if (menu.items && menu.items.length) {
@@ -78,11 +79,10 @@ export default {
         class="ionly-btn"
         :class="{ active: iOnlyEditing }"
         type="button"
-        :disabled="iOnlyEditing && iOnlyDirty"
         :title="
           iOnlyEditing
             ? iOnlyDirty
-              ? '布局未保存，请先保存后再取消编辑'
+              ? '取消编辑（将放弃未保存的修改）'
               : '取消编辑'
             : '编辑布局'
         "
@@ -93,6 +93,19 @@ export default {
     </transition>
 
     <div class="window-controls">
+      <button
+        class="win-btn settings-btn"
+        :class="{ active: settingsActive }"
+        type="button"
+        title="设置"
+        aria-label="设置"
+        @click="$emit('open-settings')"
+      >
+        <svg viewBox="0 0 16 16" width="14" height="14" fill="none">
+          <circle cx="8" cy="8" r="2.2" stroke="currentColor" stroke-width="1.25" />
+          <path d="M13.2 8c0-.3-.03-.6-.08-.9l1.1-.86-1.2-2.08-1.3.52a5.23 5.23 0 0 0-1.55-.9L9.96 2.4H7.56l-.2 1.38a5.23 5.23 0 0 0-1.56.9l-1.3-.52-1.2 2.08 1.1.86a5.4 5.4 0 0 0 0 1.8l-1.1.86 1.2 2.08 1.3-.52c.47.38 1.01.68 1.56.9l.2 1.38h2.4l.21-1.38a5.23 5.23 0 0 0 1.55-.9l1.3.52 1.2-2.08-1.1-.86c.05-.3.08-.6.08-.9Z" stroke="currentColor" stroke-width="1.15" stroke-linejoin="round" />
+        </svg>
+      </button>
       <button class="win-btn" type="button" title="最小化" @click="$emit('minimize')">
         <svg viewBox="0 0 12 12" width="12" height="12"><path d="M2 6h8" stroke="currentColor" stroke-width="1.2" /></svg>
       </button>
@@ -324,6 +337,16 @@ export default {
 .win-btn:hover {
   background: var(--bg-soft);
   color: var(--text);
+}
+
+.win-btn.settings-btn {
+  width: 32px;
+  margin-right: 4px;
+}
+
+.win-btn.settings-btn.active {
+  background: var(--primary-soft);
+  color: var(--primary);
 }
 
 .win-btn.close:hover {

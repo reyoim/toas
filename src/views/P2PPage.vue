@@ -7,6 +7,8 @@ const QUALITY_PRESETS = {
 }
 
 const FPS_OPTIONS = [60, 90, 100, 120]
+// 鼠标移动发送频率上限：约 250Hz，兼顾跟手与流畅度，避免 500Hz 高频发送造成抖动
+const POINTER_MOVE_SEND_INTERVAL_MS = 1000 / 250
 
 function toBytes(value) {
   if (!value) return null
@@ -228,6 +230,7 @@ export default {
     // 高频鼠标事件使用的非响应式状态，避免 250Hz 以上事件触发 Vue 响应式更新开销
     this.moveTimer = null
     this.lastMoveAt = 0
+    this.moveNextAt = 0
     this.pendingMove = null
     this.lastSentPoint = null
     this.lastRemotePoint = { x: 0, y: 0 }
@@ -1347,19 +1350,29 @@ export default {
       this.pendingMove = point
       this.lastRemotePoint = point
       const now = performance.now()
-      if (now - (this.lastMoveAt || 0) >= 2) {
+      const interval = POINTER_MOVE_SEND_INTERVAL_MS
+      if (!this.moveNextAt) this.moveNextAt = now
+      if (now >= this.moveNextAt) {
         if (this.moveTimer) {
           clearTimeout(this.moveTimer)
           this.moveTimer = null
         }
+        // 按固定节拍推进下一次发送时间，避免高频事件时超过 250Hz
+        const overdue = now - this.moveNextAt
+        this.moveNextAt =
+          overdue > interval * 4
+            ? now + interval
+            : this.moveNextAt + interval * (Math.floor(overdue / interval) + 1)
         this.flushPendingMove(now)
         return
       }
       if (this.moveTimer) return
-      const wait = Math.max(0, 2 - (now - this.lastMoveAt))
+      const wait = Math.max(1, Math.ceil(this.moveNextAt - now))
       this.moveTimer = setTimeout(() => {
         this.moveTimer = null
-        this.flushPendingMove(performance.now())
+        const fireAt = performance.now()
+        this.moveNextAt = fireAt + interval
+        this.flushPendingMove(fireAt)
       }, wait)
     },
     flushPendingMove(now) {
@@ -1870,14 +1883,6 @@ export default {
               <span class="muted small">在左侧选择设备并点击「文件访问」或「远程桌面」，对方确认授权后即可使用</span>
             </div>
             <div class="info-row">
-              <span>设备名称</span>
-              <strong class="truncate" :title="status.deviceName">{{ status.deviceName || '—' }}</strong>
-            </div>
-            <div class="info-row">
-              <span>设备 ID</span>
-              <strong class="mono">{{ shortId }}</strong>
-            </div>
-            <div class="info-row">
               <span>本机地址</span>
               <div class="address-list">
                 <span v-if="!localAddresses.length" class="muted">—</span>
@@ -1886,6 +1891,14 @@ export default {
                   <button class="btn sm" type="button" @click="copyAddress(address)">{{ copiedAddress === address ? '已复制' : '复制' }}</button>
                 </span>
               </div>
+            </div>
+            <div class="info-row">
+              <span>设备名称</span>
+              <strong class="truncate" :title="status.deviceName">{{ status.deviceName || '—' }}</strong>
+            </div>
+            <div class="info-row">
+              <span>设备 ID</span>
+              <strong class="mono">{{ shortId }}</strong>
             </div>
             <div class="info-row">
               <span>远程服务</span>

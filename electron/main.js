@@ -52,6 +52,23 @@ function migrateOldUserData() {
 
 migrateOldUserData()
 
+// 单实例锁：避免窗口关闭到托盘或前一次实例未完全退出时重复启动多个实例，造成画面卡顿与资源竞争
+if (process.platform !== 'darwin') {
+  const gotSingleInstanceLock = app.requestSingleInstanceLock()
+  if (!gotSingleInstanceLock) {
+    app.exit(0)
+  } else {
+    app.on('second-instance', () => {
+      // 已有实例时直接恢复/显示现有窗口（包括最小化或隐藏到托盘的情况）
+      try {
+        showMainWindow()
+      } catch {
+        // 忽略窗口聚焦异常
+      }
+    })
+  }
+}
+
 // 本地接口端口，仅监听 127.0.0.1，不对外网开放
 const API_PORT = Number(process.env.TOAS_API_PORT) || 18790
 const API_ENDPOINTS = ['/snap', '/screen', '/data', '/device', '/service', '/time', '/all', '/health']
@@ -185,6 +202,7 @@ const LAYOUT_SLOT_KEYS = Object.keys(DEFAULT_LAYOUT)
 let events = []
 let eventLogs = []
 let buildItems = []
+let buildConfig = { mode: 'library', customItems: [] }
 let smtpConfig = null
 const DEFAULT_MONITOR_ALERTS = {
   enabled: false,
@@ -196,6 +214,7 @@ const DEFAULT_MONITOR_ALERTS = {
 }
 let settings = {
   autoStart: false,
+  autoStartMinimized: false,
   requireAdmin: false,
   autoFullscreenIOnly: false,
   hardwareAcceleration: false,
@@ -274,19 +293,73 @@ function readHardwareAccelerationPreference() {
       saved = Array.isArray(defaultStores.settings) ? defaultStores.settings[0] : null
     }
     if (!saved && legacySettings) saved = legacySettings
+    if (saved && typeof saved.hardwareAcceleration === 'boolean') {
+      return saved.hardwareAcceleration === true
+    }
+    // 兜底读取 userData 中的硬件加速标记（数据目录无写入权限时仍能记住开关）
+    try {
+      const markerFile = path.join(app.getPath('userData'), HARDWARE_ACCELERATION_MARKER_FILE)
+      if (fs.existsSync(markerFile)) {
+        const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8'))
+        if (marker && typeof marker.enabled === 'boolean') return marker.enabled === true
+      }
+    } catch {
+      // 忽略标记读取异常
+    }
     return Boolean(saved && saved.hardwareAcceleration === true)
   } catch {
     return false
   }
 }
 
+const HARDWARE_ACCELERATION_MARKER_FILE = 'hardware-acceleration.json'
+let hardwareAccelerationMarkerCache = null
+
+function clearStaleGpuCaches() {
+  // 清理上次运行残留的 GPU 缓存，避免重启后着色器/合成缓存异常导致回退软件渲染而变卡
+  try {
+    const userData = app.getPath('userData')
+    for (const name of ['GPUCache', 'DawnCache', 'GrShaderCache', 'ShaderCache']) {
+      try {
+        const dir = path.join(userData, name)
+        if (fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true })
+      } catch {
+        // 单个目录清理失败时忽略
+      }
+    }
+  } catch {
+    // 忽略缓存清理异常
+  }
+}
+
+function syncHardwareAccelerationMarker(enabled) {
+  const value = Boolean(enabled)
+  if (hardwareAccelerationMarkerCache === value) return
+  try {
+    writeFileAtomic(
+      path.join(app.getPath('userData'), HARDWARE_ACCELERATION_MARKER_FILE),
+      JSON.stringify({ enabled: value })
+    )
+    hardwareAccelerationMarkerCache = value
+  } catch {
+    // 忽略标记写入异常
+  }
+}
+
 if (!readHardwareAccelerationPreference()) {
   app.disableHardwareAcceleration()
+} else {
+  // 硬件加速开启时固定走硬件渲染路径，避免启动后自动降级到软件渲染导致卡顿
+  app.commandLine.appendSwitch('ignore-gpu-blocklist')
+  app.commandLine.appendSwitch('enable-gpu-rasterization')
+  app.commandLine.appendSwitch('enable-zero-copy')
+  clearStaleGpuCaches()
 }
 
 let tray = null
 let miniWindow = null
 let isQuitting = false
+let startupHidden = false
 let hotkeyRegistered = false
 let hotkeyError = ''
 let hotkeysSuspended = false
@@ -415,10 +488,16 @@ function saveEventLogsFile() {
 function loadBuildFile() {
   const data = readStoreFile(BUILD_FILE_NAME)
   buildItems = Array.isArray(data.build) ? data.build : []
+  const config = Array.isArray(data.buildconfig) ? data.buildconfig[0] : null
+  buildConfig = {
+    mode: config?.mode === 'custom' ? 'custom' : 'library',
+    customItems: Array.isArray(config?.customItems) ? config.customItems : []
+  }
 }
 
 function saveBuildFile() {
-  writeFileAtomic(getDataFilePath(BUILD_FILE_NAME), serializeStoreSection('build', buildItems))
+  const content = `${serializeStoreSection('build', buildItems)}\n${serializeStoreSection('buildconfig', [buildConfig])}`
+  writeFileAtomic(getDataFilePath(BUILD_FILE_NAME), content)
 }
 
 function broadcastEvents() {
@@ -701,6 +780,7 @@ function saveSettingsFile() {
   if (path.resolve(getDataDir()) !== path.resolve(getDefaultDataDir())) {
     writeFileAtomic(getDataFilePath(SETTINGS_FILE_NAME), settingsSection)
   }
+  syncHardwareAccelerationMarker(settings.hardwareAcceleration)
 }
 
 function getDefaultLayoutDir() {
@@ -876,7 +956,9 @@ function applyAutoStart() {
   try {
     app.setLoginItemSettings({
       openAtLogin: Boolean(settings.autoStart),
-      path: process.execPath
+      path: process.execPath,
+      // 通过启动参数标记是否由开机自启触发，手动启动不带该参数
+      args: settings.autoStart ? ['--autostart'] : []
     })
   } catch (error) {
     console.error(`[Settings] 开机自启设置失败: ${error.message}`)
@@ -3241,6 +3323,102 @@ function registryPathFromLocation(location) {
   return ''
 }
 
+function isStartupFolderLocation(location) {
+  const loc = String(location || '').trim().toLowerCase()
+  return loc === 'startup' || loc === 'common startup' || loc === 'common start menu' || loc.includes('start menu\\programs\\startup') || loc.includes('start menu/programs/startup')
+}
+
+function startupFolderDirs(user, location) {
+  const commonDir = path.join(
+    process.env.ProgramData || 'C:\\ProgramData',
+    'Microsoft',
+    'Windows',
+    'Start Menu',
+    'Programs',
+    'Startup'
+  )
+  const loc = String(location || '').trim().toLowerCase()
+  if (loc.includes('common')) return [commonDir]
+  const userName = String(user || '').split('\\').pop()
+  const currentUser = String(os.userInfo().username || '')
+  const userDir =
+    userName && currentUser && userName.toLowerCase() !== currentUser.toLowerCase()
+      ? path.join('C:\\Users', userName, 'AppData', 'Roaming', 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup')
+      : path.join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'Startup')
+  return [userDir, commonDir]
+}
+
+// 启动文件夹的 WMI Command 通常只有快捷方式文件名，需要到启动文件夹中定位真实路径
+function findStartupShortcut(item = {}) {
+  let command = String(item.command || '').trim()
+  if (command.startsWith('"')) {
+    const end = command.indexOf('"', 1)
+    if (end > 0) command = command.slice(1, end)
+  }
+  if (/^[A-Za-z]:[\\/].*\.lnk$/i.test(command) && fs.existsSync(command)) return command
+  const fileName = path.basename(command)
+  const targetName = String(item.name || '').trim().toLowerCase()
+  for (const dir of startupFolderDirs(item.user, item.location)) {
+    if (!dir || !fs.existsSync(dir)) continue
+    try {
+      const entries = fs.readdirSync(dir).map((file) => ({ file, lower: file.toLowerCase() }))
+      if (/\.lnk$/i.test(fileName)) {
+        const exact = entries.find((entry) => entry.lower === fileName.toLowerCase())
+        if (exact) return path.join(dir, exact.file)
+      }
+      if (targetName) {
+        for (const candidate of [`${targetName}.lnk`, targetName]) {
+          const match = entries.find((entry) => entry.lower === candidate)
+          if (match) return path.join(dir, match.file)
+        }
+      }
+    } catch {
+      // 读取目录失败时继续尝试下一个启动文件夹
+    }
+  }
+  return ''
+}
+
+function isSelfStartupItem(item = {}) {
+  const itemName = String(item.name || '').trim().toLowerCase()
+  if (itemName === 'toas.cn.toolkit' || itemName === 'toas工具箱') return true
+  let command = String(item.command || '').trim()
+  if (command.startsWith('"')) {
+    const end = command.indexOf('"', 1)
+    if (end > 0) command = command.slice(1, end)
+  }
+  const normalizedCommand = command.replace(/\//g, '\\').toLowerCase()
+  const execPath = String(process.execPath || '').replace(/\//g, '\\').toLowerCase()
+  return Boolean(execPath) && (normalizedCommand === execPath || normalizedCommand.startsWith(`${execPath} `))
+}
+
+async function removeRegistryStartupValue(regPath, name) {
+  // 系统服务账户（Local Service / Network Service）的配置单元受系统保护，管理员也无法写入
+  if (/^Registry::HKEY_USERS\\S-1-5-(19|20)\\/i.test(regPath)) {
+    return { ok: false, error: '系统账户（Local Service / Network Service）的启动项受 Windows 保护，无法移除' }
+  }
+  const script = `$ErrorActionPreference='Stop'; Remove-ItemProperty -LiteralPath '${psQuote(regPath)}' -Name '${psQuote(name)}'`
+  const direct = await runPowerShellCapture(script, 10000)
+  if (direct.code === 0) return { ok: true }
+  const directError = direct.error || direct.output || '移除失败'
+  // 属性或路径不存在属于真实错误，无需提权
+  if (/不存在|找不到|cannot find|does not exist|not found/i.test(directError)) {
+    return { ok: false, error: directError }
+  }
+  // 其余失败（含中文“不允许所请求的注册表访问权”、拒绝访问等）统一尝试管理员权限重试
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
+  const elevateScript = `$ErrorActionPreference='Stop'; $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList @('-NoProfile','-NonInteractive','-EncodedCommand','${encoded}'); exit $p.ExitCode`
+  const elevated = await runPowerShellCapture(elevateScript, 60000)
+  if (elevated.code === 0) return { ok: true }
+  const detail = elevated.error || elevated.output || ''
+  if (/cancel|取消|拒绝用户/i.test(detail)) return { ok: false, error: '已取消管理员权限请求' }
+  const finalText = detail || directError
+  if (/denied|not allowed|unauthorized|拒绝|权限|无权|不允许|访问权/i.test(finalText)) {
+    return { ok: false, error: '移除失败：权限不足（该启动项可能受系统保护）' }
+  }
+  return { ok: false, error: finalText || '移除失败，可能需要管理员权限' }
+}
+
 async function listStartupItems() {
   try {
     const output = await runPowerShell(
@@ -3249,7 +3427,7 @@ async function listStartupItems() {
     )
     return output
       .split(/\r?\n/)
-      .map((line) => line.trim())
+      .map((line) => line.replace(/^\uFEFF/, '').trim())
       .filter(Boolean)
       .map((line) => {
         const parts = line.split('|')
@@ -3257,7 +3435,11 @@ async function listStartupItems() {
         const user = parts.pop() || ''
         const location = parts.pop() || ''
         const command = parts.slice(1).join('|').trim()
-        return { name, command, location, user, canRemove: Boolean(registryPathFromLocation(location)) || /\.lnk$/i.test(command) }
+        const registryPath = registryPathFromLocation(location)
+        const folderItem = !registryPath && (isStartupFolderLocation(location) || /\.lnk$/i.test(command))
+        const shortcutPath = folderItem ? findStartupShortcut({ name, command, location, user }) : ''
+        const canRemove = Boolean(registryPath || shortcutPath || folderItem)
+        return { name, command, location, user, canRemove }
       })
       .filter((item) => item.name)
   } catch (error) {
@@ -3320,6 +3502,7 @@ async function serviceAction(name, action) {
 
 function showMainWindow() {
   if (!mainWindow || mainWindow.isDestroyed()) return
+  startupHidden = false
   if (mainWindow.isMinimized()) mainWindow.restore()
   mainWindow.show()
   mainWindow.focus()
@@ -4461,6 +4644,11 @@ function scheduleUpdateInstallation() {
 }
 
 function createWindow() {
+  // 仅开机自启触发且开启自动最小化时隐藏到托盘，手动启动始终正常显示
+  startupHidden =
+    process.argv.includes('--autostart') &&
+    Boolean(settings.autoStart) &&
+    Boolean(settings.autoStartMinimized)
   mainWindow = new BrowserWindow({
     icon: fs.existsSync(APP_ICON) ? APP_ICON : undefined,
     width: 1280,
@@ -4478,8 +4666,17 @@ function createWindow() {
     }
   })
 
-  // 等页面渲染完成再显示，避免启动白屏
-  mainWindow.once('ready-to-show', () => mainWindow.show())
+  // 等页面渲染完成再显示，避免启动白屏；开机自启隐藏模式保持在托盘运行
+  mainWindow.once('ready-to-show', () => {
+    if (startupHidden) {
+      createTray()
+      return
+    }
+    mainWindow.show()
+  })
+  mainWindow.on('show', () => {
+    startupHidden = false
+  })
 
   // 最大化 / 全屏状态同步给渲染进程
   mainWindow.on('maximize', () => mainWindow.webContents.send('window:maximized-changed', true))
@@ -4523,12 +4720,21 @@ app.whenReady().then(async () => {
     !process.argv.includes('--elevated-attempt') &&
     !(await checkAdmin())
   ) {
-    const started = await relaunchAsAdmin(['--elevated-attempt'])
+    // 先释放单实例锁，让提权后的管理员实例能够正常接管
+    try {
+      app.releaseSingleInstanceLock()
+    } catch {
+      // 忽略
+    }
+    const relaunchArgs = ['--elevated-attempt']
+    if (process.argv.includes('--autostart')) relaunchArgs.push('--autostart')
+    const started = await relaunchAsAdmin(relaunchArgs)
     if (started) {
       // 给新启动的管理员实例留出初始化时间，避免旧实例过早退出导致启动失败
       setTimeout(() => app.exit(0), 500)
       return
     }
+    app.requestSingleInstanceLock()
   }
 
   ipcMain.handle('get-system-info', () => ({
@@ -4577,21 +4783,42 @@ app.whenReady().then(async () => {
     if (!name) return { ok: false, error: '启动项名称不能为空' }
     const regPath = registryPathFromLocation(location)
     if (regPath) {
-      try {
-        await runPowerShell(`$ErrorActionPreference='Stop'; Remove-ItemProperty -LiteralPath '${psQuote(regPath)}' -Name '${psQuote(name)}'`, 10000)
-        return { ok: true, output: '已移除启动项' }
-      } catch (error) {
-        return { ok: false, error: '移除失败，可能需要管理员权限' }
+      const result = await removeRegistryStartupValue(regPath, name)
+      if (!result.ok) {
+        console.error(`[Startup] 移除启动项失败: ${name} (${location}) -> ${result.error}`)
+        return result
       }
+      // 移除的是工具箱自身的开机自启时，同步关闭设置，避免下次启动又被重新注册
+      if (isSelfStartupItem({ command }) && settings.autoStart) {
+        settings = { ...settings, autoStart: false }
+        saveSettingsFile()
+      }
+      return { ok: true, output: '已移除启动项' }
     }
     if (/\.lnk$/i.test(command) && fs.existsSync(command)) {
       try {
         fs.unlinkSync(command)
         return { ok: true, output: '已移除启动项' }
-      } catch {
-        return { ok: false, error: '移除失败，文件可能被占用' }
+      } catch (error) {
+        console.error(`[Startup] 移除启动项失败: ${name} -> ${error?.message}`)
+        return { ok: false, error: `移除失败：${error?.message || '文件可能被占用'}` }
       }
     }
+    const shortcutPath = findStartupShortcut({ name, command, location, user: item.user })
+    if (shortcutPath) {
+      try {
+        fs.unlinkSync(shortcutPath)
+        return { ok: true, output: '已移除启动项' }
+      } catch (error) {
+        console.error(`[Startup] 移除启动项失败: ${name} -> ${error?.message}`)
+        return { ok: false, error: `移除失败：${error?.message || '文件可能被占用'}` }
+      }
+    }
+    if (isStartupFolderLocation(location)) {
+      console.error(`[Startup] 未找到启动文件夹快捷方式: ${name} (${command})`)
+      return { ok: false, error: '未在启动文件夹中找到对应的快捷方式文件' }
+    }
+    console.error(`[Startup] 不支持的启动项位置: ${name} (${location})`)
     return { ok: false, error: '暂不支持移除该系统启动项' }
   })
   ipcMain.handle('system:service-list', () => listServices())
@@ -4738,12 +4965,25 @@ app.whenReady().then(async () => {
     return { ok: saved }
   })
 
-  ipcMain.handle('build:get', () => cloneList(buildItems))
+  ipcMain.handle('build:get', () => ({
+    items: cloneList(buildItems),
+    mode: buildConfig.mode,
+    customItems: cloneList(buildConfig.customItems)
+  }))
 
   ipcMain.handle('diy:get', () => getDiyParts())
 
-  ipcMain.handle('build:save', (_event, items = []) => {
-    buildItems = Array.isArray(items) ? cloneList(items) : []
+  ipcMain.handle('build:save', (_event, payload = []) => {
+    if (Array.isArray(payload)) {
+      // 兼容旧版渲染进程直接提交配件数组
+      buildItems = cloneList(payload)
+    } else if (payload && typeof payload === 'object') {
+      if (Array.isArray(payload.items)) buildItems = cloneList(payload.items)
+      buildConfig = {
+        mode: payload.mode === 'custom' ? 'custom' : 'library',
+        customItems: Array.isArray(payload.customItems) ? cloneList(payload.customItems) : buildConfig.customItems
+      }
+    }
     saveBuildFile()
     return { ok: true }
   })
@@ -4782,7 +5022,8 @@ app.whenReady().then(async () => {
     screenshotPinHotkeyRegistered: Boolean(captureShortcutStatus.pin),
     pageHotkeyStatus: { ...pageHotkeyStatus },
     apiRunning: Boolean(apiServer),
-    isAdmin: await checkAdmin()
+    isAdmin: await checkAdmin(),
+    startedHidden: startupHidden
   })
 
   ipcMain.handle('settings:get', getSettingsSnapshot)
@@ -4837,7 +5078,7 @@ app.whenReady().then(async () => {
       }
       settings.pageHotkeys = nextPageHotkeys
     }
-    if (rest.autoStart !== undefined) applyAutoStart()
+    if (rest.autoStart !== undefined || rest.autoStartMinimized !== undefined) applyAutoStart()
     if (rest.requireAdmin !== undefined) syncRunAsAdminFlag(Boolean(settings.requireAdmin))
     saveSettingsFile()
     if (
@@ -5510,8 +5751,17 @@ app.whenReady().then(async () => {
   ipcMain.handle('settings:relaunch-admin', async () => {
     if (await checkAdmin()) return { ok: true, already: true }
     if (!app.isPackaged) return { ok: false, error: '仅安装版支持以管理员身份重启' }
+    // 先释放单实例锁，避免管理员新实例被锁拦截而启动失败
+    try {
+      app.releaseSingleInstanceLock()
+    } catch {
+      // 忽略
+    }
     const started = await relaunchAsAdmin(['--elevated-attempt'])
-    if (!started) return { ok: false, error: '已取消管理员授权' }
+    if (!started) {
+      app.requestSingleInstanceLock()
+      return { ok: false, error: '已取消管理员授权' }
+    }
     setTimeout(() => app.exit(0), 500)
     return { ok: true }
   })

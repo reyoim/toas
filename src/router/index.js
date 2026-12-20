@@ -1,11 +1,9 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import IOnlyView from '../components/IOnlyView.vue'
 import HomePage from '../views/HomePage.vue'
-import CpuTestPage from '../views/CpuTestPage.vue'
-import BuildPage from '../views/BuildPage.vue'
 import EventsPage from '../views/EventsPage.vue'
 import EventDetailPage from '../views/EventDetailPage.vue'
-import HardwarePage from '../views/HardwarePage.vue'
+import HardwareToolsPage from '../views/HardwareToolsPage.vue'
 import ServerPage from '../views/ServerPage.vue'
 import P2PPage from '../views/P2PPage.vue'
 import ToolsPage from '../views/ToolsPage.vue'
@@ -20,11 +18,11 @@ const routes = [
   { path: '/', redirect: '/ionly' },
   { path: '/ionly', name: 'ionly', component: IOnlyView },
   { path: '/home', name: 'home', component: HomePage },
-  { path: '/cpu', name: 'cpu', component: CpuTestPage },
-  { path: '/build', name: 'build', component: BuildPage },
+  { path: '/cpu', redirect: (to) => ({ path: '/hardware', query: { ...to.query, tab: 'cpu' } }) },
+  { path: '/build', redirect: (to) => ({ path: '/hardware', query: { ...to.query, tab: 'build' } }) },
   { path: '/events', name: 'events', component: EventsPage },
   { path: '/events/:id', name: 'eventDetail', component: EventDetailPage },
-  { path: '/hardware', name: 'hardware', component: HardwarePage },
+  { path: '/hardware', name: 'hardware', component: HardwareToolsPage },
   { path: '/server', name: 'server', component: ServerPage },
   { path: '/p2p', name: 'p2p', component: P2PPage },
   { path: '/tools', name: 'tools', component: ToolsPage },

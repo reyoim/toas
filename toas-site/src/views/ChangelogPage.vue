@@ -14,16 +14,46 @@ const TYPE_ORDER = {
 }
 
 const releases = siteReleases.list
+const RELEASE_FILTER_CACHE_KEY = 'toas:changelog:release-filter'
+const RELEASE_FILTERS = [
+  { value: 'all', label: '全部' },
+  { value: 'stable', label: '正式版' },
+  { value: 'beta', label: '测试版' }
+]
 const LABEL_CLASS = {
   功能迭代: 'feat',
   BUG修复: 'fix'
 }
 
+function readCachedReleaseFilter() {
+  try {
+    const saved = window.localStorage.getItem(RELEASE_FILTER_CACHE_KEY)
+    if (saved && RELEASE_FILTERS.some((item) => item.value === saved)) return saved
+  } catch {
+    // 浏览器禁用存储时忽略
+  }
+  return 'all'
+}
+
+function isStableRelease(release) {
+  return String(release?.status || '').includes('正式')
+}
+
+function filterForRelease(release) {
+  return isStableRelease(release) ? 'stable' : 'beta'
+}
+
 const route = useRoute()
 const selectedIndex = ref(0)
+const releaseFilter = ref(readCachedReleaseFilter())
 const activeFilter = ref('')
 const keyword = ref('')
 const selected = computed(() => releases[selectedIndex.value] || releases[0] || { version: '', date: '', status: '', current: false, downloadUrl: '', downloadFileName: '', items: [] })
+const filteredReleases = computed(() => {
+  if (releaseFilter.value === 'stable') return releases.filter(isStableRelease)
+  if (releaseFilter.value === 'beta') return releases.filter((item) => !isStableRelease(item))
+  return releases
+})
 const hasDownload = computed(() => Boolean(String(selected.value?.downloadUrl || '').trim()))
 const downloadModalOpen = ref(false)
 const downloadWarning = computed(() => {
@@ -51,11 +81,25 @@ const visibleItems = computed(() => {
   return [...items].sort((a, b) => TYPE_ORDER[a.type] - TYPE_ORDER[b.type])
 })
 
-function selectRelease(index) {
-  selectedIndex.value = index
+function selectRelease(release) {
+  const index = releases.indexOf(release)
+  selectedIndex.value = index >= 0 ? index : 0
   activeFilter.value = ''
   keyword.value = ''
   downloadModalOpen.value = false
+}
+
+function setReleaseFilter(value) {
+  if (!RELEASE_FILTERS.some((item) => item.value === value)) return
+  releaseFilter.value = value
+}
+
+function ensureSelectionVisible() {
+  const list = filteredReleases.value
+  if (!list.length) return
+  if (!list.some((item) => item.version === selected.value?.version)) {
+    selectRelease(list[0])
+  }
 }
 
 function openDownloadModal() {
@@ -107,14 +151,29 @@ function applyRouteVersion() {
     selectedIndex.value = index
     activeFilter.value = ''
     keyword.value = ''
+    const target = releases[index]
+    if (releaseFilter.value !== 'all' && releaseFilter.value !== filterForRelease(target)) {
+      releaseFilter.value = filterForRelease(target)
+    }
   }
 }
 
+watch(releaseFilter, (value) => {
+  try {
+    window.localStorage.setItem(RELEASE_FILTER_CACHE_KEY, value)
+  } catch {
+    // 浏览器禁用存储时忽略
+  }
+})
+watch(filteredReleases, ensureSelectionVisible)
 watch(() => route.query.version, applyRouteVersion)
 watch(
   () => siteReleases.loaded,
   (loaded) => {
-    if (loaded) applyRouteVersion()
+    if (loaded) {
+      applyRouteVersion()
+      ensureSelectionVisible()
+    }
   }
 )
 watch(
@@ -123,28 +182,46 @@ watch(
     if (selectedIndex.value >= length) selectedIndex.value = 0
   }
 )
-onMounted(applyRouteVersion)
+onMounted(() => {
+  applyRouteVersion()
+  ensureSelectionVisible()
+})
 </script>
 
 <template>
   <div class="log-page">
     <div class="log-shell">
       <aside class="log-side">
-        <button
-          v-for="(release, index) in releases"
-          :key="release.version"
-          class="log-version"
-          :class="{ active: index === selectedIndex }"
-          type="button"
-          @click="selectRelease(index)"
-        >
-          <span class="version-row">
-            <span class="version mono">{{ release.version }}</span>
-            <span v-if="release.current" class="badge current">最新</span>
-            <span class="badge">{{ release.status }}</span>
-          </span>
-          <span class="version-date mono">{{ release.date }}</span>
-        </button>
+        <div class="log-filter" role="tablist" aria-label="版本类型筛选">
+          <button
+            v-for="item in RELEASE_FILTERS"
+            :key="item.value"
+            class="log-filter-btn"
+            :class="{ active: releaseFilter === item.value }"
+            type="button"
+            role="tab"
+            :aria-selected="releaseFilter === item.value"
+            @click="setReleaseFilter(item.value)"
+          >{{ item.label }}</button>
+        </div>
+        <div class="log-version-list">
+          <button
+            v-for="release in filteredReleases"
+            :key="release.version"
+            class="log-version"
+            :class="{ active: release.version === selected.version }"
+            type="button"
+            @click="selectRelease(release)"
+          >
+            <span class="version-row">
+              <span class="version mono">{{ release.version }}</span>
+              <span v-if="release.current" class="badge current">最新</span>
+              <span class="badge">{{ release.status }}</span>
+            </span>
+            <span class="version-date mono">{{ release.date }}</span>
+          </button>
+          <div v-if="!filteredReleases.length" class="log-filter-empty">暂无符合条件的版本</div>
+        </div>
       </aside>
 
       <div class="log-detail">
@@ -239,11 +316,61 @@ onMounted(applyRouteVersion)
 .log-side {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  padding: 12px;
   border-right: 1px solid var(--border);
   background: var(--bg-soft);
+  overflow: hidden;
+}
+
+.log-filter {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-soft);
+}
+
+.log-filter-btn {
+  height: 32px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color var(--transition), background var(--transition), border-color var(--transition), box-shadow var(--transition);
+}
+
+.log-filter-btn:hover {
+  color: var(--text);
+  background: var(--panel);
+}
+
+.log-filter-btn.active {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #fff;
+  box-shadow: 0 2px 8px rgba(47, 111, 237, 0.22);
+}
+
+.log-version-list {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 12px 12px;
   overflow-y: auto;
+}
+
+.log-filter-empty {
+  padding: 24px 8px;
+  text-align: center;
+  color: var(--text-3);
+  font-size: 12.5px;
 }
 
 .log-version {
@@ -659,12 +786,20 @@ onMounted(applyRouteVersion)
   }
 
   .log-side {
-    flex-direction: row;
     border-right: none;
     border-bottom: 1px solid var(--border);
+  }
+
+  .log-filter {
+    padding: 10px 10px 8px;
+  }
+
+  .log-version-list {
+    flex-direction: row;
+    gap: 6px;
+    padding: 8px 10px 10px;
     overflow-x: auto;
     overflow-y: hidden;
-    padding: 10px;
   }
 
   .log-version {
