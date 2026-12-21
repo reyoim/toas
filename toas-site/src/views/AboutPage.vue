@@ -46,7 +46,7 @@ const modules = [
   {
     title: '事件与工具',
     desc: '事件可按时间或条件触发，执行通知、命令、HTTP 请求、写文件等动作；另有 13 项常用小工具和命令面板、悬浮窗等桌面功能。',
-    link: { path: '/', query: { page: '5' }, label: '查看实用工具' }
+    link: { path: '/', query: { page: '8' }, label: '查看实用工具' }
   }
 ]
 </script>

@@ -104,6 +104,24 @@ contextBridge.exposeInMainWorld('electronAPI', {
   saveBuild: (items) => ipcRenderer.invoke('build:save', items),
   getDiyParts: () => ipcRenderer.invoke('diy:get'),
 
+  // ---------- AI ----------
+  getAIState: () => ipcRenderer.invoke('ai:get-state'),
+  updateAIConfig: (patch) => ipcRenderer.invoke('ai:update-config', patch),
+  setAIConversationConfig: (id, config) => ipcRenderer.invoke('ai:set-conversation-config', { id, config }),
+  createAIConversation: (payload = {}) => ipcRenderer.invoke('ai:create-conversation', payload),
+  renameAIConversation: (id, name) => ipcRenderer.invoke('ai:rename-conversation', { id, name }),
+  deleteAIConversation: (id) => ipcRenderer.invoke('ai:delete-conversation', id),
+  switchAIConversation: (id) => ipcRenderer.invoke('ai:switch-conversation', id),
+  reorderAIConversations: (ids) => ipcRenderer.invoke('ai:reorder-conversations', ids),
+  pickAIAttachments: () => ipcRenderer.invoke('ai:pick-attachments'),
+  readAIAttachments: (filePaths) => ipcRenderer.invoke('ai:read-attachments', filePaths),
+  pickAIDirectory: () => ipcRenderer.invoke('ai:pick-directory'),
+  openAIFile: (filePath) => ipcRenderer.invoke('ai:open-file', filePath),
+  showAIFileInFolder: (filePath) => ipcRenderer.invoke('ai:show-file', filePath),
+  sendAIChat: (payload) => ipcRenderer.invoke('ai:chat', payload),
+  stopAIChat: (requestId) => ipcRenderer.invoke('ai:stop', requestId),
+  onAIStream: (handler) => subscribe('ai:stream', handler),
+
   // ---------- 设置 ----------
   getSettings: () => ipcRenderer.invoke('settings:get'),
   updateSettings: (patch) => ipcRenderer.invoke('settings:update', patch),

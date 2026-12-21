@@ -7,10 +7,12 @@ defineProps({
 })
 
 const slides = [
-  { key: 'monitor', label: 'IOnly 监测' },
-  { key: 'remote', label: 'P2P 远程' },
+  { key: 'monitor', label: '监测' },
+  { key: 'remote', label: '远程' },
   { key: 'server', label: '服务器' },
   { key: 'event', label: '事件' },
+  { key: 'ai', label: 'AI' },
+  { key: 'screenshot', label: '截图' },
   { key: 'tools', label: '实用工具' },
   { key: 'efficiency', label: '桌面效率' },
   { key: 'local', label: '纯本地' }
@@ -63,11 +65,11 @@ onBeforeUnmount(() => {
         <h1 class="hero-title reveal">
           <span class="accent">All-in-one</span>
           <br />
-          <span>所有需求，一<span class="accent">件</span>解决</span>
+          <span>功能需求，一<span class="accent">件</span>解决</span>
         </h1>
 
         <p class="hero-lead reveal">
-          面向 Windows 7 / 10 / 11，包含 IOnly 硬件监测、P2P 远程协助、多标签 SSH 与 SFTP、事件提醒和常用小工具。数据保存在本机，打开即可使用。
+          面向 Windows 7 / 10 / 11，功能需求，一个软件即可解决。
         </p>
 
         <div class="btn-group reveal">
@@ -205,8 +207,89 @@ onBeforeUnmount(() => {
               </div>
             </div>
 
+            <!-- AI 助手 -->
+            <div v-else-if="current === 4" key="ai" class="carousel-panel ai-panel">
+              <div class="ai-car-top">
+                <span class="ai-car-model mono">deepseek-chat</span>
+                <span class="ai-car-state"><i></i>已连接</span>
+              </div>
+              <div class="ai-car-messages">
+                <div class="ai-car-user">
+                  <span class="ai-car-attach">PDF · PPTX</span>
+                  根据附件生成一份年度注册审批表
+                </div>
+                <div class="ai-car-bot">
+                  <div class="ai-car-typing"><i></i><i></i><i></i></div>
+                  <div class="ai-car-file">
+                    <span class="docx">W</span>
+                    <div>
+                      <strong>年度注册审批表.docx</strong>
+                      <small>已保存到 下载/aigen</small>
+                    </div>
+                    <b>打开</b>
+                  </div>
+                </div>
+              </div>
+              <div class="ai-car-input">
+                <span class="plus">＋</span>
+                <span class="placeholder">继续提问，让 AI 修改并重新生成…</span>
+                <b>发送</b>
+              </div>
+            </div>
+
+            <!-- 一键截图 -->
+            <div v-else-if="current === 5" key="screenshot" class="carousel-panel shot-panel">
+              <div class="shot-canvas">
+                <div class="shot-window-bar">
+                  <span class="shot-dots"><i></i><i></i><i></i></span>
+                  <span>年度注册审批表</span>
+                </div>
+                <div class="shot-doc">
+                  <span class="shot-title-line"></span>
+                  <span class="shot-line w80"></span>
+                  <span class="shot-line w92"></span>
+                  <span class="shot-line w64"></span>
+                  <div class="shot-mini-grid">
+                    <span></span><span></span><span></span><span></span>
+                  </div>
+                  <span class="shot-line w74"></span>
+                  <span class="shot-line w56"></span>
+                </div>
+                <div class="shot-selection">
+                  <span class="shot-size mono">820 × 460</span>
+                  <i class="tl"></i><i class="tr"></i><i class="bl"></i><i class="br"></i>
+                </div>
+              </div>
+              <div class="shot-side">
+                <div class="shot-toolbar">
+                  <span class="active">▭</span>
+                  <span>↗</span>
+                  <span>T</span>
+                  <span>▦</span>
+                </div>
+                <div class="shot-ocr">
+                  <span class="shot-ocr-badge">OCR</span>
+                  <div>
+                    <strong>识别到文字</strong>
+                    <small>年度注册审批表</small>
+                  </div>
+                </div>
+                <div class="shot-pin">
+                  <span class="pin-dot"></span>
+                  <div>
+                    <strong>贴图置顶</strong>
+                    <small>截图可直接贴在桌面</small>
+                  </div>
+                </div>
+                <div class="shot-shortcut">
+                  <kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>A</kbd>
+                  <span>区域截图</span>
+                </div>
+              </div>
+            </div>
+
             <!-- 实用工具 -->
-            <div v-else-if="current === 4" key="tools" class="carousel-panel">
+            <div v-else-if="current === 6" key="tools" class="carousel-panel">
               <div class="mini-tool-head">
                 <span class="mini-tool-title">内置工具箱</span>
                 <span class="mini-tool-count">13 项工具</span>
@@ -220,7 +303,7 @@ onBeforeUnmount(() => {
             </div>
 
             <!-- 桌面效率 -->
-            <div v-else-if="current === 5" key="efficiency" class="carousel-panel">
+            <div v-else-if="current === 7" key="efficiency" class="carousel-panel">
               <div class="eff-layout">
                 <div class="eff-palette">
                   <div class="eff-search mono">
@@ -791,6 +874,469 @@ onBeforeUnmount(() => {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* AI 助手预览 */
+.ai-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ai-car-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ai-car-model {
+  padding: 2px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-soft);
+  color: var(--text-2);
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+.ai-car-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.ai-car-state i {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  animation: live-pulse 1.8s ease-in-out infinite;
+}
+
+.ai-car-messages {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  padding: 11px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: linear-gradient(180deg, var(--bg-soft), #fff);
+  overflow: hidden;
+}
+
+.ai-car-user {
+  align-self: flex-end;
+  max-width: 82%;
+  padding: 7px 9px;
+  border-radius: 10px 10px 3px 10px;
+  background: linear-gradient(135deg, #2f6fed, #4d86f7);
+  color: #fff;
+  font-size: 11px;
+  line-height: 1.5;
+  animation: ai-car-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.ai-car-attach {
+  display: inline-block;
+  margin-right: 5px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.22);
+  font-size: 9px;
+  vertical-align: 1px;
+}
+
+.ai-car-bot {
+  align-self: flex-start;
+  width: 78%;
+  padding: 8px 9px;
+  border: 1px solid var(--border);
+  border-radius: 10px 10px 10px 3px;
+  background: #fff;
+  box-shadow: 0 4px 12px rgba(16, 24, 40, 0.05);
+  animation: ai-car-rise 420ms cubic-bezier(0.22, 1, 0.36, 1) 160ms both;
+}
+
+.ai-car-typing {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 10px;
+  margin-bottom: 6px;
+}
+
+.ai-car-typing i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #9db8f5;
+  animation: ai-dot 1.2s ease-in-out infinite;
+}
+
+.ai-car-typing i:nth-child(2) { animation-delay: 140ms; }
+.ai-car-typing i:nth-child(3) { animation-delay: 280ms; }
+
+.ai-car-file {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-soft);
+  animation: ai-car-file-in 460ms cubic-bezier(0.22, 1, 0.36, 1) 320ms both;
+}
+
+.ai-car-file .docx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 23px;
+  height: 23px;
+  flex: none;
+  border-radius: 6px;
+  background: #2b579a;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 700;
+}
+
+.ai-car-file div {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.ai-car-file strong {
+  overflow: hidden;
+  font-size: 10.5px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-car-file small {
+  color: var(--text-3);
+  font-size: 9px;
+}
+
+.ai-car-file b {
+  flex: none;
+  padding: 2px 7px;
+  border-radius: 5px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 9px;
+  font-weight: 600;
+}
+
+.ai-car-input {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: #fff;
+  font-size: 11px;
+}
+
+.ai-car-input .plus {
+  color: var(--primary);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.ai-car-input .placeholder {
+  flex: 1;
+  min-width: 0;
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-car-input b {
+  flex: none;
+  padding: 3px 9px;
+  border-radius: 6px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+}
+
+@keyframes ai-car-rise {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes ai-car-file-in {
+  from { opacity: 0; transform: translateY(6px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+
+@keyframes ai-dot {
+  0%, 60%, 100% { opacity: 0.35; transform: translateY(0); }
+  30% { opacity: 1; transform: translateY(-2px); }
+}
+
+/* 一键截图预览 */
+.shot-panel {
+  display: grid;
+  grid-template-columns: minmax(0, 1.3fr) minmax(0, 0.78fr);
+  gap: 12px;
+}
+
+.shot-canvas {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fff;
+}
+
+.shot-window-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 28px;
+  padding: 0 9px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-soft);
+  color: var(--text-3);
+  font-size: 9.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shot-dots {
+  display: inline-flex;
+  gap: 3px;
+  flex: none;
+}
+
+.shot-dots i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #d8dee8;
+}
+
+.shot-doc {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 16px 14px;
+}
+
+.shot-title-line,
+.shot-line {
+  display: block;
+  height: 6px;
+  border-radius: 4px;
+  background: #e8edf5;
+}
+
+.shot-title-line {
+  width: 58%;
+  height: 9px;
+  margin-bottom: 3px;
+  background: #cfd9e8;
+}
+
+.shot-line.w80 { width: 80%; }
+.shot-line.w92 { width: 92%; }
+.shot-line.w64 { width: 64%; }
+.shot-line.w74 { width: 74%; }
+.shot-line.w56 { width: 56%; }
+
+.shot-mini-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  margin: 2px 0;
+}
+
+.shot-mini-grid span {
+  height: 16px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--panel-soft);
+}
+
+.shot-selection {
+  position: absolute;
+  top: 46px;
+  left: 22px;
+  right: 20px;
+  bottom: 26px;
+  border: 1.5px solid var(--primary);
+  border-radius: 3px;
+  background: rgba(47, 111, 237, 0.06);
+  box-shadow: 0 0 0 999px rgba(15, 23, 42, 0.04);
+  animation: shot-select-pulse 2.6s ease-in-out infinite;
+}
+
+.shot-size {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 8.5px;
+  line-height: 1.4;
+}
+
+.shot-selection i {
+  position: absolute;
+  width: 6px;
+  height: 6px;
+  border: 1.5px solid var(--primary);
+  border-radius: 1px;
+  background: #fff;
+}
+
+.shot-selection .tl { top: -3px; left: -3px; }
+.shot-selection .tr { top: -3px; right: -3px; }
+.shot-selection .bl { bottom: -3px; left: -3px; }
+.shot-selection .br { bottom: -3px; right: -3px; }
+
+@keyframes shot-select-pulse {
+  0%, 100% { background: rgba(47, 111, 237, 0.05); }
+  50% { background: rgba(47, 111, 237, 0.11); }
+}
+
+.shot-side {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.shot-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  padding: 4px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+}
+
+.shot-toolbar span {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 22px;
+  border-radius: 5px;
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.shot-toolbar .active {
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.shot-ocr,
+.shot-pin {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-soft);
+  animation: shot-side-in 460ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.shot-pin {
+  animation-delay: 120ms;
+}
+
+.shot-ocr-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 22px;
+  flex: none;
+  border-radius: 6px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 8.5px;
+  font-weight: 700;
+}
+
+.shot-ocr div,
+.shot-pin div {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.shot-ocr strong,
+.shot-pin strong {
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+
+.shot-ocr small,
+.shot-pin small {
+  overflow: hidden;
+  color: var(--text-3);
+  font-size: 9px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shot-pin .pin-dot {
+  width: 8px;
+  height: 8px;
+  flex: none;
+  margin: 0 9px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(22, 163, 74, 0.14);
+}
+
+.shot-shortcut {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: auto;
+  color: var(--text-3);
+  font-size: 9.5px;
+}
+
+.shot-shortcut kbd {
+  padding: 1px 4px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: var(--bg-soft);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: 8.5px;
+}
+
+@keyframes shot-side-in {
+  from { opacity: 0; transform: translateY(7px); }
+  to { opacity: 1; transform: none; }
 }
 
 /* 实用工具预览 */

@@ -9,6 +9,7 @@ const os = require('node:os')
 const path = require('node:path')
 const fs = require('node:fs')
 const { startP2P } = require('./p2p')
+const { createAIService, AI_FILE_NAME } = require('./ai')
 const {
   parseCompletionInput,
   updateCwdFromCommand,
@@ -477,6 +478,30 @@ function cloneList(list) {
   return JSON.parse(JSON.stringify(list))
 }
 
+const { readAIAttachments, AI_SUPPORTED_EXTENSIONS, AI_IMAGE_EXTENSIONS } = require('./ai-attachments')
+
+function getDefaultAIOutputDir() {
+  try {
+    return path.join(app.getPath('downloads'), 'aigen')
+  } catch {
+    try {
+      return path.join(require('node:os').homedir(), 'Downloads', 'aigen')
+    } catch {
+      return ''
+    }
+  }
+}
+
+// AI 配置与对话上下文独立保存在数据目录的 ai.ryiod 中
+const aiService = createAIService({
+  getFilePath: () => getDataFilePath(AI_FILE_NAME),
+  existsFile: () => fs.existsSync(getDataFilePath(AI_FILE_NAME)),
+  loadData: () => readStoreFile(AI_FILE_NAME),
+  saveContent: (content) => writeFileAtomic(getDataFilePath(AI_FILE_NAME), content),
+  serializeSection: serializeStoreSection,
+  getDefaultOutputDir: getDefaultAIOutputDir
+})
+
 function saveEventsFile() {
   return writeFileAtomic(getDataFilePath(EVENTS_FILE_NAME), serializeStoreSection('events', events))
 }
@@ -619,7 +644,7 @@ function migrateLegacyStoreFiles() {
   const userDir = app.getPath('userData')
   if (path.resolve(targetDir) === path.resolve(userDir)) return
 
-  for (const name of [EVENTS_FILE_NAME, EVENT_LOGS_FILE_NAME, INFO_FILE_NAME]) {
+  for (const name of [EVENTS_FILE_NAME, EVENT_LOGS_FILE_NAME, INFO_FILE_NAME, AI_FILE_NAME]) {
     const source = path.join(userDir, name)
     const target = path.join(targetDir, name)
     try {
@@ -684,7 +709,7 @@ function getDiyParts() {
 // 切换数据目录时复制或移动 ryiod 文件（配置文件由 saveSettingsFile 同步写入）
 function transferStoreFiles(fromDir, toDir, move) {
   if (!fromDir || path.resolve(fromDir) === path.resolve(toDir)) return
-  for (const name of [EVENTS_FILE_NAME, EVENT_LOGS_FILE_NAME, INFO_FILE_NAME]) {
+  for (const name of [EVENTS_FILE_NAME, EVENT_LOGS_FILE_NAME, INFO_FILE_NAME, AI_FILE_NAME]) {
     const source = path.join(fromDir, name)
     const target = path.join(toDir, name)
     try {
@@ -5009,6 +5034,90 @@ app.whenReady().then(async () => {
     return { ok: true }
   })
 
+  // ---------- AI ----------
+  ipcMain.handle('ai:get-state', () => aiService.getState())
+  ipcMain.handle('ai:update-config', (_event, patch = {}) => aiService.updateConfig(patch))
+  ipcMain.handle('ai:set-conversation-config', (_event, payload = {}) =>
+    aiService.setConversationConfig(payload?.id, payload?.config)
+  )
+  ipcMain.handle('ai:create-conversation', (_event, payload = {}) =>
+    aiService.createConversation(payload && typeof payload === 'object' ? payload : {})
+  )
+  ipcMain.handle('ai:rename-conversation', (_event, payload = {}) =>
+    aiService.renameConversation(payload?.id, payload?.name)
+  )
+  ipcMain.handle('ai:delete-conversation', (_event, id) => aiService.deleteConversation(id))
+  ipcMain.handle('ai:switch-conversation', (_event, id) => aiService.switchConversation(id))
+  ipcMain.handle('ai:reorder-conversations', (_event, ids = []) => aiService.reorderConversations(ids))
+  ipcMain.handle('ai:pick-attachments', async (event) => {
+    const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow
+    const result = await dialog.showOpenDialog(parent, {
+      title: '选择图片或文件',
+      properties: ['openFile', 'multiSelections'],
+      filters: [
+        { name: '图片、PDF、Office 文档、ZIP 与文本文件', extensions: AI_SUPPORTED_EXTENSIONS },
+        { name: '图片', extensions: [...AI_IMAGE_EXTENSIONS.keys()].map((ext) => ext.replace(/^\./, '')) },
+        { name: '所有文件', extensions: ['*'] }
+      ]
+    })
+    if (result.canceled || !Array.isArray(result.filePaths) || !result.filePaths.length) {
+      return { ok: true, canceled: true, attachments: [], errors: [] }
+    }
+    const { attachments, errors } = await readAIAttachments(result.filePaths)
+    return { ok: errors.length === 0, canceled: false, attachments, errors }
+  })
+  ipcMain.handle('ai:read-attachments', async (_event, filePaths = []) => {
+    const { attachments, errors } = await readAIAttachments(filePaths)
+    return { ok: errors.length === 0, attachments, errors }
+  })
+  ipcMain.handle('ai:pick-directory', async (event) => {
+    const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow
+    const result = await dialog.showOpenDialog(parent, {
+      title: '选择 AI 生成文件目录',
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (result.canceled || !Array.isArray(result.filePaths) || !result.filePaths.length) {
+      return { ok: true, canceled: true, path: '' }
+    }
+    return { ok: true, canceled: false, path: result.filePaths[0] }
+  })
+  ipcMain.handle('ai:open-file', async (_event, filePath) => {
+    const target = String(filePath || '').trim()
+    if (!target) return { ok: false, error: '文件路径为空' }
+    try {
+      const error = await shell.openPath(target)
+      return error ? { ok: false, error } : { ok: true }
+    } catch (error) {
+      return { ok: false, error: error?.message || '打开文件失败' }
+    }
+  })
+  ipcMain.handle('ai:show-file', async (_event, filePath) => {
+    const target = String(filePath || '').trim()
+    if (!target) return { ok: false, error: '文件路径为空' }
+    try {
+      shell.showItemInFolder(target)
+      return { ok: true }
+    } catch (error) {
+      return { ok: false, error: error?.message || '打开文件夹失败' }
+    }
+  })
+  ipcMain.handle('ai:stop', (_event, requestId) => ({ ok: aiService.stop(requestId) }))
+  ipcMain.handle('ai:chat', async (event, payload = {}) => {
+    const requestId = String(payload?.requestId || '')
+    const conversationId = String(payload?.conversationId || '')
+    return aiService.chat({
+      content: payload?.content,
+      attachments: Array.isArray(payload?.attachments) ? payload.attachments : [],
+      conversationId,
+      requestId,
+      onDelta: (delta) => {
+        if (requestId && !event.sender.isDestroyed()) {
+          event.sender.send('ai:stream', { requestId, delta })
+        }
+      }
+    })
+  })
+
   const getSettingsSnapshot = async () => ({
     ...settings,
     dataDir: getDataDir(),
@@ -5047,6 +5156,7 @@ app.whenReady().then(async () => {
         saveSettingsFile()
         loadSettingsFile()
         loadEventsFile()
+        aiService.ensureFile()
         broadcastEvents()
         writeInformationFile()
       }
@@ -5616,6 +5726,7 @@ app.whenReady().then(async () => {
       loadEventsFile()
       loadBuildFile()
       loadHistoryFile()
+      aiService.ensureFile()
       applyAutoStart()
       registerGlobalShortcuts()
       if (settings.localApiEnabled === false) await stopApiServer()
@@ -7111,6 +7222,7 @@ app.whenReady().then(async () => {
   loadHistoryFile()
   ensureDiyDefaultFiles()
   loadEventsFile()
+  aiService.ensureFile()
   // 清理旧版本遗留的调试日志目录
   try {
     fs.rmSync(path.join(app.getPath('userData'), 'logs'), { recursive: true, force: true })

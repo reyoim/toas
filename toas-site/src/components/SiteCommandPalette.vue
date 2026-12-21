@@ -122,7 +122,7 @@ const groups = computed(() => {
     tag: '实用工具',
     title: tool.name,
     desc: tool.desc,
-    to: { path: '/', query: { page: '5', tool: tool.id } }
+    to: { path: '/', query: { page: '8', tool: tool.id } }
   }))
 
   const techItems = filterSearchItems(techFeatures.value, query.value, (item) => [

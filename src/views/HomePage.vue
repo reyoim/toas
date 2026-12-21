@@ -45,9 +45,6 @@ export default {
             <span>F11 全屏</span>
             <span>Esc 退出</span>
           </div>
-          <button class="btn primary" type="button" @click="$emit('increment')">
-            测试交互（{{ count }}）
-          </button>
         </div>
       </div>
     </div>

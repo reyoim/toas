@@ -13,18 +13,7 @@ export const NAV_PAGES = [
     badge: '首页',
     keywords: 'ionly 首页 面板 布局 卡片 卡组 监测 全屏 悬浮窗 快捷命令'
   },
-  {
-    id: 'events',
-    menu: { label: '事件' },
-    route: '/events',
-    routeNames: ['events', 'eventDetail'],
-    aliases: ['/events'],
-    title: '事件',
-    sub: '定时、条件触发与多步动作',
-    action: 'openEvents',
-    badge: '事件',
-    keywords: '定时 提醒 条件 自动 触发 日历 日志 邮件 动作 流程'
-  },
+  
 
   {
     id: 'p2p',
@@ -51,6 +40,18 @@ export const NAV_PAGES = [
     keywords: 'ssh 终端 sftp 文件 上传 下载 批量 命令 片段 tab 补全 监控 密钥 服务器'
   },
   {
+    id: 'events',
+    menu: { label: '事件' },
+    route: '/events',
+    routeNames: ['events', 'eventDetail'],
+    aliases: ['/events'],
+    title: '事件',
+    sub: '定时、条件触发与多步动作',
+    action: 'openEvents',
+    badge: '事件',
+    keywords: '定时 提醒 条件 自动 触发 日历 日志 邮件 动作 流程'
+  },
+  {
     id: 'hardware',
     menu: { label: '工具', itemLabel: '硬件与性能' },
     route: '/hardware',
@@ -74,6 +75,7 @@ export const NAV_PAGES = [
     badge: '工具',
     keywords: '工具 json 编码 解码 对比 哈希 文件 文本 正则 base64 转义'
   },
+  
   {
     id: 'startup',
     menu: { label: '工具', itemLabel: '启动与服务' },
@@ -85,6 +87,18 @@ export const NAV_PAGES = [
     action: 'openStartup',
     badge: '启动',
     keywords: '启动 开机 自启 服务 进程 windows 注册表 计划任务'
+  },
+    {
+    id: 'ai',
+    menu: { label: 'AI' },
+    route: '/ai',
+    routeNames: ['ai'],
+    aliases: ['/ai'],
+    title: 'AI',
+    sub: 'AI 对话助手，支持自定义 API、模型与上下文',
+    action: 'openAI',
+    badge: 'AI',
+    keywords: 'ai 人工智能 对话 聊天 模型 api key url 上下文 助手 gpt deepseek'
   },
   {
     id: 'settings',

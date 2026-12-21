@@ -2,6 +2,7 @@
 const PAGE_HOTKEY_PAGES = [
   { route: '/ionly', label: '首页 / IOnly', desc: '打开首页与 IOnly 布局页面' },
   { route: '/events', label: '事件', desc: '打开事件与触发日志页面' },
+  { route: '/ai', label: 'AI', desc: '打开 AI 对话助手页面' },
   { route: '/server', label: '服务器', desc: '打开服务器与 SSH 页面' },
   { route: '/hardware', label: '硬件与性能', desc: '打开硬件信息、电脑组装与性能测试页面' },
   { route: '/tools', label: '实用工具', desc: '打开实用工具页面' },

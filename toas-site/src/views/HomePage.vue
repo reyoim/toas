@@ -9,6 +9,7 @@ import ServerSection from '../components/ServerSection.vue'
 import EventSection from '../components/EventSection.vue'
 import ToolsSection from '../components/ToolsSection.vue'
 import ScreenshotSection from '../components/ScreenshotSection.vue'
+import AISection from '../components/AISection.vue'
 import MoreSection from '../components/MoreSection.vue'
 import LocalSection from '../components/LocalSection.vue'
 import DownloadCtaSection from '../components/DownloadCtaSection.vue'
@@ -40,10 +41,11 @@ onMounted(async () => {
     <RemoteSection :active="active === 2" />
     <ServerSection :active="active === 3" />
     <EventSection :active="active === 4" />
-    <ToolsSection :active="active === 5" />
+    <AISection :active="active === 5" />
     <ScreenshotSection :active="active === 6" />
     <MoreSection :active="active === 7" />
-    <LocalSection :active="active === 8" />
-    <DownloadCtaSection :active="active === 9" />
+    <ToolsSection :active="active === 8" />
+    <LocalSection :active="active === 9" />
+    <DownloadCtaSection :active="active === 10" />
   </FullPage>
 </template>
