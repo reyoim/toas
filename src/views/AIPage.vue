@@ -8,9 +8,23 @@ const DEFAULT_CONFIG = {
   contextLength: 8192,
   maxTokens: 2048,
   temperature: 0.7,
+  topP: 1,
+  presencePenalty: 0,
+  frequencyPenalty: 0,
   systemPrompt: '',
   outputDir: ''
 }
+
+const PROMPT_TEMPLATES = [
+  { id: 'explain-code', name: '代码解释', prompt: '请逐段解释下面的代码，说明其整体作用、关键实现与可能的注意点：\n\n' },
+  { id: 'review-code', name: '代码审查', prompt: '请审查下面的代码，从正确性、安全性、性能和可维护性角度指出问题，并给出改进后的示例：\n\n' },
+  { id: 'fix-bug', name: 'Bug 排查', prompt: '请帮我排查下面的问题，先列出可能原因，再给出验证步骤和最小修复方案。\n问题描述：\n\n相关代码或报错：\n\n' },
+  { id: 'weekly-report', name: '工作周报', prompt: '请根据以下要点整理一份结构清晰的工作周报，包含本周完成、进行中、风险问题与下周计划：\n\n' },
+  { id: 'translate', name: '翻译润色', prompt: '请将下面的内容翻译为自然的简体中文，并在保持原意的前提下润色表达：\n\n' },
+  { id: 'shell', name: '命令行助手', prompt: '请提供完成以下任务的命令行方案，说明每一步的作用，并在有风险时给出提示：\n\n' },
+  { id: 'sql', name: 'SQL 生成', prompt: '请根据以下需求编写 SQL，并说明表结构假设与索引建议：\n需求：\n\n表结构：\n\n' },
+  { id: 'summary', name: '内容总结', prompt: '请总结下面的内容，先给出三句话以内的结论，再列出关键要点：\n\n' }
+]
 
 const MAX_ATTACHMENTS = 8
 const MAX_TOTAL_ATTACHMENT_IMAGE_CHARS = 24 * 1024 * 1024
@@ -52,6 +66,9 @@ function normalizeConfigForUI(config) {
     contextLength: limitOrUnlimited(source.contextLength, 512),
     maxTokens: limitOrUnlimited(source.maxTokens, 64),
     temperature: Math.min(2, Math.max(0, numOr(source.temperature, DEFAULT_CONFIG.temperature))),
+    topP: Math.min(1, Math.max(0, numOr(source.topP, DEFAULT_CONFIG.topP))),
+    presencePenalty: Math.min(2, Math.max(-2, numOr(source.presencePenalty, DEFAULT_CONFIG.presencePenalty))),
+    frequencyPenalty: Math.min(2, Math.max(-2, numOr(source.frequencyPenalty, DEFAULT_CONFIG.frequencyPenalty))),
     systemPrompt: String(source.systemPrompt ?? ''),
     outputDir: String(source.outputDir ?? '')
   }
@@ -146,6 +163,64 @@ function isTableStart(lines, index) {
   return Boolean(parseTableSeparator(lines[index + 1]))
 }
 
+const HIGHLIGHT_KEYWORDS = new Set([
+  'abstract', 'and', 'as', 'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue',
+  'def', 'default', 'del', 'delete', 'do', 'elif', 'else', 'enum', 'except', 'export', 'extends',
+  'false', 'finally', 'fn', 'for', 'from', 'func', 'function', 'global', 'go', 'if', 'impl',
+  'import', 'in', 'instanceof', 'interface', 'is', 'lambda', 'let', 'local', 'match', 'mod', 'mut',
+  'new', 'nil', 'none', 'not', 'null', 'object', 'or', 'override', 'package', 'pass', 'print',
+  'private', 'protected', 'pub', 'public', 'raise', 'return', 'select', 'self', 'static', 'struct',
+  'super', 'switch', 'then', 'this', 'throw', 'trait', 'true', 'try', 'type', 'typeof', 'use', 'val',
+  'var', 'void', 'when', 'while', 'with', 'yield', 'echo', 'fi', 'done', 'esac', 'set', 'readonly'
+])
+
+const HASH_COMMENT_LANGS = new Set(['py', 'python', 'sh', 'bash', 'shell', 'zsh', 'yaml', 'yml', 'rb', 'ruby', 'ps1', 'powershell', 'perl', 'r', 'toml', 'ini', 'conf', 'dockerfile', 'makefile'])
+const HTML_COMMENT_LANGS = new Set(['html', 'xml', 'svg', 'vue', 'svelte', 'md', 'markdown'])
+
+function highlightCode(raw, language = '') {
+  const code = String(raw ?? '')
+  const lang = String(language || '').toLowerCase()
+  const hashComment = HASH_COMMENT_LANGS.has(lang)
+  const htmlComment = HTML_COMMENT_LANGS.has(lang)
+  const sqlComment = ['sql', 'mysql', 'postgres', 'postgresql', 'sqlite'].includes(lang)
+  const parts = [
+    '\\/\\*[\\s\\S]*?\\*\\/',
+    htmlComment ? '<!--[\\s\\S]*?-->' : null,
+    sqlComment ? '--[^\\n]*' : null,
+    /^(py|python|sh|bash|shell|zsh|yaml|yml|rb|ruby|ps1|powershell|perl|r|toml|ini|conf|dockerfile|makefile)$/.test(lang) || hashComment
+      ? '#[^\\n]*'
+      : null,
+    hashComment ? null : '\\/\\/[^\\n]*',
+    '"(?:\\\\.|[^"\\\\\\n])*"',
+    "'(?:\\\\.|[^'\\\\\\n])*'",
+    '`(?:\\\\.|[^`\\\\])*`',
+    '\\b\\d+(?:\\.\\d+)?(?:e[+-]?\\d+)?\\b',
+    '\\b[A-Za-z_$][\\w$]*\\b'
+  ].filter(Boolean)
+  const pattern = new RegExp(parts.join('|'), 'g')
+  let html = ''
+  let lastIndex = 0
+  for (const match of code.matchAll(pattern)) {
+    const token = match[0]
+    const start = match.index ?? 0
+    if (start > lastIndex) html += escapeHtml(code.slice(lastIndex, start))
+    let cls = ''
+    if (/^(\/\/|\/\*|<!--|--|#)/.test(token)) cls = 'comment'
+    else if (/^["'`]/.test(token)) cls = 'string'
+    else if (/^\d/.test(token)) cls = 'number'
+    else {
+      const after = code.slice(start + token.length).match(/^\s*(.)/)?.[1] || ''
+      if (HIGHLIGHT_KEYWORDS.has(token.toLowerCase())) cls = 'keyword'
+      else if (after === '(') cls = 'function'
+      else if (/^[A-Z]/.test(token)) cls = 'type'
+    }
+    html += cls ? `<span class="tok-${cls}">${escapeHtml(token)}</span>` : escapeHtml(token)
+    lastIndex = start + token.length
+  }
+  if (lastIndex < code.length) html += escapeHtml(code.slice(lastIndex))
+  return html
+}
+
 function isBlockStart(lines, index) {
   const line = lines[index]
   if (!line) return false
@@ -195,8 +270,9 @@ function renderMarkdownBlocks(lines) {
       }
       if (index < lines.length) index += 1
       const lang = language ? `<span class="ai-code-lang">${escapeHtml(language)}</span>` : ''
-      html += `<div class="ai-code-wrap">${lang}<pre class="ai-code"><code>${escapeHtml(
-        codeLines.join('\n')
+      html += `<div class="ai-code-wrap">${lang}<pre class="ai-code"><code class="hl">${highlightCode(
+        codeLines.join('\n'),
+        language
       )}</code></pre></div>`
       continue
     }
@@ -376,7 +452,12 @@ export default {
       suppressConfigWatch: false,
       saveTimer: null,
       unsubscribeStream: null,
-      suggestions: SUGGESTIONS
+      suggestions: SUGGESTIONS,
+      promptTemplates: PROMPT_TEMPLATES,
+      selectedTemplate: '',
+      exportingConversation: false,
+      toastMessage: '',
+      toastTimer: null
     }
   },
   computed: {
@@ -489,6 +570,10 @@ export default {
       } catch {
         // 忽略离开页面时的保存异常
       }
+    }
+    if (this.toastTimer) {
+      clearTimeout(this.toastTimer)
+      this.toastTimer = null
     }
     try {
       this.unsubscribeStream?.()
@@ -643,6 +728,9 @@ export default {
         contextLength: limitOrUnlimited(input.contextLength, 512),
         maxTokens: limitOrUnlimited(input.maxTokens, 64),
         temperature: Math.min(2, Math.max(0, numOr(input.temperature, DEFAULT_CONFIG.temperature))),
+        topP: Math.min(1, Math.max(0, numOr(input.topP, DEFAULT_CONFIG.topP))),
+        presencePenalty: Math.min(2, Math.max(-2, numOr(input.presencePenalty, DEFAULT_CONFIG.presencePenalty))),
+        frequencyPenalty: Math.min(2, Math.max(-2, numOr(input.frequencyPenalty, DEFAULT_CONFIG.frequencyPenalty))),
         systemPrompt: String(input.systemPrompt ?? '')
       }
       if (includeOutputDir) payload.outputDir = String(input.outputDir ?? '').trim()
@@ -653,9 +741,19 @@ export default {
     },
     configNeedsSync(local, server) {
       const next = normalizeConfigForUI(server)
-      return ['apiKey', 'url', 'model', 'contextLength', 'maxTokens', 'temperature', 'systemPrompt', 'outputDir'].some(
-        (key) => String(local[key]) !== String(next[key])
-      )
+      return [
+        'apiKey',
+        'url',
+        'model',
+        'contextLength',
+        'maxTokens',
+        'temperature',
+        'topP',
+        'presencePenalty',
+        'frequencyPenalty',
+        'systemPrompt',
+        'outputDir'
+      ].some((key) => String(local[key]) !== String(next[key]))
     },
     async pickOutputDir() {
       const api = window.electronAPI
@@ -1213,6 +1311,50 @@ export default {
     focusInput() {
       this.$refs.input?.focus()
     },
+    showToast(message) {
+      this.toastMessage = message
+      if (this.toastTimer) clearTimeout(this.toastTimer)
+      this.toastTimer = setTimeout(() => {
+        this.toastMessage = ''
+        this.toastTimer = null
+      }, 3200)
+    },
+    applyPromptTemplate() {
+      const id = this.selectedTemplate
+      this.selectedTemplate = ''
+      if (!id) return
+      const template = this.promptTemplates.find((item) => item.id === id)
+      if (!template) return
+      const current = String(this.input || '')
+      this.input = current.trim() ? `${current.replace(/\s+$/, '')}\n\n${template.prompt}` : template.prompt
+      this.$nextTick(() => {
+        this.focusInput()
+        const el = this.$refs.input
+        if (el) el.setSelectionRange(el.value.length, el.value.length)
+      })
+    },
+    async exportConversation(format = 'markdown') {
+      if (!this.activeConversation || this.exportingConversation) return
+      const api = window.electronAPI
+      if (!api?.exportAIConversation) {
+        this.errorMessage = '当前环境不支持导出对话'
+        return
+      }
+      this.exportingConversation = true
+      try {
+        const result = await api.exportAIConversation({ id: this.activeConversation.id, format })
+        if (!result || result.canceled) return
+        if (!result.ok) {
+          this.errorMessage = result.error || '导出对话失败'
+          return
+        }
+        this.showToast(`对话已导出：${result.path}`)
+      } catch (error) {
+        this.errorMessage = `导出对话失败：${error?.message || error || '未知错误'}`
+      } finally {
+        this.exportingConversation = false
+      }
+    },
     useSuggestion(text) {
       this.input = text
       this.$nextTick(() => {
@@ -1465,6 +1607,22 @@ export default {
             >
               <i :style="{ width: contextPercent + '%' }"></i>
             </span>
+            <template v-if="activeConversation && messages.length">
+              <button
+                class="btn sm"
+                type="button"
+                :disabled="exportingConversation"
+                title="导出当前对话为 Markdown 文件"
+                @click="exportConversation('markdown')"
+              >导出 MD</button>
+              <button
+                class="btn sm"
+                type="button"
+                :disabled="exportingConversation"
+                title="导出当前对话为 JSON 文件"
+                @click="exportConversation('json')"
+              >JSON</button>
+            </template>
             <button
               class="btn sm ai-model-config-btn"
               :class="{ active: hasIndependentConfig }"
@@ -1615,6 +1773,16 @@ export default {
               </svg>
               <span>附件</span>
             </button>
+            <select
+              v-model="selectedTemplate"
+              class="select ai-template-select"
+              title="插入提示词模板"
+              :disabled="busy"
+              @change="applyPromptTemplate"
+            >
+              <option value="">提示词模板</option>
+              <option v-for="tpl in promptTemplates" :key="tpl.id" :value="tpl.id">{{ tpl.name }}</option>
+            </select>
             <div v-if="pendingAttachments.length || attachmentLoading" class="ai-pending-attachments">
               <div
                 v-for="attachment in pendingAttachments"
@@ -1757,16 +1925,54 @@ export default {
             </div>
           </div>
 
-          <div class="field">
-            <label class="label">温度：{{ Number(config.temperature).toFixed(1) }}</label>
-            <input
-              v-model.number="config.temperature"
-              class="ai-range"
-              type="range"
-              min="0"
-              max="2"
-              step="0.1"
-            />
+          <div class="ai-field-grid">
+            <div class="field">
+              <label class="label">温度：{{ Number(config.temperature).toFixed(1) }}</label>
+              <input
+                v-model.number="config.temperature"
+                class="ai-range"
+                type="range"
+                min="0"
+                max="2"
+                step="0.1"
+              />
+            </div>
+            <div class="field">
+              <label class="label">Top P：{{ Number(config.topP).toFixed(2) }}</label>
+              <input
+                v-model.number="config.topP"
+                class="ai-range"
+                type="range"
+                min="0"
+                max="1"
+                step="0.05"
+              />
+            </div>
+          </div>
+
+          <div class="ai-field-grid">
+            <div class="field">
+              <label class="label">存在惩罚：{{ Number(config.presencePenalty).toFixed(1) }}</label>
+              <input
+                v-model.number="config.presencePenalty"
+                class="ai-range"
+                type="range"
+                min="-2"
+                max="2"
+                step="0.1"
+              />
+            </div>
+            <div class="field">
+              <label class="label">频率惩罚：{{ Number(config.frequencyPenalty).toFixed(1) }}</label>
+              <input
+                v-model.number="config.frequencyPenalty"
+                class="ai-range"
+                type="range"
+                min="-2"
+                max="2"
+                step="0.1"
+              />
+            </div>
           </div>
 
           <div class="field">
@@ -1920,16 +2126,54 @@ export default {
                 </div>
               </div>
 
-              <div class="field">
-                <label class="label">温度：{{ Number(conversationForm.temperature).toFixed(1) }}</label>
-                <input
-                  v-model.number="conversationForm.temperature"
-                  class="ai-range"
-                  type="range"
-                  min="0"
-                  max="2"
-                  step="0.1"
-                />
+              <div class="ai-field-grid">
+                <div class="field">
+                  <label class="label">温度：{{ Number(conversationForm.temperature).toFixed(1) }}</label>
+                  <input
+                    v-model.number="conversationForm.temperature"
+                    class="ai-range"
+                    type="range"
+                    min="0"
+                    max="2"
+                    step="0.1"
+                  />
+                </div>
+                <div class="field">
+                  <label class="label">Top P：{{ Number(conversationForm.topP).toFixed(2) }}</label>
+                  <input
+                    v-model.number="conversationForm.topP"
+                    class="ai-range"
+                    type="range"
+                    min="0"
+                    max="1"
+                    step="0.05"
+                  />
+                </div>
+              </div>
+
+              <div class="ai-field-grid">
+                <div class="field">
+                  <label class="label">存在惩罚：{{ Number(conversationForm.presencePenalty).toFixed(1) }}</label>
+                  <input
+                    v-model.number="conversationForm.presencePenalty"
+                    class="ai-range"
+                    type="range"
+                    min="-2"
+                    max="2"
+                    step="0.1"
+                  />
+                </div>
+                <div class="field">
+                  <label class="label">频率惩罚：{{ Number(conversationForm.frequencyPenalty).toFixed(1) }}</label>
+                  <input
+                    v-model.number="conversationForm.frequencyPenalty"
+                    class="ai-range"
+                    type="range"
+                    min="-2"
+                    max="2"
+                    step="0.1"
+                  />
+                </div>
               </div>
 
               <div class="field">
@@ -1989,6 +2233,10 @@ export default {
           <img :src="previewAttachment.dataUrl" :alt="previewAttachment.name" />
         </div>
       </div>
+    </transition>
+
+    <transition name="ai-toast">
+      <div v-if="toastMessage" class="ai-toast" role="status" aria-live="polite">{{ toastMessage }}</div>
     </transition>
   </div>
 </template>
@@ -2353,6 +2601,8 @@ export default {
 .ai-chat-head-actions {
   display: flex;
   align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
   gap: 8px;
   flex: none;
 }
@@ -2827,6 +3077,31 @@ export default {
   font-size: inherit;
 }
 
+.ai-message-content :deep(.ai-code .tok-keyword) {
+  color: #c084fc;
+}
+
+.ai-message-content :deep(.ai-code .tok-string) {
+  color: #86efac;
+}
+
+.ai-message-content :deep(.ai-code .tok-comment) {
+  color: #94a3b8;
+  font-style: italic;
+}
+
+.ai-message-content :deep(.ai-code .tok-number) {
+  color: #fbbf24;
+}
+
+.ai-message-content :deep(.ai-code .tok-function) {
+  color: #60a5fa;
+}
+
+.ai-message-content :deep(.ai-code .tok-type) {
+  color: #f472b6;
+}
+
 .ai-message-content :deep(strong) {
   font-weight: 600;
 }
@@ -3097,6 +3372,44 @@ export default {
   border-color: rgba(47, 111, 237, 0.35);
   background: var(--primary-soft);
   color: var(--primary);
+}
+
+.ai-template-select {
+  width: auto;
+  min-width: 108px;
+  height: 30px;
+  padding: 0 8px;
+  font-size: 11.5px;
+  color: var(--text-2);
+  background-color: var(--panel);
+}
+
+.ai-toast {
+  position: fixed;
+  left: 50%;
+  bottom: 28px;
+  z-index: 120;
+  max-width: 72vw;
+  padding: 9px 16px;
+  border-radius: 10px;
+  background: rgba(17, 24, 39, 0.92);
+  color: #fff;
+  font-size: 12.5px;
+  line-height: 1.5;
+  box-shadow: 0 10px 28px rgba(15, 23, 42, 0.24);
+  transform: translateX(-50%);
+  word-break: break-all;
+}
+
+.ai-toast-enter-active,
+.ai-toast-leave-active {
+  transition: opacity 180ms ease, transform 180ms ease;
+}
+
+.ai-toast-enter-from,
+.ai-toast-leave-to {
+  opacity: 0;
+  transform: translate(-50%, 8px);
 }
 
 .ai-pending-attachments {

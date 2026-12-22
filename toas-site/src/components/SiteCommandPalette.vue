@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
-import { siteRelease, siteReleases, HOME_SECTIONS, TOOLS } from '../data/site'
+import { siteRelease, siteReleases, HOME_SECTIONS, TOOLS, releaseItemTypeMeta } from '../data/site'
 import { fetchTechFeatures } from '../api/site'
 import { FALLBACK_TECH_FEATURES } from '../data/fallbackTech'
 import { filterSearchItems } from '../utils/search'
@@ -78,10 +78,10 @@ const releaseEntries = computed(() => {
       list.push({
         key: `log-${release.version}-${list.length}`,
         kind: 'log',
-        tag: item.type === 'fix' ? '修复' : '更新',
+        tag: releaseItemTypeMeta(item.type).label,
         title: item.text,
         desc: `版本 ${release.version} 更新内容`,
-        keywords: `${release.version} ${item.type === 'fix' ? '修复 bug' : '更新 功能'} 版本 日志`,
+        keywords: `${release.version} ${releaseItemTypeMeta(item.type).label} 更新 版本 日志`,
         to: { path: '/changelog', query: { version: release.version } }
       })
     }
@@ -477,10 +477,22 @@ function onKeydown(event) {
 @media (max-width: 640px) {
   .sp-mask {
     padding-top: 8vh;
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  .sp-panel {
+    width: calc(100vw - 16px);
+    max-height: 78vh;
   }
 
   .sp-footer {
     display: none;
+  }
+
+  .sp-tag {
+    min-width: 46px;
+    padding: 0 5px;
   }
 }
 </style>

@@ -12,6 +12,9 @@ const DEFAULT_AI_CONFIG = {
   contextLength: 8192,
   maxTokens: 2048,
   temperature: 0.7,
+  topP: 1,
+  presencePenalty: 0,
+  frequencyPenalty: 0,
   systemPrompt: '',
   outputDir: ''
 }
@@ -87,6 +90,9 @@ function normalizeConfig(input) {
     maxTokens = Math.min(maxTokens, Math.max(64, Math.floor(contextLength / 2)))
   }
   const temperature = Math.round(clampNumber(source.temperature, 0, 2, DEFAULT_AI_CONFIG.temperature) * 100) / 100
+  const topP = Math.round(clampNumber(source.topP, 0, 1, DEFAULT_AI_CONFIG.topP) * 100) / 100
+  const presencePenalty = Math.round(clampNumber(source.presencePenalty, -2, 2, DEFAULT_AI_CONFIG.presencePenalty) * 100) / 100
+  const frequencyPenalty = Math.round(clampNumber(source.frequencyPenalty, -2, 2, DEFAULT_AI_CONFIG.frequencyPenalty) * 100) / 100
   return {
     apiKey: String(source.apiKey ?? '').trim().slice(0, 2000),
     url: String(source.url ?? '').trim().slice(0, 2000),
@@ -94,6 +100,9 @@ function normalizeConfig(input) {
     contextLength,
     maxTokens,
     temperature,
+    topP,
+    presencePenalty,
+    frequencyPenalty,
     systemPrompt: String(source.systemPrompt ?? '').slice(0, 8000),
     outputDir: String(source.outputDir ?? '').trim().slice(0, 1000)
   }
@@ -509,6 +518,13 @@ function requestChatCompletion({ url, config, messages, state, onDelta, tools })
     if (Array.isArray(tools) && tools.length) requestPayload.tools = tools
     // 回复长度为 0 时不传 max_tokens，由模型自行决定
     if (config.maxTokens > 0) requestPayload.max_tokens = config.maxTokens
+    if (Number.isFinite(config.topP) && config.topP !== 1) requestPayload.top_p = config.topP
+    if (Number.isFinite(config.presencePenalty) && config.presencePenalty !== 0) {
+      requestPayload.presence_penalty = config.presencePenalty
+    }
+    if (Number.isFinite(config.frequencyPenalty) && config.frequencyPenalty !== 0) {
+      requestPayload.frequency_penalty = config.frequencyPenalty
+    }
     const body = JSON.stringify(requestPayload)
 
     const finish = (handler, value) => {

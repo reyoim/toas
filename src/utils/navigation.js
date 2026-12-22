@@ -75,6 +75,42 @@ export const NAV_PAGES = [
     badge: '工具',
     keywords: '工具 json 编码 解码 对比 哈希 文件 文本 正则 base64 转义'
   },
+  {
+    id: 'network',
+    menu: { label: '工具', itemLabel: '网络工具' },
+    route: '/network',
+    routeNames: ['network'],
+    aliases: ['/network'],
+    title: '网络工具',
+    sub: 'Ping、端口占用与连通性检测、hosts 编辑、本机 IP 信息',
+    action: 'openNetwork',
+    badge: '网络',
+    keywords: '网络 ping 延迟 丢包 端口 占用 连通性 tcp hosts 本机 ip dns 网关 网卡'
+  },
+  {
+    id: 'process',
+    menu: { label: '工具', itemLabel: '进程管理' },
+    route: '/process',
+    routeNames: ['process'],
+    aliases: ['/process'],
+    title: '进程管理',
+    sub: '查看进程列表与资源占用排行，结束指定进程',
+    action: 'openProcess',
+    badge: '进程',
+    keywords: '进程 任务管理器 资源 占用 cpu 内存 排行 pid 结束进程'
+  },
+  {
+    id: 'disk',
+    menu: { label: '工具', itemLabel: '磁盘清理' },
+    route: '/disk',
+    routeNames: ['disk'],
+    aliases: ['/disk'],
+    title: '磁盘清理与空间分析',
+    sub: '临时文件清理、大文件扫描与目录占用分析',
+    action: 'openDisk',
+    badge: '磁盘',
+    keywords: '磁盘 清理 空间 临时文件 大文件 目录 占用 分析 释放 存储'
+  },
   
   {
     id: 'startup',

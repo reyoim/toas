@@ -340,4 +340,41 @@ onUnmounted(stop)
     gap: 24px;
   }
 }
+
+@media (max-width: 480px) {
+  .event-layout {
+    gap: 14px;
+  }
+
+  .timeline-card {
+    padding: 12px;
+  }
+
+  .event-row {
+    gap: 8px;
+    padding: 7px 8px;
+    font-size: 11.5px;
+  }
+
+  .card-head {
+    margin-bottom: 10px;
+  }
+
+  .event-points {
+    gap: 8px;
+  }
+
+  .event-point {
+    padding: 10px;
+  }
+
+  .event-point h3 {
+    font-size: 12.5px;
+  }
+
+  .event-point p {
+    font-size: 11px;
+    line-height: 1.5;
+  }
+}
 </style>

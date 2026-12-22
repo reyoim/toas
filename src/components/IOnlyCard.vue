@@ -93,6 +93,8 @@ export default {
       selectedLog: null,
       historySamples: [],
       historyOpen: false,
+      speedHistory: [],
+      usageHistory: [],
       killingPid: null,
       commandResult: null,
       commandResultTimer: null
@@ -110,6 +112,11 @@ export default {
     },
     statusStorage() {
       return this.status?.storage || null
+    },
+    storagePercent() {
+      const storage = this.statusStorage
+      if (!storage || !storage.total) return 0
+      return Math.max(0, Math.min(100, Math.round((storage.used / storage.total) * 100)))
     },
     todayEvents() {
       const todayKey = this.dateKey(new Date())
@@ -322,6 +329,136 @@ export default {
         fan: this.status?.fanSpeed ? `${this.status.fanSpeed} RPM` : '—'
       }
     },
+    usageItems() {
+      const status = this.status
+      const cpu = status ? Math.max(0, Math.min(100, Number(status.cpuUsage) || 0)) : 0
+      const mem = this.statusMemory
+      const memUsage = mem ? Math.max(0, Math.min(100, Number(mem.usage) || 0)) : 0
+      const storage = this.statusStorage
+      const samples = this.usageHistory
+      const buildTrend = (key) => {
+        const values = samples.map((item) => item[key]).filter((value) => Number.isFinite(value))
+        if (values.length < 2) return { points: '', area: '', peak: '—' }
+        const coords = values.map((value, index) => {
+          const x = (index / (values.length - 1)) * 100
+          const y = 34 - (Math.max(0, Math.min(100, value)) / 100) * 28
+          return `${x.toFixed(1)},${y.toFixed(1)}`
+        })
+        return {
+          points: coords.join(' '),
+          area: `0,36 ${coords.join(' ')} 100,36`,
+          peak: `${Math.round(Math.max(...values))}%`
+        }
+      }
+      const driveCount = Array.isArray(storage?.drives) ? storage.drives.length : 0
+      return [
+        {
+          key: 'cpu',
+          label: 'CPU 使用率',
+          shortLabel: 'CPU',
+          color: '#2f6fed',
+          percent: cpu,
+          text: status ? `${cpu}%` : '—',
+          detail: status ? `${status.cpuCores || 0} 线程 · ${formatFrequencyMhz(status.cpuFrequency)}` : '读取中…',
+          ...buildTrend('cpu')
+        },
+        {
+          key: 'memory',
+          label: '内存使用率',
+          shortLabel: '内存',
+          color: '#16a34a',
+          percent: memUsage,
+          text: mem ? `${memUsage}%` : '—',
+          detail: mem ? `${formatBytes(mem.used)} / ${formatBytes(mem.total)}` : '读取中…',
+          ...buildTrend('memory')
+        },
+        {
+          key: 'disk',
+          label: '磁盘使用率',
+          shortLabel: '磁盘',
+          color: '#f59e0b',
+          percent: this.storagePercent,
+          text: storage ? `${this.storagePercent}%` : '—',
+          detail: storage
+            ? `${formatBytes(storage.used)} / ${formatBytes(storage.total)}${driveCount ? ` · ${driveCount} 个分区` : ''}`
+            : '读取中…',
+          ...buildTrend('disk')
+        }
+      ]
+    },
+    speedChart() {
+      const list = this.speedHistory
+      if (!list.length) return null
+      const max = Math.max(1, ...list.map((item) => Math.max(item.down, item.up)))
+      const build = (key) => {
+        const coords = list.map((item, index) => {
+          const x = list.length > 1 ? (index / (list.length - 1)) * 100 : 100
+          const y = 34 - (item[key] / max) * 28
+          return `${x.toFixed(1)},${Math.max(5, Math.min(35, y)).toFixed(1)}`
+        })
+        return { points: coords.join(' '), area: `0,36 ${coords.join(' ')} 100,36` }
+      }
+      return {
+        down: build('down'),
+        up: build('up'),
+        maxDown: Math.max(...list.map((item) => item.down)),
+        maxUp: Math.max(...list.map((item) => item.up)),
+        count: list.length
+      }
+    },
+    cpuInfo() {
+      const status = this.status
+      const usage = status ? Math.max(0, Math.min(100, Number(status.cpuUsage) || 0)) : 0
+      return {
+        model: status?.cpuModel || '读取中…',
+        cores: Number(status?.cpuCores) || 0,
+        usage,
+        frequency: status ? formatFrequencyMhz(status.cpuFrequency) : '—',
+        temperature: status ? formatTemperature(status.cpuTemperature) : '—'
+      }
+    },
+    thermalInfo() {
+      const status = this.status
+      const cpu = Number(status?.cpuTemperature)
+      const gpu = Number(status?.gpuTemperature)
+      return {
+        cpuValue: Number.isFinite(cpu) && cpu > 0 ? cpu : null,
+        cpuText: status ? formatTemperature(status.cpuTemperature) : '—',
+        gpuValue: Number.isFinite(gpu) && gpu > 0 ? gpu : null,
+        gpuText: status ? formatTemperature(status.gpuTemperature) : '—',
+        fan: status?.fanSpeed ? `${status.fanSpeed} RPM` : '—'
+      }
+    },
+    driveList() {
+      const drives = Array.isArray(this.statusStorage?.drives) ? this.statusStorage.drives : []
+      return drives.map((drive) => {
+        const total = Math.max(0, Number(drive.total) || 0)
+        const free = Math.max(0, Number(drive.free) || 0)
+        const used = Math.max(0, total - free)
+        return {
+          name: drive.name || '磁盘',
+          total,
+          free,
+          used,
+          percent: total ? Math.max(0, Math.min(100, Math.round((used / total) * 100))) : 0
+        }
+      })
+    },
+    eventStats() {
+      const list = Array.isArray(this.diaries) ? this.diaries : []
+      const enabled = list.filter((event) => event.enabled).length
+      const condition = list.filter((event) => event.triggerMode === 'condition').length
+      const click = list.filter((event) => event.triggerMode === 'click' || event.triggerMode === 'both').length
+      return {
+        total: list.length,
+        enabled,
+        disabled: list.length - enabled,
+        today: this.todayEvents.length,
+        scheduled: Math.max(0, list.length - condition - click),
+        click,
+        condition
+      }
+    },
     historyPreview() {
       const cutoff = Date.now() - 24 * 60 * 60 * 1000
       const list = this.historySamples
@@ -342,6 +479,48 @@ export default {
         max: Math.round(Math.max(...values)),
         count: values.length
       }
+    },
+    historyMetrics() {
+      const cutoff = Date.now() - 24 * 60 * 60 * 1000
+      const samples = (Array.isArray(this.historySamples) ? this.historySamples : [])
+        .filter((item) => item && Number(item.t) >= cutoff)
+        .sort((a, b) => Number(a.t) - Number(b.t))
+      const defs = [
+        { key: 'cpuUsage', label: 'CPU 使用率', color: '#2f6fed', unit: '%', round: 0, positiveOnly: false },
+        { key: 'memoryUsage', label: '内存使用率', color: '#16a34a', unit: '%', round: 0, positiveOnly: false },
+        { key: 'cpuTemperature', label: 'CPU 温度', color: '#e0663a', unit: '°C', round: 1, positiveOnly: true },
+        { key: 'gpuTemperature', label: 'GPU 温度', color: '#d1495b', unit: '°C', round: 1, positiveOnly: true }
+      ]
+      return defs.map((def) => {
+        const values = samples
+          .map((item) => Number(item[def.key]))
+          .filter((value) => Number.isFinite(value) && (!def.positiveOnly || value > 0))
+        if (!values.length) {
+          return { ...def, hasData: false, value: '—', avg: '—', max: '—', points: '', area: '' }
+        }
+        const format = (value) => (def.round ? `${value.toFixed(1)} ${def.unit}` : `${Math.round(value)}${def.unit}`)
+        const min = Math.min(...values)
+        const max = Math.max(...values)
+        const span = max - min || 1
+        const coords = values.map((value, index) => {
+          const x = values.length > 1 ? (index / (values.length - 1)) * 100 : 50
+          const y = 34 - ((value - min) / span) * 28
+          return `${x.toFixed(1)},${y.toFixed(1)}`
+        })
+        const avg = values.reduce((sum, value) => sum + value, 0) / values.length
+        return {
+          ...def,
+          hasData: true,
+          value: format(values[values.length - 1]),
+          avg: format(avg),
+          max: format(max),
+          points: coords.join(' '),
+          area: `0,36 ${coords.join(' ')} 100,36`
+        }
+      })
+    },
+    hasHistoryData() {
+      return this.historyMetrics.some((item) => item.hasData)
     },
     // 下一事件：在最近 8 天内查找尚未到达的定时触发事件
     nextEventInfo() {
@@ -390,6 +569,28 @@ export default {
     },
     terminalText() {
       this.scrollTerminalToEnd()
+    },
+    networkSpeed(value) {
+      if (!value) return
+      const down = Math.max(0, Number(value.down) || 0)
+      const up = Math.max(0, Number(value.up) || 0)
+      this.speedHistory.push({ down, up })
+      if (this.speedHistory.length > 60) {
+        this.speedHistory.splice(0, this.speedHistory.length - 60)
+      }
+    },
+    status(value) {
+      if (!value) return
+      const cpu = Math.max(0, Math.min(100, Number(value.cpuUsage) || 0))
+      const memory = value.memory ? Math.max(0, Math.min(100, Number(value.memory.usage) || 0)) : null
+      const storage = value.storage
+      const disk = storage && storage.total
+        ? Math.max(0, Math.min(100, Math.round((storage.used / storage.total) * 100)))
+        : null
+      this.usageHistory.push({ cpu, memory, disk })
+      if (this.usageHistory.length > 60) {
+        this.usageHistory.splice(0, this.usageHistory.length - 60)
+      }
     }
   },
   mounted() {
@@ -450,6 +651,12 @@ export default {
       if (value < 1024) return `${Math.round(value)} B/s`
       if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB/s`
       return `${(value / 1024 / 1024).toFixed(2)} MB/s`
+    },
+    tempLevel(value) {
+      if (!Number.isFinite(value)) return ''
+      if (value >= 80) return 'hot'
+      if (value >= 65) return 'warm'
+      return 'cool'
     },
     async loadHistory() {
       try {
@@ -1095,6 +1302,10 @@ export default {
           <button class="mini-btn" type="button" title="退出全屏" @click="$emit('toggle-fullscreen')">退出全屏</button>
         </template>
 
+        <template v-else-if="mode === 'history'">
+          <button class="head-link" type="button" @click="openHistory">查看详细趋势</button>
+        </template>
+
         <select
           v-if="editMode"
           class="mode-select"
@@ -1444,19 +1655,47 @@ export default {
 
       <!-- 使用率 -->
       <template v-else-if="mode === 'usage'">
-        <div class="usage-panel">
-          <div class="usage-row">
-            <span class="stat-label">CPU 使用率</span>
+        <div v-if="size === 'small'" class="usage-panel">
+          <div v-for="item in usageItems" :key="item.key" class="usage-row">
+            <span class="stat-label">{{ item.shortLabel }}</span>
             <div class="progress">
-              <div class="progress-fill" :style="{ width: `${status?.cpuUsage || 0}%` }"></div>
-              <span class="progress-text">{{ status?.cpuUsage || 0 }}%</span>
+              <div class="progress-fill" :style="{ width: `${item.percent}%` }"></div>
+              <span class="progress-text">{{ item.text }}</span>
             </div>
           </div>
-          <div class="usage-row">
-            <span class="stat-label">内存使用率</span>
-            <div class="progress">
-              <div class="progress-fill" :style="{ width: `${statusMemory?.usage || 0}%` }"></div>
-              <span class="progress-text">{{ statusMemory?.usage || 0 }}%</span>
+        </div>
+        <div v-else class="usage-large">
+          <div v-for="item in usageItems" :key="item.key" class="usage-tile" :class="item.key">
+            <div class="usage-tile-left">
+              <span class="usage-tile-label">
+                <i class="usage-dot" :style="{ background: item.color }"></i>
+                <span class="usage-tile-name">{{ item.label }}</span>
+              </span>
+              <span class="usage-tile-value mono">{{ item.text }}</span>
+            </div>
+            <div class="usage-tile-mid">
+              <div class="progress">
+                <div class="progress-fill" :class="item.key" :style="{ width: `${item.percent}%` }"></div>
+              </div>
+              <div class="usage-tile-foot">
+                <span class="usage-tile-detail">{{ item.detail }}</span>
+                <span class="usage-tile-peak">峰值 {{ item.peak }}</span>
+              </div>
+            </div>
+            <div class="usage-tile-chart">
+              <svg v-if="item.points" class="spark" viewBox="0 0 100 36" preserveAspectRatio="none">
+                <polygon :points="item.area" :fill="item.color" opacity="0.1" />
+                <polyline
+                  :points="item.points"
+                  fill="none"
+                  :stroke="item.color"
+                  stroke-width="1.4"
+                  stroke-linejoin="round"
+                  stroke-linecap="round"
+                  vector-effect="non-scaling-stroke"
+                />
+              </svg>
+              <span v-else class="usage-tile-placeholder">采样中…</span>
             </div>
           </div>
         </div>
@@ -1474,17 +1713,32 @@ export default {
         </div>
       </template>
 
-      <!-- 磁盘 -->
+      <!-- 磁盘与分区 -->
       <template v-else-if="mode === 'disk'">
-        <div class="usage-panel">
-          <div class="big-value">{{ statusStorage ? formatBytes(statusStorage.used) : '—' }}</div>
-          <div class="sub-value">共 {{ statusStorage ? formatBytes(statusStorage.total) : '—' }}</div>
-          <div class="progress">
-            <div
-              class="progress-fill"
-              :style="{ width: `${statusStorage && statusStorage.total ? Math.round((statusStorage.used / statusStorage.total) * 100) : 0}%` }"
-            ></div>
-            <span class="progress-text">{{ statusStorage ? formatBytes(statusStorage.free) : '—' }} 可用</span>
+        <div class="disk-panel">
+          <div class="disk-summary">
+            <div class="disk-summary-line">
+              <span class="big-value">{{ statusStorage ? formatBytes(statusStorage.used) : '—' }}</span>
+              <span class="disk-percent mono">{{ storagePercent }}%</span>
+            </div>
+            <div class="sub-value">
+              共 {{ statusStorage ? formatBytes(statusStorage.total) : '—' }} · 可用 {{ statusStorage ? formatBytes(statusStorage.free) : '—' }}
+            </div>
+            <div class="progress">
+              <div class="progress-fill" :style="{ width: `${storagePercent}%` }"></div>
+            </div>
+          </div>
+          <div v-if="driveList.length" class="disk-drives scroll-area">
+            <div v-for="drive in driveList" :key="drive.name" class="drive-item">
+              <div class="drive-head">
+                <span class="drive-name mono">{{ drive.name }}</span>
+                <span class="drive-meta">已用 {{ formatBytes(drive.used) }} / {{ formatBytes(drive.total) }}</span>
+                <span class="drive-usage mono">{{ drive.percent }}%</span>
+              </div>
+              <div class="progress">
+                <div class="progress-fill" :class="{ warn: drive.percent >= 85 }" :style="{ width: `${drive.percent}%` }"></div>
+              </div>
+            </div>
           </div>
         </div>
       </template>
@@ -1512,16 +1766,24 @@ export default {
         </div>
       </template>
 
-      <!-- 今日事件 -->
+      <!-- 今日事件与统计 -->
       <template v-else-if="mode === 'todayEvents'">
         <div class="today-panel">
-          <div class="today-count">{{ todayEvents.length }}<span class="unit">个</span></div>
-          <div class="today-list">
-            <div v-for="event in todayEvents.slice(0, 3)" :key="event.id" class="today-line">
-              <span class="mono">{{ event.time }}</span>
-              <span class="truncate">{{ event.title }}</span>
+          <div class="today-main">
+            <div class="today-count">{{ todayEvents.length }}<span class="unit">个</span></div>
+            <div class="today-list">
+              <div v-for="event in todayEvents.slice(0, 3)" :key="event.id" class="today-line">
+                <span class="mono">{{ event.time }}</span>
+                <span class="truncate">{{ event.title }}</span>
+              </div>
+              <div v-if="!todayEvents.length" class="dim">今日暂无事件</div>
             </div>
-            <div v-if="!todayEvents.length" class="dim">今日暂无事件</div>
+          </div>
+          <div class="today-stats">
+            <span>全部 <b>{{ eventStats.total }}</b></span>
+            <span>启用 <b>{{ eventStats.enabled }}</b></span>
+            <span>条件 <b>{{ eventStats.condition }}</b></span>
+            <span>停用 <b>{{ eventStats.disabled }}</b></span>
           </div>
         </div>
       </template>
@@ -1575,7 +1837,7 @@ export default {
 
       <!-- 实时网速 -->
       <template v-else-if="mode === 'netSpeed'">
-        <div class="netspeed-panel">
+        <div v-if="size === 'small'" class="netspeed-panel">
           <div class="netspeed-row down">
             <span class="netspeed-arrow">↓</span>
             <div class="netspeed-info">
@@ -1589,6 +1851,48 @@ export default {
               <span class="stat-label">上传</span>
               <span class="netspeed-value mono">{{ formatSpeed(networkSpeed.up) }}</span>
             </div>
+          </div>
+        </div>
+        <div v-else class="netspeed-large">
+          <div class="netspeed-large-head">
+            <div class="netspeed-stat down">
+              <div class="netspeed-stat-label"><span class="netspeed-arrow">↓</span><span>下载</span></div>
+              <div class="netspeed-big mono">{{ formatSpeed(networkSpeed.down) }}</div>
+            </div>
+            <div class="netspeed-stat up">
+              <div class="netspeed-stat-label"><span class="netspeed-arrow">↑</span><span>上传</span></div>
+              <div class="netspeed-big mono">{{ formatSpeed(networkSpeed.up) }}</div>
+            </div>
+          </div>
+          <div class="netspeed-chart">
+            <svg v-if="speedChart" class="spark" viewBox="0 0 100 36" preserveAspectRatio="none">
+              <polygon :points="speedChart.down.area" fill="#16a34a" opacity="0.1" />
+              <polyline
+                :points="speedChart.down.points"
+                fill="none"
+                stroke="#16a34a"
+                stroke-width="1.4"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+                vector-effect="non-scaling-stroke"
+              />
+              <polygon :points="speedChart.up.area" fill="#2f6fed" opacity="0.1" />
+              <polyline
+                :points="speedChart.up.points"
+                fill="none"
+                stroke="#2f6fed"
+                stroke-width="1.4"
+                stroke-linejoin="round"
+                stroke-linecap="round"
+                vector-effect="non-scaling-stroke"
+              />
+            </svg>
+            <div v-else class="empty">正在采样网速…</div>
+          </div>
+          <div class="netspeed-foot">
+            <span class="netspeed-legend down">↓ 峰值 {{ formatSpeed(speedChart?.maxDown || 0) }}</span>
+            <span class="netspeed-legend up">↑ 峰值 {{ formatSpeed(speedChart?.maxUp || 0) }}</span>
+            <span class="muted">{{ speedChart?.count || 0 }} 个采样</span>
           </div>
         </div>
       </template>
@@ -1630,9 +1934,29 @@ export default {
         <div v-else class="empty">未检测到电池</div>
       </template>
 
+      <!-- CPU 与温度 -->
+      <template v-else-if="mode === 'cpu'">
+        <div class="cpu-panel">
+          <div class="cpu-head">
+            <span class="cpu-usage mono">{{ cpuInfo.usage }}%</span>
+            <span class="cpu-cores">{{ cpuInfo.cores ? `${cpuInfo.cores} 线程` : '—' }}</span>
+          </div>
+          <div class="progress">
+            <div class="progress-fill" :style="{ width: `${cpuInfo.usage}%` }"></div>
+          </div>
+          <div class="cpu-model truncate" :title="cpuInfo.model">{{ cpuInfo.model }}</div>
+          <div class="cpu-chips">
+            <span class="cpu-chip freq">{{ cpuInfo.frequency }}</span>
+            <span class="cpu-chip cpu-temp" :class="tempLevel(thermalInfo.cpuValue)">CPU {{ thermalInfo.cpuText }}</span>
+            <span class="cpu-chip gpu-temp" :class="tempLevel(thermalInfo.gpuValue)">GPU {{ thermalInfo.gpuText }}</span>
+            <span class="cpu-chip fan">风扇 {{ thermalInfo.fan }}</span>
+          </div>
+        </div>
+      </template>
+
       <!-- 历史趋势 -->
       <template v-else-if="mode === 'history'">
-        <div class="history-panel">
+        <div v-if="size === 'small'" class="history-panel">
           <template v-if="historyPreview">
             <div class="history-card">
               <div class="history-card-head">
@@ -1656,7 +1980,39 @@ export default {
                 <span class="muted">{{ historyPreview.count }} 个采样</span>
               </div>
             </div>
-            <button class="btn sm primary history-open" type="button" @click="openHistory">查看详细趋势</button>
+          </template>
+          <template v-else>
+            <div class="empty">暂无历史记录</div>
+            <button class="btn sm" type="button" @click="loadHistory">刷新</button>
+          </template>
+        </div>
+        <div v-else class="history-panel">
+          <template v-if="hasHistoryData">
+            <div class="history-grid">
+              <div v-for="item in historyMetrics" :key="item.key" class="history-card">
+                <div class="history-card-head">
+                  <span class="stat-label">{{ item.label }}</span>
+                  <span class="history-avg mono" :style="{ color: item.color }">{{ item.value }}</span>
+                </div>
+                <svg v-if="item.hasData" class="spark history-spark" viewBox="0 0 100 36" preserveAspectRatio="none">
+                  <polygon :points="item.area" :fill="item.color" opacity="0.12" />
+                  <polyline
+                    :points="item.points"
+                    fill="none"
+                    :stroke="item.color"
+                    stroke-width="1.5"
+                    stroke-linejoin="round"
+                    stroke-linecap="round"
+                    vector-effect="non-scaling-stroke"
+                  />
+                </svg>
+                <div v-else class="history-card-empty">暂无采样</div>
+                <div class="history-foot">
+                  <span class="muted">均 {{ item.avg }}</span>
+                  <span class="muted">峰 {{ item.max }}</span>
+                </div>
+              </div>
+            </div>
           </template>
           <template v-else>
             <div class="empty">暂无历史记录</div>
@@ -3682,9 +4038,598 @@ export default {
   font-size: 11.5px;
 }
 
+/* ---------------- CPU 与温度 / 磁盘与分区 / 今日事件与统计 ---------------- */
+.cpu-panel,
+.disk-panel,
+.today-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.cpu-panel {
+  justify-content: center;
+  gap: 6px;
+}
+
+.cpu-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.cpu-usage {
+  font-size: clamp(19px, 2.3vw, 28px);
+  font-weight: 700;
+  color: #1f2a3d;
+  line-height: 1;
+}
+
+.cpu-cores {
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.cpu-model {
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.cpu-panel .progress {
+  height: 7px;
+  background: #eef2f8;
+}
+
+.cpu-chips {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.cpu-chip {
+  min-width: 0;
+  padding: 3px 6px;
+  border-radius: 7px;
+  font-size: 10px;
+  font-weight: 600;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.cpu-chip.freq {
+  background: rgba(47, 111, 237, 0.1);
+  color: #2f6fed;
+}
+
+.cpu-chip.cpu-temp,
+.cpu-chip.gpu-temp {
+  background: rgba(224, 102, 58, 0.1);
+  color: #c9542d;
+}
+
+.cpu-chip.cool {
+  background: rgba(22, 163, 74, 0.1);
+  color: #15803d;
+}
+
+.cpu-chip.warm {
+  background: rgba(217, 119, 6, 0.12);
+  color: #b45309;
+}
+
+.cpu-chip.hot {
+  background: rgba(220, 38, 38, 0.12);
+  color: #b91c1c;
+}
+
+.cpu-chip.fan {
+  background: #f2f5fa;
+  color: var(--text-2);
+}
+
+.disk-panel {
+  gap: 6px;
+}
+
+.disk-summary {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex: none;
+}
+
+.disk-summary-line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.disk-percent {
+  font-size: 13px;
+  font-weight: 700;
+  color: #1f2a3d;
+}
+
+.disk-panel .progress {
+  height: 7px;
+  background: #eef2f8;
+}
+
+.disk-drives {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.drive-item {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 5px 7px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--panel-soft);
+}
+
+.drive-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.drive-name {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: #1f2a3d;
+}
+
+.drive-usage {
+  flex: none;
+  margin-left: auto;
+  font-size: 10.5px;
+  color: var(--text-2);
+}
+
+.drive-meta {
+  min-width: 0;
+  font-size: 10px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.drive-item .progress {
+  height: 5px;
+  background: #eef2f8;
+}
+
+.drive-item .progress-fill.warn {
+  background: linear-gradient(90deg, #f59e0b, #ef4444);
+}
+
+.today-panel {
+  gap: 6px;
+}
+
+.today-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-height: 0;
+}
+
+.today-stats {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px;
+  flex: none;
+  padding-top: 4px;
+  border-top: 1px dashed #edf1f7;
+  font-size: 9.5px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.today-stats b {
+  color: #1f2a3d;
+  font-weight: 600;
+}
+
+.ionly-card.small .cpu-panel {
+  gap: 4px;
+}
+
+.ionly-card.small .cpu-model {
+  display: none;
+}
+
+.ionly-card.small .cpu-chip {
+  padding: 2px 4px;
+  font-size: 9.5px;
+}
+
+.ionly-card.small .disk-drives .drive-meta {
+  display: none;
+}
+
+/* ---------------- 中/大卡片增强展示 ---------------- */
+.usage-large {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.usage-tile {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  min-height: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-soft);
+  overflow: hidden;
+}
+
+.usage-tile-left {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  flex: none;
+  width: clamp(78px, 22%, 120px);
+  min-width: 0;
+}
+
+.usage-tile-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+
+.usage-tile-name {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.usage-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.usage-tile-value {
+  flex: none;
+  font-size: clamp(18px, 2vw, 26px);
+  font-weight: 700;
+  line-height: 1.05;
+  color: #1f2a3d;
+  white-space: nowrap;
+}
+
+.usage-tile-mid {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+}
+
+.usage-tile .progress {
+  height: 9px;
+  border-radius: 999px;
+  background: #eef2f8;
+}
+
+.usage-tile .progress-fill {
+  border-radius: 999px;
+}
+
+.usage-tile .progress-fill.cpu {
+  background: linear-gradient(90deg, #6ba1ff, #2f6fed);
+}
+
+.usage-tile .progress-fill.memory {
+  background: linear-gradient(90deg, #34d399, #16a34a);
+}
+
+.usage-tile .progress-fill.disk {
+  background: linear-gradient(90deg, #fbbf24, #f59e0b);
+}
+
+.usage-tile .progress {
+  flex: none;
+}
+
+.usage-tile-chart {
+  flex: none;
+  width: clamp(56px, 20%, 96px);
+  height: 100%;
+  max-height: 64px;
+  min-height: 24px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  overflow: hidden;
+}
+
+.usage-tile-chart .spark {
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+}
+
+.usage-tile-placeholder {
+  font-size: 9.5px;
+  color: var(--text-3);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.usage-tile-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 10px;
+  color: var(--text-3);
+}
+
+.usage-tile-detail {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.usage-tile-peak {
+  flex: none;
+  white-space: nowrap;
+}
+
+.netspeed-large {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 100%;
+  min-height: 0;
+}
+
+.netspeed-large-head {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  flex: none;
+}
+
+.netspeed-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-soft);
+}
+
+.netspeed-stat-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-2);
+}
+
+.netspeed-stat .netspeed-arrow {
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  font-size: 12px;
+}
+
+.netspeed-stat.down .netspeed-arrow {
+  color: #16a34a;
+  background: rgba(22, 163, 74, 0.12);
+}
+
+.netspeed-stat.up .netspeed-arrow {
+  color: #2f6fed;
+  background: rgba(47, 111, 237, 0.12);
+}
+
+.netspeed-big {
+  font-size: clamp(18px, 2vw, 26px);
+  font-weight: 700;
+  line-height: 1.1;
+  color: #1f2a3d;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.netspeed-chart {
+  flex: 1;
+  min-height: 56px;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--panel-soft);
+}
+
+.netspeed-chart .spark {
+  width: 100%;
+  height: 100%;
+  min-height: 40px;
+  margin: 0;
+}
+
+.netspeed-chart .empty {
+  flex: 1;
+  min-height: 40px;
+  border: none;
+  background: transparent;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.netspeed-foot {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex: none;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.netspeed-legend.down {
+  color: #16a34a;
+}
+
+.netspeed-legend.up {
+  color: #2f6fed;
+}
+
+.head-link {
+  padding: 0 4px;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-family: inherit;
+  font-size: 10.5px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 0.15s ease;
+}
+
+.head-link:hover {
+  color: var(--primary);
+}
+
+.history-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+}
+
+.history-grid .history-card {
+  min-width: 0;
+  min-height: 0;
+  gap: 4px;
+  padding: 8px 10px;
+}
+
+.history-grid .history-card-head .stat-label {
+  font-size: 10.5px;
+}
+
+.history-grid .history-spark {
+  min-height: 26px;
+}
+
+.history-grid .history-foot {
+  font-size: 10px;
+}
+
+.history-card-empty {
+  flex: 1;
+  min-height: 26px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+@container (max-width: 460px) {
+  .usage-large {
+    gap: 6px;
+  }
+
+  .usage-tile {
+    padding: 6px 9px;
+    gap: 8px;
+  }
+
+  .usage-tile-left {
+    width: clamp(68px, 22%, 96px);
+  }
+
+  .usage-tile-value {
+    font-size: 18px;
+  }
+
+  .usage-tile-chart {
+    width: 56px;
+  }
+
+  .usage-tile-peak {
+    display: none;
+  }
+}
+
 @container (max-width: 330px) {
   .system-grid {
     grid-template-columns: 1fr;
+  }
+
+  .usage-tile {
+    padding: 5px 7px;
+    gap: 6px;
+  }
+
+  .usage-tile-left {
+    width: 66px;
+  }
+
+  .usage-tile-value {
+    font-size: 16px;
+  }
+
+  .usage-tile-label {
+    font-size: 10px;
+  }
+
+  .usage-tile-chart {
+    width: 44px;
   }
 }
 

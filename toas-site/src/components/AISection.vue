@@ -684,4 +684,26 @@ const points = [
     display: none;
   }
 }
+
+@media (max-width: 480px) {
+  .ai-copy {
+    gap: 8px;
+  }
+
+  .ai-points {
+    gap: 8px;
+  }
+
+  .ai-point {
+    padding: 9px 10px;
+  }
+
+  .ai-point h3 {
+    font-size: 12.5px;
+  }
+
+  .ai-point p {
+    font-size: 11px;
+  }
+}
 </style>

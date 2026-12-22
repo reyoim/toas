@@ -423,4 +423,33 @@ const points = [
     grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
   }
 }
+
+@media (max-width: 640px) {
+  .remote-stage {
+    display: none;
+  }
+
+  .remote-copy {
+    gap: 12px;
+  }
+
+  .remote-copy .section-lead {
+    max-width: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .remote-points {
+    gap: 10px;
+  }
+
+  .remote-points h3 {
+    font-size: 13.5px;
+  }
+
+  .remote-points p {
+    font-size: 12px;
+    line-height: 1.6;
+  }
+}
 </style>

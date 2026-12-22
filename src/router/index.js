@@ -8,6 +8,9 @@ import HardwareToolsPage from '../views/HardwareToolsPage.vue'
 import ServerPage from '../views/ServerPage.vue'
 import P2PPage from '../views/P2PPage.vue'
 import ToolsPage from '../views/ToolsPage.vue'
+import NetworkPage from '../views/NetworkPage.vue'
+import ProcessPage from '../views/ProcessPage.vue'
+import DiskPage from '../views/DiskPage.vue'
 import StartupPage from '../views/StartupPage.vue'
 import SettingsPage from '../views/SettingsPage.vue'
 import UpdatePage from '../views/UpdatePage.vue'
@@ -28,6 +31,9 @@ const routes = [
   { path: '/server', name: 'server', component: ServerPage },
   { path: '/p2p', name: 'p2p', component: P2PPage },
   { path: '/tools', name: 'tools', component: ToolsPage },
+  { path: '/network', name: 'network', component: NetworkPage },
+  { path: '/process', name: 'process', component: ProcessPage },
+  { path: '/disk', name: 'disk', component: DiskPage },
   { path: '/startup', name: 'startup', component: StartupPage },
   { path: '/settings', name: 'settings', component: SettingsPage },
   { path: '/update', name: 'update', component: UpdatePage },

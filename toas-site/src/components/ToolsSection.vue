@@ -561,10 +561,33 @@ const extraToolsText = '文本 / JSON 对比、正则测试、哈希计算、剪
 @media (max-width: 640px) {
   .tools-grid {
     grid-template-columns: 1fr;
+    gap: 8px;
   }
 
   .tool-card {
-    padding: 12px;
+    padding: 10px 12px;
+  }
+
+  .mock {
+    display: none;
+  }
+
+  .extra-tools {
+    max-width: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .tools-layout {
+    gap: 14px;
+  }
+
+  .tools-copy {
+    gap: 8px;
+  }
+
+  .tool-head p {
+    font-size: 11px;
   }
 }
 </style>

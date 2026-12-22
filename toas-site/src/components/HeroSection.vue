@@ -1842,4 +1842,37 @@ onBeforeUnmount(() => {
     display: none;
   }
 }
+
+@media (max-width: 480px) {
+  .hero {
+    padding: calc(var(--nav-height) + 10px) 0 48px;
+  }
+
+  .hero-inner {
+    width: calc(100% - 24px);
+  }
+
+  .hero-copy {
+    gap: 12px;
+  }
+
+  .hero-title {
+    font-size: 26px;
+  }
+
+  .hero-lead {
+    font-size: 13.5px;
+    line-height: 1.7;
+  }
+
+  .hero-meta {
+    gap: 6px;
+    font-size: 11.5px;
+  }
+
+  .hero::before,
+  .hero::after {
+    display: none;
+  }
+}
 </style>

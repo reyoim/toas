@@ -26,8 +26,10 @@ export default {
       activeTab: 'startup',
       startupItems: [],
       services: [],
+      tasks: [],
       startupLoaded: false,
       servicesLoaded: false,
+      tasksLoaded: false,
       loading: false,
       error: '',
       search: '',
@@ -48,13 +50,29 @@ export default {
       return this.services.filter((item) =>
         [item.name, item.displayName, item.state, item.startMode].some((value) => String(value || '').toLowerCase().includes(keyword))
       )
+    },
+    filteredTasks() {
+      const keyword = this.search.trim().toLowerCase()
+      if (!keyword) return this.tasks
+      return this.tasks.filter((item) =>
+        [item.name, item.path, item.state, item.author, item.description, item.actions, item.triggers].some((value) =>
+          String(value || '').toLowerCase().includes(keyword)
+        )
+      )
+    },
+    searchPlaceholder() {
+      if (this.activeTab === 'services') return '搜索服务名称或显示名称'
+      if (this.activeTab === 'tasks') return '搜索计划任务名称、路径或命令'
+      return '搜索启动项名称或命令'
     }
   },
   watch: {
     activeTab(value) {
       this.search = ''
+      this.error = ''
       if (value === 'startup' && !this.startupLoaded) this.loadStartup()
       if (value === 'services' && !this.servicesLoaded) this.loadServices()
+      if (value === 'tasks' && !this.tasksLoaded) this.loadTasks()
     }
   },
   mounted() {
@@ -97,12 +115,81 @@ export default {
         this.loading = false
       }
     },
+    async loadTasks() {
+      this.loading = true
+      this.error = ''
+      try {
+        const result = await window.electronAPI?.getScheduledTasks?.()
+        if (Array.isArray(result)) {
+          this.tasks = result
+          this.tasksLoaded = true
+        } else {
+          this.tasks = []
+          this.error = result?.error || '读取计划任务失败'
+        }
+      } catch {
+        this.error = '读取计划任务失败'
+      } finally {
+        this.loading = false
+      }
+    },
     refresh() {
       if (this.activeTab === 'startup') this.loadStartup()
-      else this.loadServices()
+      else if (this.activeTab === 'services') this.loadServices()
+      else this.loadTasks()
     },
     serviceStateLabel(state) {
       return SERVICE_STATES[state] || state || '未知'
+    },
+    taskStateLabel(state) {
+      const map = {
+        Ready: '就绪',
+        Running: '运行中',
+        Disabled: '已禁用',
+        Queued: '排队中',
+        Unknown: '未知'
+      }
+      return map[state] || state || '未知'
+    },
+    async taskAction(task, action) {
+      if (!task?.name || this.busyKey) return
+      const labels = { run: '运行', enable: '启用', disable: '禁用', delete: '删除' }
+      if (action === 'delete') {
+        const confirmed = await showDialog({
+          title: '删除计划任务',
+          message: `确定删除计划任务「${task.path === '\\' ? '' : task.path}${task.name}」吗？该操作不可撤销，部分系统任务删除后可能影响系统功能。`,
+          confirmText: '删除',
+          cancelText: '取消'
+        })
+        if (!confirmed) return
+      }
+      this.busyKey = `task-${task.path}-${task.name}`
+      try {
+        const result = await window.electronAPI?.scheduledTaskAction?.({
+          name: task.name,
+          path: task.path,
+          action
+        })
+        if (!result?.ok) {
+          await showDialog({
+            title: `${labels[action]}失败`,
+            message: result?.error || '操作计划任务失败，可能需要管理员权限',
+            confirmText: '知道了',
+            cancelText: '关闭'
+          })
+          return
+        }
+        await this.loadTasks()
+      } catch (error) {
+        await showDialog({
+          title: `${labels[action]}失败`,
+          message: error?.message || '操作计划任务失败',
+          confirmText: '知道了',
+          cancelText: '关闭'
+        })
+      } finally {
+        this.busyKey = ''
+      }
     },
     serviceModeLabel(mode) {
       return SERVICE_MODES[mode] || mode || '未知'
@@ -191,7 +278,7 @@ export default {
   <div class="page">
 
     <div class="startup-toolbar">
-      <input v-model="search" class="input startup-search" :placeholder="activeTab === 'startup' ? '搜索启动项名称或命令' : '搜索服务名称或显示名称'" />
+      <input v-model="search" class="input startup-search" :placeholder="searchPlaceholder" />
 
       <div class="startup-tabs">
         <button
@@ -206,6 +293,12 @@ export default {
           type="button"
           @click="activeTab = 'services'"
         >系统服务</button>
+        <button
+          class="btn sm"
+          :class="{ primary: activeTab === 'tasks' }"
+          type="button"
+          @click="activeTab = 'tasks'"
+        >计划任务</button>
       <button class="btn sm" type="button" :disabled="loading || Boolean(busyKey)" @click="refresh">{{ loading ? '读取中…' : busyKey ? '处理中…' : '刷新' }}</button>
 
       </div>
@@ -242,7 +335,7 @@ export default {
       </div>
     </section>
 
-    <section v-else class="card startup-card">
+    <section v-else-if="activeTab === 'services'" class="card startup-card">
       <div class="service-head">
         <span class="service-name">服务</span>
         <span class="service-state">状态</span>
@@ -293,6 +386,61 @@ export default {
             :disabled="Boolean(busyKey) || service.startMode === 'Disabled'"
             @click="serviceAction(service, 'disabled')"
           >禁用</button>
+        </span>
+      </div>
+    </section>
+
+    <section v-else class="card startup-card">
+      <div class="task-head">
+        <span>任务</span>
+        <span>状态</span>
+        <span>触发器</span>
+        <span class="task-actions-head">操作</span>
+      </div>
+      <div v-if="loading && !tasksLoaded" class="startup-empty muted">正在读取计划任务…</div>
+      <div v-else-if="!filteredTasks.length" class="startup-empty muted">没有找到计划任务</div>
+      <div v-for="task in filteredTasks" :key="`${task.path}${task.name}`" class="task-row">
+        <div class="task-name">
+          <strong class="truncate" :title="task.name">{{ task.name }}</strong>
+          <span class="muted small mono truncate" :title="`${task.path}${task.name}`">
+            {{ task.path }}<template v-if="task.actions"> · {{ task.actions }}</template>
+          </span>
+        </div>
+        <span class="task-state">
+          <span
+            class="badge"
+            :class="task.state === 'Running' ? 'success' : task.state === 'Disabled' ? 'danger' : task.state === 'Queued' ? 'warning' : ''"
+          >{{ taskStateLabel(task.state) }}</span>
+        </span>
+        <span class="task-triggers mono truncate" :title="task.triggers">{{ task.triggers || '—' }}</span>
+        <span class="task-actions">
+          <button
+            class="btn sm"
+            type="button"
+            :disabled="Boolean(busyKey) || task.state === 'Running' || task.state === 'Disabled'"
+            title="立即运行一次"
+            @click="taskAction(task, 'run')"
+          >运行</button>
+          <button
+            v-if="task.state === 'Disabled'"
+            class="btn sm"
+            type="button"
+            :disabled="Boolean(busyKey)"
+            @click="taskAction(task, 'enable')"
+          >启用</button>
+          <button
+            v-else
+            class="btn sm"
+            type="button"
+            :disabled="Boolean(busyKey)"
+            @click="taskAction(task, 'disable')"
+          >禁用</button>
+          <button
+            class="btn sm danger"
+            type="button"
+            :disabled="Boolean(busyKey)"
+            @click="taskAction(task, 'delete')"
+          >删除</button>
         </span>
       </div>
     </section>
@@ -412,6 +560,68 @@ export default {
   flex-wrap: wrap;
 }
 
+.task-head,
+.task-row {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.6fr) 88px minmax(160px, 1fr) minmax(200px, auto);
+  align-items: center;
+  gap: 12px;
+  padding: 11px 16px;
+}
+
+.task-head {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-2);
+  background: linear-gradient(180deg, rgba(248, 250, 252, 0.95), rgba(248, 250, 252, 0.4));
+  border-bottom: 1px solid var(--border);
+}
+
+.task-row {
+  border-bottom: 1px dashed var(--border);
+  transition: background 220ms ease;
+}
+
+.task-row:hover {
+  background: rgba(47, 111, 237, 0.035);
+}
+
+.task-row:last-child {
+  border-bottom: none;
+}
+
+.task-name {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.task-name strong {
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.task-state {
+  font-size: 12px;
+}
+
+.task-triggers {
+  font-size: 11.5px;
+  color: var(--text-2);
+}
+
+.task-actions-head {
+  text-align: right;
+}
+
+.task-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
 @media (max-width: 900px) {
   .startup-head {
     display: none;
@@ -432,6 +642,19 @@ export default {
   }
 
   .service-actions {
+    justify-content: flex-start;
+  }
+
+  .task-head {
+    display: none;
+  }
+
+  .task-row {
+    grid-template-columns: 1fr;
+    gap: 8px;
+  }
+
+  .task-actions {
     justify-content: flex-start;
   }
 }

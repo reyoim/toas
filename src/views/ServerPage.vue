@@ -36,10 +36,18 @@ export default {
       activeTabId: '',
       monitorList: [],
       monitorTimer: null,
+      monitorRefreshing: false,
+      monitorUpdatedAt: 0,
       snippets: [],
       snippetNameInput: '',
       serverFilter: '',
       snippetFilter: '',
+      terminalSearchOpen: false,
+      terminalSearch: '',
+      historyOpen: false,
+      historyList: [],
+      historyFilter: '',
+      historyLoading: false,
       completionOpen: false,
       completionItems: [],
       completionIndex: 0,
@@ -69,6 +77,9 @@ export default {
       sftpMessage: '',
       sftpIsError: false,
       sftpNewDir: '',
+      sftpFilter: '',
+      sftpSortBy: 'name',
+      sftpSortAsc: true,
       terminalDragSelecting: false,
       terminalCopied: false,
       terminalCopiedTimer: null,
@@ -122,6 +133,51 @@ export default {
     },
     activeForwards() {
       return this.activeTab?.forwards || []
+    },
+    monitorOnlineCount() {
+      return this.monitorCards.filter((item) => item.monitor?.online).length
+    },
+    monitorUpdatedText() {
+      if (!this.monitorUpdatedAt) return ''
+      const date = new Date(this.monitorUpdatedAt)
+      const p = (value) => String(value).padStart(2, '0')
+      return `${p(date.getHours())}:${p(date.getMinutes())}:${p(date.getSeconds())}`
+    },
+    terminalSearchKeyword() {
+      return String(this.terminalSearch || '').trim()
+    },
+    terminalSearchActive() {
+      return Boolean(this.terminalSearchKeyword)
+    },
+    terminalSearchResult() {
+      const keyword = this.terminalSearchKeyword.toLowerCase()
+      if (!keyword) return { lines: [], count: 0, truncated: false }
+      const text = this.activeTab?.terminalText || ''
+      const matched = text.split('\n').filter((line) => line.toLowerCase().includes(keyword))
+      const limited = matched.slice(-300)
+      return {
+        lines: limited.map((line) => this.highlightLine(line, keyword)),
+        count: matched.length,
+        truncated: matched.length > limited.length
+      }
+    },
+    filteredSftpEntries() {
+      const keyword = String(this.sftpFilter || '').trim().toLowerCase()
+      const list = this.sftpEntries.filter((entry) => !keyword || String(entry.name || '').toLowerCase().includes(keyword))
+      const direction = this.sftpSortAsc ? 1 : -1
+      const key = this.sftpSortBy
+      return list.slice().sort((a, b) => {
+        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1
+        if (key === 'size') return ((Number(a.size) || 0) - (Number(b.size) || 0)) * direction
+        if (key === 'time') return ((Number(a.mtime) || 0) - (Number(b.mtime) || 0)) * direction
+        return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN', { numeric: true }) * direction
+      })
+    },
+    filteredHistory() {
+      const keyword = String(this.historyFilter || '').trim().toLowerCase()
+      const list = Array.isArray(this.historyList) ? this.historyList : []
+      if (!keyword) return list
+      return list.filter((line) => String(line).toLowerCase().includes(keyword))
     }
   },
   watch: {
@@ -205,11 +261,90 @@ export default {
     },
     async loadMonitor() {
       const list = await this.api?.getServerMonitor?.()
-      if (Array.isArray(list)) this.monitorList = list
+      if (Array.isArray(list)) {
+        this.monitorList = list
+        this.monitorUpdatedAt = Date.now()
+      }
     },
     async refreshMonitor() {
-      const list = await this.api?.refreshServerMonitor?.()
-      if (Array.isArray(list)) this.monitorList = list
+      if (this.monitorRefreshing) return
+      this.monitorRefreshing = true
+      try {
+        const list = await this.api?.refreshServerMonitor?.()
+        if (Array.isArray(list)) {
+          this.monitorList = list
+          this.monitorUpdatedAt = Date.now()
+        }
+      } finally {
+        this.monitorRefreshing = false
+      }
+    },
+    highlightLine(line, keyword) {
+      const source = String(line || '')
+      if (!keyword) return [{ text: source, hit: false }]
+      const lower = source.toLowerCase()
+      const needle = String(keyword).toLowerCase()
+      const parts = []
+      let start = 0
+      let index = lower.indexOf(needle, start)
+      while (index !== -1) {
+        if (index > start) parts.push({ text: source.slice(start, index), hit: false })
+        parts.push({ text: source.slice(index, index + needle.length), hit: true })
+        start = index + needle.length
+        index = lower.indexOf(needle, start)
+      }
+      if (start < source.length) parts.push({ text: source.slice(start), hit: false })
+      return parts
+    },
+    toggleTerminalSearch() {
+      this.terminalSearchOpen = !this.terminalSearchOpen
+      if (this.terminalSearchOpen) {
+        this.$nextTick(() => this.$refs.terminalSearchInput?.focus?.())
+      }
+    },
+    closeTerminalSearch() {
+      this.terminalSearchOpen = false
+      this.terminalSearch = ''
+    },
+    async openHistory() {
+      this.historyOpen = true
+      this.historyFilter = ''
+      this.historyLoading = true
+      try {
+        const list = await this.loadCommandHistory()
+        this.historyList = list
+      } finally {
+        this.historyLoading = false
+      }
+      this.$nextTick(() => this.$refs.historySearch?.focus?.())
+    },
+    closeHistory() {
+      this.historyOpen = false
+    },
+    useHistory(command, run = false) {
+      const tab = this.activeTab
+      if (!tab || !command) return
+      this.historyOpen = false
+      this.closeCompletion()
+      if (!run) {
+        tab.command = command
+        this.focusCommand(command.length)
+        return
+      }
+      if (!tab.connected) {
+        tab.command = command
+        this.appendTerminal(tab, '[尚未连接服务器]\n')
+        return
+      }
+      this.execHistoryCommand(tab, command)
+    },
+    async execHistoryCommand(tab, command) {
+      const result = await this.api?.sshExec?.(tab.id, command)
+      if (!result?.ok) {
+        this.appendTerminal(tab, `[发送失败] ${result?.error || '未知错误'}\n`)
+        return
+      }
+      await this.api?.addCommandHistory?.(command)
     },
     syncConnected() {
       const hasConnected = this.tabs.some((tab) => tab.connected || tab.connecting)
@@ -855,6 +990,7 @@ export default {
       this.sftpMessage = ''
       this.sftpIsError = false
       this.sftpNewDir = ''
+      this.sftpFilter = ''
       await this.loadSftp('')
     },
     async loadSftp(target = this.sftpPath) {
@@ -889,6 +1025,14 @@ export default {
     },
     sftpGoParent() {
       this.loadSftp(this.sftpParentPath())
+    },
+    sftpToggleSort(key) {
+      if (this.sftpSortBy === key) {
+        this.sftpSortAsc = !this.sftpSortAsc
+        return
+      }
+      this.sftpSortBy = key
+      this.sftpSortAsc = key === 'name'
     },
     sftpEnter(entry) {
       if (entry?.isDir) this.loadSftp(entry.path)
@@ -1070,8 +1214,16 @@ export default {
       <section class="server-main">
         <div class="monitor-strip">
           <div class="monitor-head">
-            <span class="monitor-title">服务器监控</span>
-            <button class="btn sm" type="button" @click="refreshMonitor">立即刷新</button>
+            <span class="monitor-title">
+              服务器监控
+              <span v-if="monitorCards.length" class="monitor-summary">在线 {{ monitorOnlineCount }} / {{ monitorCards.length }}</span>
+            </span>
+            <div class="row">
+              <span v-if="monitorUpdatedText" class="muted tiny">更新于 {{ monitorUpdatedText }}</span>
+              <button class="btn sm" type="button" :disabled="monitorRefreshing" @click="refreshMonitor">
+                {{ monitorRefreshing ? '刷新中…' : '立即刷新' }}
+              </button>
+            </div>
           </div>
           <div v-if="!monitorCards.length" class="monitor-empty muted small">新建服务器后将自动检测在线状态、延迟与负载</div>
           <div v-else class="monitor-grid">
@@ -1093,9 +1245,23 @@ export default {
               <div class="monitor-address mono truncate">{{ item.host }}:{{ item.port || 22 }}</div>
               <div class="monitor-metrics">
                 <span>负载 {{ item.monitor?.load1 != null ? `${item.monitor.load1} / ${item.monitor.load5 ?? '-'} / ${item.monitor.load15 ?? '-'}` : '—' }}</span>
-                <span>内存 {{ item.monitor?.memUsage != null ? `${item.monitor.memUsage}%` : '—' }}</span>
-                <span>磁盘 {{ item.monitor?.diskUsage != null ? `${item.monitor.diskUsage}%` : '—' }}</span>
                 <span>运行 {{ formatMonitorUptime(item.monitor?.uptimeSeconds) }}</span>
+              </div>
+              <div class="monitor-bars">
+                <div class="monitor-bar-row">
+                  <span class="monitor-bar-label">内存</span>
+                  <div class="monitor-bar">
+                    <div class="monitor-bar-fill mem" :style="{ width: `${Math.max(0, Math.min(100, Number(item.monitor?.memUsage) || 0))}%` }"></div>
+                  </div>
+                  <span class="monitor-bar-value mono">{{ item.monitor?.memUsage != null ? `${item.monitor.memUsage}%` : '—' }}</span>
+                </div>
+                <div class="monitor-bar-row">
+                  <span class="monitor-bar-label">磁盘</span>
+                  <div class="monitor-bar">
+                    <div class="monitor-bar-fill disk" :style="{ width: `${Math.max(0, Math.min(100, Number(item.monitor?.diskUsage) || 0))}%` }"></div>
+                  </div>
+                  <span class="monitor-bar-value mono">{{ item.monitor?.diskUsage != null ? `${item.monitor.diskUsage}%` : '—' }}</span>
+                </div>
               </div>
             </div>
           </div>
@@ -1133,6 +1299,15 @@ export default {
                 <span class="muted small">{{ activeTab.connected ? '已连接' : activeTab.connecting ? '连接中…' : '未连接' }}</span>
               </div>
               <div class="row terminal-actions">
+                <button
+                  class="btn sm"
+                  type="button"
+                  :class="{ primary: terminalSearchOpen }"
+                  :title="terminalSearchOpen ? '关闭终端输出搜索' : '在终端输出中搜索关键词'"
+                  @click="toggleTerminalSearch"
+                >
+                  搜索
+                </button>
                 <button
                   class="btn sm"
                   type="button"
@@ -1202,15 +1377,40 @@ export default {
               </span>
             </div>
 
+            <div v-if="terminalSearchOpen" class="terminal-search-bar">
+              <input
+                ref="terminalSearchInput"
+                v-model="terminalSearch"
+                class="input mono"
+                type="text"
+                placeholder="搜索终端输出，实时高亮匹配行"
+                @keydown.esc="closeTerminalSearch"
+              />
+              <span v-if="terminalSearchActive" class="muted small">
+                匹配 {{ terminalSearchResult.count }} 行<template v-if="terminalSearchResult.truncated">（仅显示最近 300 行）</template>
+              </span>
+              <span v-else class="muted small">输入关键词开始搜索</span>
+              <button v-if="terminalSearch" class="btn sm" type="button" @click="terminalSearch = ''">清空</button>
+              <button class="btn sm" type="button" @click="closeTerminalSearch">关闭</button>
+            </div>
+
             <div
               ref="terminal"
               class="terminal scroll-area"
               @mousedown="onTerminalMouseDown"
               @click="$refs.commandInput?.focus()"
             >
-              <pre v-if="activeTab.terminalText" class="terminal-text">{{ activeTab.terminalText }}</pre>
+              <pre v-if="activeTab.terminalText && !terminalSearchActive" class="terminal-text">{{ activeTab.terminalText }}</pre>
+              <div v-else-if="terminalSearchActive" class="terminal-text terminal-search-result">
+                <div v-if="!terminalSearchResult.count" class="terminal-search-empty">
+                  没有匹配「{{ terminalSearchKeyword }}」的输出
+                </div>
+                <div v-for="(line, index) in terminalSearchResult.lines" :key="index" class="terminal-line">
+                  <template v-for="(part, partIndex) in line" :key="partIndex"><mark v-if="part.hit">{{ part.text }}</mark><span v-else>{{ part.text }}</span></template>
+                </div>
+              </div>
               <div v-else class="terminal-placeholder">
-                连接服务器后，终端输出将显示在这里。支持多标签、↑↓ 切换历史命令，Ctrl+C 中断远端命令。
+                连接服务器后，终端输出将显示在这里。支持多标签、↑↓ 切换历史命令、Ctrl+C 中断远端命令。
               </div>
             </div>
 
@@ -1241,6 +1441,7 @@ export default {
                   @input="onCommandInput"
                   @keydown="onCommandKeydown"
                 />
+                <button class="btn sm" type="button" title="查看并搜索历史命令" @click="openHistory">历史</button>
                 <button class="btn sm" type="button" :disabled="!activeTab.command?.trim()" @click="addSnippet">收藏</button>
                 <button class="btn sm primary" type="button" :disabled="!activeTab.connected" @click="sendCommand">执行</button>
               </div>
@@ -1365,6 +1566,29 @@ export default {
                 <button class="btn sm primary" type="button" :disabled="sftpBusy" @click="sftpUpload">上传文件</button>
               </div>
               <div class="sftp-toolbar">
+                <input
+                  v-model="sftpFilter"
+                  class="input sftp-filter"
+                  placeholder="筛选当前目录文件或文件夹"
+                  :disabled="!sftpEntries.length"
+                />
+                <select v-model="sftpSortBy" class="select sftp-sort" title="排序方式">
+                  <option value="name">按名称</option>
+                  <option value="size">按大小</option>
+                  <option value="time">按时间</option>
+                </select>
+                <button
+                  class="btn sm"
+                  type="button"
+                  :disabled="!sftpEntries.length"
+                  :title="sftpSortAsc ? '当前升序，点击切换降序' : '当前降序，点击切换升序'"
+                  @click="sftpSortAsc = !sftpSortAsc"
+                >
+                  {{ sftpSortAsc ? '升序 ↑' : '降序 ↓' }}
+                </button>
+                <span v-if="sftpFilter.trim()" class="muted small">匹配 {{ filteredSftpEntries.length }} / {{ sftpEntries.length }} 项</span>
+              </div>
+              <div class="sftp-toolbar">
                 <input v-model="sftpNewDir" class="input sftp-newdir" placeholder="新目录名称" @keydown.enter="sftpMkdir" />
                 <button class="btn sm" type="button" :disabled="sftpBusy || !sftpNewDir.trim()" @click="sftpMkdir">新建目录</button>
                 <span v-if="sftpMessage" class="small sftp-message" :class="{ error: sftpIsError }">{{ sftpMessage }}</span>
@@ -1372,8 +1596,9 @@ export default {
               <div class="sftp-list scroll-area">
                 <div v-if="sftpLoading" class="sftp-placeholder muted">正在读取目录…</div>
                 <div v-else-if="!sftpEntries.length" class="sftp-placeholder muted">目录为空</div>
+                <div v-else-if="!filteredSftpEntries.length" class="sftp-placeholder muted">没有匹配的文件或文件夹</div>
                 <div
-                  v-for="entry in sftpEntries"
+                  v-for="entry in filteredSftpEntries"
                   :key="entry.path"
                   class="sftp-row"
                   :class="{ dir: entry.isDir }"
@@ -1494,6 +1719,45 @@ export default {
               <button class="btn primary" type="button" :disabled="batchRunning" @click="runBatch">
                 {{ batchRunning ? '执行中…' : '执行' }}
               </button>
+            </div>
+          </div>
+        </div>
+      </transition>
+    </Teleport>
+    <Teleport to="body">
+      <transition name="fade">
+        <div v-if="historyOpen" class="modal-mask">
+          <div class="modal history-modal">
+            <div class="modal-header">
+              <span>历史命令</span>
+              <button class="icon-btn" type="button" title="关闭" @click="closeHistory">✕</button>
+            </div>
+            <div class="modal-body">
+              <div class="history-toolbar">
+                <input
+                  ref="historySearch"
+                  v-model="historyFilter"
+                  class="input"
+                  placeholder="搜索历史命令"
+                  @keydown.esc="closeHistory"
+                />
+                <span class="muted small">{{ filteredHistory.length }} 条</span>
+              </div>
+              <div class="history-list scroll-area">
+                <div v-if="historyLoading" class="sftp-placeholder muted">正在读取历史命令…</div>
+                <div v-else-if="!filteredHistory.length" class="sftp-placeholder muted">
+                  {{ historyList.length ? '没有匹配的命令' : '暂无历史命令' }}
+                </div>
+                <div v-for="(item, index) in filteredHistory" :key="`${index}-${item}`" class="history-item">
+                  <span class="history-command mono truncate" :title="item">{{ item }}</span>
+                  <button class="btn sm" type="button" @click="useHistory(item, false)">填入</button>
+                  <button class="btn sm primary" type="button" :disabled="!activeTab?.connected" @click="useHistory(item, true)">执行</button>
+                </div>
+              </div>
+            </div>
+            <div class="modal-footer">
+              <span class="muted small">「填入」放到当前输入框，「执行」直接发送到当前会话</span>
+              <button class="btn" type="button" @click="closeHistory">关闭</button>
             </div>
           </div>
         </div>
@@ -1707,8 +1971,68 @@ export default {
 }
 
 .monitor-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   font-size: 12px;
   font-weight: 600;
+  color: var(--text-2);
+}
+
+.monitor-summary {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.monitor-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.monitor-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: var(--text-3);
+}
+
+.monitor-bar-label {
+  flex: none;
+  width: 24px;
+}
+
+.monitor-bar {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  border-radius: 999px;
+  background: var(--bg-soft, #eef2f8);
+  overflow: hidden;
+}
+
+.monitor-bar-fill {
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #6ba1ff, #2f6fed);
+  transition: width 0.3s ease;
+}
+
+.monitor-bar-fill.disk {
+  background: linear-gradient(90deg, #7bd3b0, #22b573);
+}
+
+.monitor-bar-value {
+  flex: none;
+  width: 34px;
+  text-align: right;
+  font-size: 10.5px;
   color: var(--text-2);
 }
 
@@ -1964,6 +2288,47 @@ export default {
   line-height: 1.7;
 }
 
+.terminal-search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 8px 12px 0;
+  flex: none;
+}
+
+.terminal-search-bar .input {
+  flex: 1;
+  min-width: 180px;
+  max-width: 360px;
+  height: 30px;
+  font-size: 12px;
+}
+
+.terminal-search-result {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.terminal-line {
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+
+.terminal-line mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: #f5c542;
+  color: #101820;
+}
+
+.terminal-search-empty {
+  color: #8a9bb0;
+  font-size: 12px;
+  font-family: inherit;
+}
+
 .no-tab-placeholder {
   flex: 1;
   display: flex;
@@ -2202,6 +2567,71 @@ export default {
 .sftp-newdir {
   width: 180px;
   height: 30px;
+  font-size: 12px;
+}
+
+.sftp-filter {
+  flex: 1;
+  min-width: 160px;
+  height: 30px;
+  font-size: 12px;
+}
+
+.sftp-sort {
+  width: 96px;
+  height: 30px;
+  font-size: 12px;
+}
+
+.history-modal {
+  width: min(680px, 94vw);
+}
+
+.history-modal .modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.history-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.history-toolbar .input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  font-size: 12px;
+}
+
+.history-list {
+  max-height: 48vh;
+  min-height: 140px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.history-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.history-item:hover {
+  border-color: rgba(47, 111, 237, 0.35);
+  background: var(--panel-soft);
+}
+
+.history-command {
+  flex: 1;
+  min-width: 0;
   font-size: 12px;
 }
 

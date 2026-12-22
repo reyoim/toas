@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import SiteFooter from '../components/SiteFooter.vue'
 import BeianBar from '../components/BeianBar.vue'
-import { siteRelease } from '../data/site'
+import { siteRelease, GITEE_ISSUES_URL } from '../data/site'
 
 const info = computed(() => [
   { k: '当前版本', v: `${siteRelease.version} ${siteRelease.status}`.trim(), mono: true },
@@ -108,6 +108,8 @@ const modules = [
       <router-link to="/download" class="btn primary">下载 Windows 版</router-link>
       <router-link to="/tech" class="btn">查看技术实现</router-link>
       <router-link to="/changelog" class="btn">查看更新日志</router-link>
+      <router-link to="/faq" class="btn">常见问题</router-link>
+      <a class="btn" :href="GITEE_ISSUES_URL" target="_blank" rel="noopener noreferrer">问题反馈</a>
     </div>
 
     <SiteFooter />
@@ -335,6 +337,54 @@ const modules = [
 
   .module-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 480px) {
+  .about-page {
+    width: calc(100% - 24px);
+  }
+
+  .about-head {
+    gap: 12px;
+  }
+
+  .about-logo {
+    width: 46px;
+    height: 46px;
+    border-radius: 11px;
+  }
+
+  .about-title {
+    font-size: 22px;
+  }
+
+  .about-desc {
+    font-size: 13px;
+    line-height: 1.7;
+  }
+
+  .about-card {
+    padding: 16px;
+  }
+
+  .info-row {
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .info-row dd {
+    text-align: left;
+    word-break: break-word;
+  }
+
+  .about-links {
+    gap: 8px;
+  }
+
+  .about-links .btn {
+    flex: 1 1 auto;
+    padding: 0 14px;
   }
 }
 </style>

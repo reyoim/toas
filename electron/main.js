@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, Menu, dialog, shell, screen, desktopCapturer, Notification, clipboard, Tray, globalShortcut, nativeImage } = require('electron')
+const { app, BrowserWindow, ipcMain, Menu, dialog, shell, screen, desktopCapturer, Notification, clipboard, Tray, globalShortcut, nativeImage, powerMonitor } = require('electron')
 const crypto = require('node:crypto')
 const { Worker } = require('node:worker_threads')
 const { execFile, execFileSync, spawn, spawnSync } = require('node:child_process')
@@ -16,6 +16,26 @@ const {
   quoteCompletionValue,
   longestCommonPrefix
 } = require('./ssh-completion')
+const {
+  pingHost,
+  getPortOccupancy,
+  testPortConnectivity,
+  readHostsFile,
+  writeHostsFile,
+  getLocalIpInfo
+} = require('./network-tools')
+const { listProcesses, killProcess: killProcessByPid } = require('./process-manager')
+const { scanTempFiles, cleanTempFiles, findLargeFiles, analyzeDirectory } = require('./disk-tools')
+const { listScheduledTasks, scheduledTaskAction } = require('./scheduled-tasks')
+const { createErrorLogger } = require('./logger')
+const { createDiagnosticsBundle } = require('./diagnostics')
+
+// 仅记录 ERROR 级别日志到 userData/logs/error.log，供问题排查与诊断包导出
+const errorLogger = createErrorLogger({
+  getLogFile: () => path.join(app.getPath('userData'), 'logs', 'error.log')
+})
+errorLogger.installConsoleErrorHook()
+errorLogger.installProcessHooks()
 
 function sleepSync(ms) {
   try {
@@ -1668,7 +1688,48 @@ function getDriveFreeGb(target) {
   })
 }
 
-async function evaluateConditionState(event) {
+function getNetworkFingerprint(target) {
+  if (target) {
+    const parsed = parseHostPort(target, 80)
+    if (!parsed?.host) return ''
+    // 复用已有的 TCP 探测结果，连通为 up，断开为 down
+    return checkTcpReachable(parsed.host, parsed.port).then((reachable) => (reachable ? 'up' : 'down'))
+  }
+  const parts = []
+  for (const [name, list] of Object.entries(os.networkInterfaces())) {
+    for (const item of list || []) {
+      if (item.internal) continue
+      parts.push(`${name}:${item.address}/${item.netmask || ''}`)
+    }
+  }
+  parts.sort()
+  return Promise.resolve(parts.length ? parts.join('|') : 'offline')
+}
+
+function getFileFingerprint(target) {
+  try {
+    if (!fs.existsSync(target)) return 'missing'
+    const stat = fs.statSync(target)
+    if (stat.isDirectory()) {
+      const entries = fs.readdirSync(target).slice(0, 2000)
+      const hash = crypto.createHash('sha1')
+      for (const name of entries.sort()) {
+        try {
+          const item = fs.statSync(path.join(target, name))
+          hash.update(`${name}:${item.mtimeMs}:${item.size};`)
+        } catch {
+          hash.update(`${name}:unknown;`)
+        }
+      }
+      return `dir:${hash.digest('hex')}`
+    }
+    return `file:${stat.mtimeMs}:${stat.size}`
+  } catch {
+    return 'missing'
+  }
+}
+
+async function evaluateConditionState(event, prev) {
   const condition = event.condition || {}
   const type = condition.type
   if (!type) return null
@@ -1676,7 +1737,12 @@ async function evaluateConditionState(event) {
   if (type === 'processExit') {
     if (!target) return null
     const running = await isProcessRunning(target)
-    return { state: running, triggerOnFirst: false }
+    return { state: running, trigger: prev === true && !running }
+  }
+  if (type === 'processStart') {
+    if (!target) return null
+    const running = await isProcessRunning(target)
+    return { state: running, trigger: running && prev === false }
   }
   if (type === 'portDown' || type === 'networkDown') {
     const parsed = type === 'networkDown'
@@ -1684,13 +1750,35 @@ async function evaluateConditionState(event) {
       : parseHostPort(target || '', 22)
     if (!parsed?.host) return null
     const reachable = await checkTcpReachable(parsed.host, parsed.port)
-    return { state: reachable, triggerOnFirst: true }
+    return { state: reachable, trigger: !reachable && (prev === undefined || prev === true) }
   }
   if (type === 'diskLow') {
     const freeGb = await getDriveFreeGb(target || 'C:')
     if (!Number.isFinite(freeGb)) return null
     const threshold = Math.max(0, Number(condition.threshold) || 10)
-    return { state: freeGb >= threshold, triggerOnFirst: true }
+    const healthy = freeGb >= threshold
+    return { state: healthy, trigger: !healthy && (prev === undefined || prev === true) }
+  }
+  if (type === 'networkChange') {
+    const current = await getNetworkFingerprint(target)
+    if (!current) return null
+    return { state: current, trigger: prev !== undefined && prev !== current }
+  }
+  if (type === 'fileChange') {
+    if (!target || !path.isAbsolute(target)) return null
+    const current = getFileFingerprint(target)
+    return { state: current, trigger: prev !== undefined && prev !== current }
+  }
+  if (type === 'systemIdle') {
+    const threshold = Math.max(1, Number(condition.threshold) || 300)
+    let idleSeconds = 0
+    try {
+      idleSeconds = Math.max(0, Number(powerMonitor.getSystemIdleTime()) || 0)
+    } catch {
+      return null
+    }
+    const idle = idleSeconds >= threshold
+    return { state: idle, trigger: idle && prev === false }
   }
   return null
 }
@@ -1702,22 +1790,23 @@ function startConditionChecker() {
     if (!targets.length) return
     conditionChecking = true
     try {
+      const activeIds = new Set(events.map((event) => event.id))
+      for (const id of Array.from(conditionStates.keys())) {
+        if (!activeIds.has(id)) conditionStates.delete(id)
+      }
       let changed = false
       for (const event of targets) {
         if (!event.enabled) continue
+        const prev = conditionStates.get(event.id)
         let result = null
         try {
-          result = await evaluateConditionState(event)
+          result = await evaluateConditionState(event, prev)
         } catch {
           result = null
         }
         if (!result) continue
-        const prev = conditionStates.get(event.id)
         conditionStates.set(event.id, result.state)
-        const unhealthy = !result.state
-        if (!unhealthy) continue
-        const shouldTrigger = prev === undefined ? result.triggerOnFirst : prev === true
-        if (!shouldTrigger) continue
+        if (!result.trigger) continue
         if (event.lastTriggeredAt === formatTimestamp(new Date())) continue
         event.lastTriggeredAt = formatTimestamp(new Date())
         if (event.frequency === 'once' || event.frequency === 'date') event.enabled = false
@@ -4785,21 +4874,11 @@ app.whenReady().then(async () => {
     return list
   })
   ipcMain.handle('process:kill', async (_event, pid) => {
-    const targetPid = Number(pid)
-    if (!Number.isInteger(targetPid) || targetPid <= 0) return { ok: false, error: '进程 ID 不正确' }
-    if (targetPid === process.pid) return { ok: false, error: '不能结束工具箱自身进程' }
-    return new Promise((resolve) => {
-      execFile('taskkill.exe', ['/F', '/T', '/PID', String(targetPid)], { timeout: 10000, windowsHide: true, encoding: 'buffer' }, (error, stdout, stderr) => {
-        const output = (decodeConsoleBuffer(stdout) || decodeConsoleBuffer(stderr)).trim()
-        if (error) {
-          resolve({ ok: false, error: output || error.message || '结束进程失败' })
-          return
-        }
-        setTimeout(() => collectSystemExtras(), 400)
-        resolve({ ok: true, output })
-      })
-    })
+    const result = await killProcessByPid(pid)
+    if (result.ok) setTimeout(() => collectSystemExtras(), 400)
+    return result
   })
+  ipcMain.handle('system:process-list', (_event, payload = {}) => listProcesses(payload))
   ipcMain.handle('system:startup-list', () => listStartupItems())
   ipcMain.handle('system:startup-remove', async (_event, item = {}) => {
     const name = String(item.name || '').trim()
@@ -4848,6 +4927,72 @@ app.whenReady().then(async () => {
   })
   ipcMain.handle('system:service-list', () => listServices())
   ipcMain.handle('system:service-action', (_event, name, action) => serviceAction(name, action))
+
+  // ---------- 计划任务 ----------
+  ipcMain.handle('tasks:list', () => listScheduledTasks())
+  ipcMain.handle('tasks:action', (_event, payload = {}) => scheduledTaskAction(payload))
+
+  // ---------- 网络工具 ----------
+  ipcMain.handle('net:ping', (_event, payload = {}) => pingHost(payload))
+  ipcMain.handle('net:ports', (_event, payload = {}) => getPortOccupancy(payload))
+  ipcMain.handle('net:port-test', (_event, payload = {}) => testPortConnectivity(payload))
+  ipcMain.handle('net:hosts-read', () => readHostsFile())
+  ipcMain.handle('net:hosts-write', (_event, payload = {}) => writeHostsFile(payload))
+  ipcMain.handle('net:local-ip', () => getLocalIpInfo())
+
+  // ---------- 磁盘清理与空间分析 ----------
+  ipcMain.handle('disk:temp-scan', () => scanTempFiles())
+  ipcMain.handle('disk:temp-clean', (_event, payload = {}) => cleanTempFiles(payload))
+  ipcMain.handle('disk:large-files', (_event, payload = {}) => findLargeFiles(payload))
+  ipcMain.handle('disk:dir-usage', (_event, payload = {}) => analyzeDirectory(payload))
+
+  // ---------- 诊断包 ----------
+  ipcMain.handle('diagnostics:info', () => {
+    const logFile = errorLogger.getLogFile()
+    let size = 0
+    try {
+      if (fs.existsSync(logFile)) size = fs.statSync(logFile).size
+    } catch {
+      size = 0
+    }
+    return { ok: true, logFile, logSize: size }
+  })
+  ipcMain.handle('diagnostics:export', async (event) => {
+    const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow
+    const settingsSnapshot = {
+      ...settings,
+      dataDir: getDataDir(),
+      isAdmin: await checkAdmin()
+    }
+    return createDiagnosticsBundle({
+      app,
+      getDataDir,
+      getSettings: () => settingsSnapshot,
+      getStatus: () => statusCache,
+      getSystemInfo: () => ({
+        hostname: os.hostname(),
+        platform: process.platform,
+        arch: process.arch,
+        release: os.release(),
+        cpus: os.cpus()?.length || 0,
+        totalMemory: os.totalmem(),
+        freeMemory: os.freemem(),
+        uptime: os.uptime()
+      }),
+      getExtraSummary: () => ({
+        events: events.length,
+        enabledEvents: events.filter((item) => item && item.enabled !== false).length,
+        eventLogs: eventLogs.length,
+        servers: countConfiguredServers(),
+        clipboardItems: clipboardHistory.length,
+        aiConfigured: Boolean(aiService.getState()?.config?.url),
+        apiRunning: Boolean(apiServer)
+      }),
+      errorLogger,
+      parent,
+      dialog
+    })
+  })
   ipcMain.handle('api:get-info', () => ({
     enabled: Boolean(settings.localApiEnabled),
     running: Boolean(apiServer),
@@ -4980,7 +5125,11 @@ app.whenReady().then(async () => {
 
   ipcMain.handle('events:save', (_event, payload = {}) => {
     const incoming = Array.isArray(payload.events) ? payload.events : null
-    if (incoming) events = cloneList(incoming)
+    if (incoming) {
+      events = cloneList(incoming)
+      // 事件配置变化后重置条件状态，避免旧指纹造成误触发
+      conditionStates.clear()
+    }
     if (Array.isArray(payload.logs)) {
       eventLogs = cloneList(payload.logs)
       saveEventLogsFile()
@@ -4988,6 +5137,69 @@ app.whenReady().then(async () => {
     const saved = saveEventsFile()
     broadcastEvents()
     return { ok: saved }
+  })
+
+  ipcMain.handle('events:export', async (event) => {
+    const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow
+    const now = new Date()
+    const pad = (value) => String(value).padStart(2, '0')
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
+    const result = await dialog.showSaveDialog(parent, {
+      title: '导出事件配置',
+      defaultPath: path.join(app.getPath('documents'), `toas-events-${stamp}.json`),
+      filters: [{ name: 'JSON 文件', extensions: ['json'] }]
+    })
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true }
+    const payload = {
+      app: 'ToAS工具箱',
+      type: 'toas-events',
+      version: 1,
+      exportedAt: now.toISOString(),
+      events: cloneList(events)
+    }
+    try {
+      await fs.promises.writeFile(result.filePath, JSON.stringify(payload, null, 2), 'utf8')
+      return { ok: true, path: result.filePath, count: events.length }
+    } catch (error) {
+      return { ok: false, error: error?.message || '导出事件配置失败' }
+    }
+  })
+
+  ipcMain.handle('events:import', async (event) => {
+    const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow
+    const result = await dialog.showOpenDialog(parent, {
+      title: '导入事件配置',
+      properties: ['openFile'],
+      filters: [{ name: 'JSON 文件', extensions: ['json'] }]
+    })
+    if (result.canceled || !result.filePaths?.length) return { ok: false, canceled: true }
+    let data
+    try {
+      const content = await fs.promises.readFile(result.filePaths[0], 'utf8')
+      data = JSON.parse(content)
+    } catch (error) {
+      return { ok: false, error: `读取事件配置失败：${error?.message || '文件不是有效的 JSON'}` }
+    }
+    const list = Array.isArray(data) ? data : Array.isArray(data?.events) ? data.events : null
+    if (!list) return { ok: false, error: '文件中没有找到事件配置' }
+    const imported = []
+    for (const item of list) {
+      if (!item || typeof item !== 'object') continue
+      const title = String(item.title || '').trim()
+      if (!title) continue
+      imported.push({
+        ...item,
+        id: String(item.id || '').trim() || `${Date.now().toString(36)}${crypto.randomBytes(2).toString('hex')}`,
+        title: title.slice(0, 60),
+        enabled: item.enabled !== false
+      })
+    }
+    if (!imported.length) return { ok: false, error: '未找到可导入的事件' }
+    events = cloneList(imported)
+    conditionStates.clear()
+    const saved = saveEventsFile()
+    broadcastEvents()
+    return { ok: saved, count: events.length, path: result.filePaths[0], events: cloneList(events) }
   })
 
   ipcMain.handle('build:get', () => ({
@@ -5102,6 +5314,92 @@ app.whenReady().then(async () => {
     }
   })
   ipcMain.handle('ai:stop', (_event, requestId) => ({ ok: aiService.stop(requestId) }))
+  ipcMain.handle('ai:export-conversation', async (event, payload = {}) => {
+    const parent = BrowserWindow.fromWebContents(event.sender) || mainWindow
+    const state = aiService.getState()
+    const conversations = Array.isArray(state?.conversations) ? state.conversations : []
+    const targetId = String(payload?.id || state?.activeId || '')
+    const conversation = conversations.find((item) => item.id === targetId)
+    if (!conversation) return { ok: false, error: '对话不存在' }
+    const format = payload?.format === 'json' ? 'json' : 'markdown'
+    const safeName = String(conversation.name || '对话').replace(/[\\/:*?"<>|]/g, '_').slice(0, 40) || '对话'
+    const now = new Date()
+    const pad = (value) => String(value).padStart(2, '0')
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`
+    const result = await dialog.showSaveDialog(parent, {
+      title: '导出对话',
+      defaultPath: path.join(app.getPath('documents'), `toas-ai-${safeName}-${stamp}.${format === 'json' ? 'json' : 'md'}`),
+      filters: [
+        format === 'json'
+          ? { name: 'JSON 文件', extensions: ['json'] }
+          : { name: 'Markdown 文件', extensions: ['md'] }
+      ]
+    })
+    if (result.canceled || !result.filePath) return { ok: false, canceled: true }
+    let content = ''
+    if (format === 'json') {
+      content = JSON.stringify(
+        {
+          app: 'ToAS工具箱',
+          type: 'toas-ai-conversation',
+          version: 1,
+          exportedAt: now.toISOString(),
+          conversation: {
+            id: conversation.id,
+            name: conversation.name,
+            model: conversation.model,
+            createdAt: conversation.createdAt,
+            updatedAt: conversation.updatedAt,
+            messages: (conversation.messages || []).map((msg) => ({
+              role: msg.role,
+              content: msg.content,
+              createdAt: msg.createdAt,
+              attachments: (msg.attachments || []).map((item) => ({
+                name: item.name,
+                kind: item.kind,
+                size: item.size,
+                mime: item.mime,
+                truncated: Boolean(item.truncated)
+              })),
+              generatedFiles: (msg.generatedFiles || []).map((file) => ({ name: file.name, path: file.path, size: file.size }))
+            }))
+          }
+        },
+        null,
+        2
+      )
+    } else {
+      const lines = [
+        `# ${conversation.name || '未命名对话'}`,
+        '',
+        `- 模型：${conversation.model || '未配置模型'}`,
+        `- 导出时间：${now.toLocaleString('zh-CN')}`,
+        `- 消息数量：${(conversation.messages || []).length}`,
+        ''
+      ]
+      for (const msg of conversation.messages || []) {
+        const roleLabel = msg.role === 'user' ? '用户' : 'AI'
+        const time = msg.createdAt ? new Date(msg.createdAt).toLocaleString('zh-CN') : ''
+        lines.push(`## ${roleLabel}${time ? ` · ${time}` : ''}`, '')
+        const attachments = msg.attachments || []
+        if (attachments.length) {
+          lines.push(`附件：${attachments.map((item) => item.name).join('、')}`, '')
+        }
+        lines.push(String(msg.content || ''), '')
+        const files = msg.generatedFiles || []
+        if (files.length) {
+          lines.push(`生成文件：${files.map((file) => `${file.name}（${file.path}）`).join('；')}`, '')
+        }
+      }
+      content = `${lines.join('\n').trimEnd()}\n`
+    }
+    try {
+      await fs.promises.writeFile(result.filePath, content, 'utf8')
+      return { ok: true, path: result.filePath, size: Buffer.byteLength(content, 'utf8') }
+    } catch (error) {
+      return { ok: false, error: error?.message || '导出对话失败' }
+    }
+  })
   ipcMain.handle('ai:chat', async (event, payload = {}) => {
     const requestId = String(payload?.requestId || '')
     const conversationId = String(payload?.conversationId || '')
@@ -7223,9 +7521,16 @@ app.whenReady().then(async () => {
   ensureDiyDefaultFiles()
   loadEventsFile()
   aiService.ensureFile()
-  // 清理旧版本遗留的调试日志目录
+  // 清理旧版本遗留的调试日志，仅保留错误级日志 error.log
   try {
-    fs.rmSync(path.join(app.getPath('userData'), 'logs'), { recursive: true, force: true })
+    const logsDir = path.join(app.getPath('userData'), 'logs')
+    if (fs.existsSync(logsDir)) {
+      for (const entry of fs.readdirSync(logsDir)) {
+        if (!/^error\.log(\.\d+)?$/i.test(entry)) {
+          fs.rmSync(path.join(logsDir, entry), { recursive: true, force: true })
+        }
+      }
+    }
   } catch {
     // 清理失败不影响启动
   }

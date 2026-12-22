@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onBeforeUnmount } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
+import { GITEE_ISSUES_URL } from '../data/site'
 
 const emit = defineEmits(['open-search'])
 const route = useRoute()
@@ -70,6 +71,12 @@ onBeforeUnmount(() => {
           class="nav-link"
           :class="{ active: route.name === link.name }"
         >{{ link.label }}</router-link>
+        <a
+          class="nav-link nav-feedback"
+          :href="GITEE_ISSUES_URL"
+          target="_blank"
+          rel="noopener noreferrer"
+        >问题反馈</a>
       </nav>
 
       <button class="nav-search" type="button" aria-label="站内搜索" @click="openSearch">
@@ -113,6 +120,13 @@ onBeforeUnmount(() => {
           :class="{ active: route.name === link.name }"
           @click="menuOpen = false"
         >{{ link.label }}</router-link>
+        <a
+          class="nav-mobile-link"
+          :href="GITEE_ISSUES_URL"
+          target="_blank"
+          rel="noopener noreferrer"
+          @click="menuOpen = false"
+        >问题反馈</a>
         <router-link to="/download" class="nav-mobile-link primary" @click="menuOpen = false">下载 Windows 版</router-link>
       </nav>
     </transition>
@@ -224,6 +238,14 @@ onBeforeUnmount(() => {
   transform: scaleX(1);
 }
 
+.nav-feedback {
+  white-space: nowrap;
+}
+
+.nav-feedback::after {
+  display: none;
+}
+
 .nav-search {
   display: inline-flex;
   align-items: center;
@@ -294,6 +316,9 @@ onBeforeUnmount(() => {
   border-radius: 12px;
   background: #fff;
   box-shadow: var(--shadow-lg);
+  max-height: calc(100vh - var(--nav-height) - 16px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .nav-mobile-link {
@@ -336,6 +361,16 @@ onBeforeUnmount(() => {
   transform: translateY(-6px);
 }
 
+@media (max-width: 980px) {
+  .nav-inner {
+    gap: 14px;
+  }
+
+  .nav-links {
+    gap: 14px;
+  }
+}
+
 @media (max-width: 820px) {
   .nav-inner {
     gap: 10px;
@@ -361,6 +396,22 @@ onBeforeUnmount(() => {
 
   .nav-mobile {
     display: flex;
+  }
+}
+
+@media (max-width: 480px) {
+  .nav-inner {
+    width: calc(100% - 20px);
+  }
+
+  .nav-mobile {
+    width: calc(100% - 20px);
+    padding: 8px;
+  }
+
+  .nav-mobile-link {
+    padding: 9px 10px;
+    font-size: 13.5px;
   }
 }
 

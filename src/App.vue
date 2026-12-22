@@ -35,6 +35,7 @@ const PANEL_MODES = [
   { value: 'cpuTemperature', label: 'CPU 温度' },
   { value: 'gpuFrequency', label: 'GPU 频率' },
   { value: 'gpuTemperature', label: 'GPU 温度' },
+  { value: 'cpu', label: 'CPU 与温度' },
   { value: 'netSpeed', label: '实时网速' },
   { value: 'processes', label: '进程占用' },
   { value: 'battery', label: '电池状态' },
@@ -44,7 +45,7 @@ const PANEL_MODES = [
 ]
 
 // 同尺寸卡片共享可切换的内容模式
-const COMPACT_MODES = ['clock', 'usage', 'memory', 'disk', 'network', 'uptime', 'todayEvents', 'host', 'gpu', 'nextEvent', 'version', 'cpuFrequency', 'cpuTemperature', 'gpuFrequency', 'gpuTemperature', 'netSpeed', 'battery', 'commands', 'empty']
+const COMPACT_MODES = ['clock', 'usage', 'memory', 'disk', 'network', 'uptime', 'todayEvents', 'host', 'gpu', 'nextEvent', 'version', 'cpuFrequency', 'cpuTemperature', 'gpuFrequency', 'gpuTemperature', 'cpu', 'netSpeed', 'battery', 'commands', 'empty']
 
 const LAYOUT_SLOTS = [
   { key: 'leftTop', area: 'top', column: 0, flex: '3 1 0', size: 'large' },
@@ -76,7 +77,14 @@ const DEFAULT_LAYOUT = {
 }
 
 // 小卡专用模式，大卡不提供，避免布局选择过于冗杂
-const SMALL_ONLY_MODES = ['memory', 'disk', 'network', 'uptime', 'todayEvents', 'host', 'gpu', 'nextEvent', 'version', 'cpuFrequency', 'cpuTemperature', 'gpuFrequency', 'gpuTemperature']
+const SMALL_ONLY_MODES = ['memory', 'disk', 'network', 'uptime', 'todayEvents', 'host', 'gpu', 'nextEvent', 'version', 'cpu', 'cpuFrequency', 'cpuTemperature', 'gpuFrequency', 'gpuTemperature']
+
+// 旧版独立小卡片合并到内容更完整的卡片，读取旧布局时自动映射
+const LEGACY_MODE_ALIASES = {
+  thermal: 'cpu',
+  drives: 'disk',
+  eventStats: 'todayEvents'
+}
 
 const DIARY_STORAGE_KEY = 'toas-diaries'
 const DIARY_LOG_STORAGE_KEY = 'toas-diary-logs'
@@ -665,7 +673,7 @@ export default {
       const result = { ...DEFAULT_LAYOUT }
       // 不再按栏位尺寸限制模式；仅识别已知模式，未知或缺失时回退为空白卡片
       for (const slot of LAYOUT_SLOTS) {
-        const mode = source[slot.key]
+        const mode = LEGACY_MODE_ALIASES[source[slot.key]] || source[slot.key]
         result[slot.key] = PANEL_MODES.some((item) => item.value === mode) ? mode : 'empty'
       }
       return result
@@ -1222,7 +1230,7 @@ export default {
         condition: {
           type: condition.type || 'processExit',
           target: condition.target || '',
-          threshold: Number(condition.threshold) || 10
+          threshold: Number(condition.threshold) || (condition.type === 'systemIdle' ? 300 : 10)
         },
         retryCount: Number(diary?.retryCount) || 0,
         retryDelay: Number.isFinite(Number(diary?.retryDelay)) ? Number(diary.retryDelay) : 1,
@@ -1236,7 +1244,11 @@ export default {
       if (!form.title.trim()) return
       if (form.triggerMode !== 'click' && form.triggerMode !== 'condition' && !form.time) return
       if (form.triggerMode !== 'click' && form.triggerMode !== 'condition' && form.frequency === 'date' && !form.date) return
-      if (form.triggerMode === 'condition' && !String(form.condition?.target || '').trim()) return
+      if (
+        form.triggerMode === 'condition' &&
+        !['networkChange', 'systemIdle', 'networkDown', 'diskLow'].includes(form.condition?.type || 'processExit') &&
+        !String(form.condition?.target || '').trim()
+      ) return
       // 等待步骤使用 number 输入框，v-model 会把值转成数字，这里统一转字符串再校验
       if (form.steps.some((step) => step.type !== 'none' && !String(step.value ?? '').trim())) return
 
@@ -1254,7 +1266,7 @@ export default {
         condition: form.triggerMode === 'condition'
           ? {
               type: form.condition?.type || 'processExit',
-              target: String(form.condition?.target || '').trim(),
+              target: form.condition?.type === 'systemIdle' ? '' : String(form.condition?.target || '').trim(),
               threshold: Math.max(0, Number(form.condition?.threshold) || 0)
             }
           : null,

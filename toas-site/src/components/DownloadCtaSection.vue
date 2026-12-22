@@ -224,4 +224,46 @@ onUnmounted(stopTyping)
 .active .cta-lead { transition-delay: 200ms; }
 .active .btn-group { transition-delay: 280ms; }
 .active .cta-note { transition-delay: 360ms; }
+
+@media (max-width: 640px) {
+  .cta-inner {
+    gap: 14px;
+    padding: 0 16px 40px;
+  }
+
+  .cta-title {
+    font-size: clamp(20px, 6vw, 28px);
+  }
+
+  .cta-lead {
+    font-size: 13.5px;
+    line-height: 1.7;
+  }
+
+  .cta-beian {
+    bottom: 12px;
+  }
+}
+
+@media (max-width: 480px) {
+  .cta-title {
+    font-size: clamp(19px, 5.8vw, 24px);
+    letter-spacing: -0.4px;
+  }
+
+  .cta-lead {
+    font-size: 13px;
+  }
+
+  .cta-inner .btn-group {
+    width: 100%;
+    justify-content: center;
+    gap: 8px;
+  }
+
+  .cta-inner .btn {
+    height: 40px;
+    padding: 0 14px;
+  }
+}
 </style>

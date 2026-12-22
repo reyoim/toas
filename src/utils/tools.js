@@ -97,5 +97,12 @@ export const TOOLS = [
     badge: 'DIR',
     desc: '扫描并清理指定目录下的空文件夹',
     keywords: ['空目录', '清理', '文件夹', 'empty', 'dir', '目录']
+  },
+  {
+    id: 'network',
+    name: '网络工具',
+    badge: 'NET',
+    desc: 'Ping、端口占用与连通性、hosts 编辑、本机 IP',
+    keywords: ['网络', 'ping', '端口', '占用', '连不通', 'hosts', 'ip', 'dns', '网关', '网卡', 'network', 'port']
   }
 ]

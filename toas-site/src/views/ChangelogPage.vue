@@ -1,16 +1,14 @@
 <script setup>
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue'
 import { useRoute } from 'vue-router'
-import { siteReleases } from '../data/site'
-
-const TYPE_LABEL = {
-  feat: '功能迭代',
-  fix: 'BUG修复'
-}
+import { siteReleases, RELEASE_ITEM_TYPES, RSS_URL } from '../data/site'
 
 const TYPE_ORDER = {
   feat: 0,
-  fix: 1
+  fix: 1,
+  improve: 2,
+  docs: 3,
+  other: 4
 }
 
 const releases = siteReleases.list
@@ -20,10 +18,6 @@ const RELEASE_FILTERS = [
   { value: 'stable', label: '正式版' },
   { value: 'beta', label: '测试版' }
 ]
-const LABEL_CLASS = {
-  功能迭代: 'feat',
-  BUG修复: 'fix'
-}
 
 function readCachedReleaseFilter() {
   try {
@@ -46,13 +40,35 @@ function filterForRelease(release) {
 const route = useRoute()
 const selectedIndex = ref(0)
 const releaseFilter = ref(readCachedReleaseFilter())
-const activeFilter = ref('')
+const itemType = ref('all')
 const keyword = ref('')
 const selected = computed(() => releases[selectedIndex.value] || releases[0] || { version: '', date: '', status: '', current: false, downloadUrl: '', downloadFileName: '', items: [] })
+const searchKey = computed(() => String(keyword.value || '').trim().toLowerCase())
+
+function releaseMatchesSearch(release, key) {
+  if (!key) return true
+  const haystack = [
+    release.version,
+    release.versionTitle,
+    release.status,
+    release.summary,
+    ...(release.items || []).map((item) => item.text)
+  ].join('\n').toLowerCase()
+  return haystack.includes(key)
+}
+
+function releaseMatchesType(release) {
+  if (itemType.value === 'all') return true
+  return (release.items || []).some((item) => item.type === itemType.value)
+}
+
 const filteredReleases = computed(() => {
-  if (releaseFilter.value === 'stable') return releases.filter(isStableRelease)
-  if (releaseFilter.value === 'beta') return releases.filter((item) => !isStableRelease(item))
-  return releases
+  let list = releases
+  if (releaseFilter.value === 'stable') list = list.filter(isStableRelease)
+  else if (releaseFilter.value === 'beta') list = list.filter((item) => !isStableRelease(item))
+  if (searchKey.value) list = list.filter((item) => releaseMatchesSearch(item, searchKey.value))
+  if (itemType.value !== 'all') list = list.filter(releaseMatchesType)
+  return list
 })
 const hasDownload = computed(() => Boolean(String(selected.value?.downloadUrl || '').trim()))
 const downloadModalOpen = ref(false)
@@ -64,29 +80,42 @@ const downloadWarning = computed(() => {
   return ''
 })
 
-// 版本内存在的分类标签
-const labels = computed(() => {
-  const present = new Set(selected.value.items.map((item) => TYPE_LABEL[item.type]))
-  return Object.values(TYPE_LABEL).filter((label) => present.has(label))
+// 当前版本各类型条目数量
+const typeCounts = computed(() => {
+  const counts = { all: (selected.value.items || []).length }
+  for (const filter of RELEASE_ITEM_TYPES) {
+    if (filter.value !== 'all') counts[filter.value] = 0
+  }
+  for (const item of selected.value.items || []) {
+    if (item.type && item.type !== 'all' && item.type in counts) counts[item.type] += 1
+  }
+  return counts
 })
 
-// 按分类与关键词筛选，并优先显示功能迭代
+// 按条目类型与关键词筛选，并优先显示新增条目
 const visibleItems = computed(() => {
-  const key = String(keyword.value || '').trim().toLowerCase()
-  const items = selected.value.items.filter((item) => {
-    if (activeFilter.value && TYPE_LABEL[item.type] !== activeFilter.value) return false
-    if (key && !item.text.toLowerCase().includes(key)) return false
+  const key = searchKey.value
+  const items = (selected.value.items || []).filter((item) => {
+    if (itemType.value !== 'all' && item.type !== itemType.value) return false
+    if (key && !String(item.text || '').toLowerCase().includes(key)) return false
     return true
   })
-  return [...items].sort((a, b) => TYPE_ORDER[a.type] - TYPE_ORDER[b.type])
+  return [...items].sort((a, b) => (TYPE_ORDER[a.type] ?? 9) - (TYPE_ORDER[b.type] ?? 9))
 })
 
 function selectRelease(release) {
   const index = releases.indexOf(release)
   selectedIndex.value = index >= 0 ? index : 0
-  activeFilter.value = ''
-  keyword.value = ''
   downloadModalOpen.value = false
+}
+
+function setItemType(value) {
+  itemType.value = RELEASE_ITEM_TYPES.some((item) => item.value === value) ? value : 'all'
+}
+
+function resetDetailFilters() {
+  keyword.value = ''
+  itemType.value = 'all'
 }
 
 function setReleaseFilter(value) {
@@ -139,18 +168,13 @@ watch(downloadModalOpen, (open) => {
 })
 onUnmounted(() => window.removeEventListener('keydown', onDownloadModalKeydown))
 
-function toggleFilter(label) {
-  activeFilter.value = activeFilter.value === label ? '' : label
-}
-
 function applyRouteVersion() {
   const version = String(route.query.version || '')
   if (!version) return
   const index = releases.findIndex((item) => item.version === version)
   if (index >= 0) {
     selectedIndex.value = index
-    activeFilter.value = ''
-    keyword.value = ''
+    resetDetailFilters()
     const target = releases[index]
     if (releaseFilter.value !== 'all' && releaseFilter.value !== filterForRelease(target)) {
       releaseFilter.value = filterForRelease(target)
@@ -192,17 +216,36 @@ onMounted(() => {
   <div class="log-page">
     <div class="log-shell">
       <aside class="log-side">
-        <div class="log-filter" role="tablist" aria-label="版本类型筛选">
-          <button
-            v-for="item in RELEASE_FILTERS"
-            :key="item.value"
-            class="log-filter-btn"
-            :class="{ active: releaseFilter === item.value }"
-            type="button"
-            role="tab"
-            :aria-selected="releaseFilter === item.value"
-            @click="setReleaseFilter(item.value)"
-          >{{ item.label }}</button>
+        <div class="log-side-top">
+          <div class="log-filter" role="tablist" aria-label="版本类型筛选">
+            <button
+              v-for="item in RELEASE_FILTERS"
+              :key="item.value"
+              class="log-filter-btn"
+              :class="{ active: releaseFilter === item.value }"
+              type="button"
+              role="tab"
+              :aria-selected="releaseFilter === item.value"
+              @click="setReleaseFilter(item.value)"
+            >{{ item.label }}</button>
+          </div>
+          <div class="log-search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <circle cx="11" cy="11" r="7" />
+              <path d="M20 20l-3.5-3.5" />
+            </svg>
+            <input v-model="keyword" type="search" placeholder="搜索版本或更新内容…" aria-label="搜索版本或更新内容" />
+            <button v-if="keyword" type="button" aria-label="清空搜索" @click="keyword = ''">×</button>
+          </div>
+          <div class="log-side-meta">
+            <span>{{ filteredReleases.length }} 个版本</span>
+            <a class="log-rss" :href="RSS_URL" target="_blank" rel="noopener noreferrer" title="RSS 订阅版本更新">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+                <path d="M5 19a1 1 0 1 0 2 0 1 1 0 0 0-2 0M5 11a8 8 0 0 1 8 8M5 5a14 14 0 0 1 14 14" />
+              </svg>
+              RSS 订阅
+            </a>
+          </div>
         </div>
         <div class="log-version-list">
           <button
@@ -230,14 +273,21 @@ onMounted(() => {
             <div class="detail-labels">
               <span class="status-title" :class="{ beta: selected.status === 'BETA测试版', alpha: selected.status === 'Alpha测试版' }">{{ selected.status }}</span>
               <span class="status-divider"></span>
-              <button
-                v-for="label in labels"
-                :key="label"
-                class="label"
-                :class="[LABEL_CLASS[label], { active: activeFilter === label }]"
-                type="button"
-                @click="toggleFilter(label)"
-              >{{ label }}</button>
+              <div class="type-filters" role="tablist" aria-label="更新条目类型筛选">
+                <button
+                  v-for="filter in RELEASE_ITEM_TYPES"
+                  :key="filter.value"
+                  class="label"
+                  :class="[filter.className, { active: itemType === filter.value }]"
+                  type="button"
+                  role="tab"
+                  :aria-selected="itemType === filter.value"
+                  @click="setItemType(filter.value)"
+                >
+                  {{ filter.label }}
+                  <em>{{ typeCounts[filter.value] ?? 0 }}</em>
+                </button>
+              </div>
               <button v-if="hasDownload" class="log-download-btn" type="button" @click="openDownloadModal">
                 <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                   <path d="M8 2v8M4.5 6.8L8 10.3l3.5-3.5M2.5 13.5h11" />
@@ -251,14 +301,10 @@ onMounted(() => {
               <span v-if="selected.current" class="badge current">最新</span>
               <span class="detail-date mono">{{ selected.date }}</span>
               <span class="detail-count">{{ visibleItems.length }} / {{ selected.items.length }} 条</span>
-              <div class="detail-search">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
-                  <circle cx="11" cy="11" r="7" />
-                  <path d="M20 20l-3.5-3.5" />
-                </svg>
-                <input v-model="keyword" type="text" placeholder="搜索本版本更新…" aria-label="搜索本版本更新" />
-                <button v-if="keyword" type="button" aria-label="清空搜索" @click="keyword = ''">×</button>
-              </div>
+              <span v-if="keyword || itemType !== 'all'" class="detail-active-filter">
+                {{ keyword ? `关键词：${keyword}` : '' }}{{ keyword && itemType !== 'all' ? ' · ' : '' }}{{ itemType !== 'all' ? `类型：${RELEASE_ITEM_TYPES.find((item) => item.value === itemType)?.label || itemType}` : '' }}
+                <button type="button" aria-label="清空筛选" @click="resetDetailFilters">×</button>
+              </span>
             </div>
 
             <ul v-if="visibleItems.length" class="detail-list">
@@ -267,7 +313,11 @@ onMounted(() => {
                 <span class="item-text">{{ item.text }}</span>
               </li>
             </ul>
-            <div v-else class="detail-empty">没有找到匹配的更新条目，试试其他关键词或切换分类。</div>
+            <div v-else class="detail-empty">
+              <template v-if="filteredReleases.length === 0">没有找到符合条件的版本，试试更换关键词或版本状态筛选。</template>
+              <template v-else>没有找到匹配的更新条目，试试清空关键词或切换条目类型。</template>
+              <button v-if="keyword || itemType !== 'all'" class="detail-reset-btn" type="button" @click="resetDetailFilters">清空关键词与类型筛选</button>
+            </div>
           </div>
         </transition>
       </div>
@@ -321,13 +371,105 @@ onMounted(() => {
   overflow: hidden;
 }
 
+.log-side-top {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-soft);
+}
+
 .log-filter {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 4px;
-  padding: 12px;
-  border-bottom: 1px solid var(--border);
+}
+
+.log-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  padding: 0 9px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fff;
+  transition: border-color var(--transition), box-shadow var(--transition);
+}
+
+.log-search:focus-within {
+  border-color: rgba(47, 111, 237, 0.5);
+  box-shadow: 0 0 0 3px rgba(47, 111, 237, 0.12);
+}
+
+.log-search svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--text-3);
+}
+
+.log-search input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+}
+
+.log-search button {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  border: none;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--text-3);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.log-search button:hover {
   background: var(--bg-soft);
+  color: var(--text);
+}
+
+.log-side-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--text-3);
+  font-size: 11.5px;
+}
+
+.log-rss {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 7px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  transition: background var(--transition), border-color var(--transition);
+}
+
+.log-rss svg {
+  width: 12px;
+  height: 12px;
+}
+
+.log-rss:hover {
+  background: var(--primary-soft);
+  border-color: rgba(47, 111, 237, 0.4);
 }
 
 .log-filter-btn {
@@ -425,6 +567,7 @@ onMounted(() => {
 
 /* 右侧详情（固定高度，内部滚动） */
 .log-detail {
+  min-height: 0;
   overflow-y: auto;
   padding: 24px 26px;
 }
@@ -435,6 +578,13 @@ onMounted(() => {
   gap: 8px;
   flex-wrap: wrap;
   margin-bottom: 14px;
+}
+
+.type-filters {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
 }
 
 .status-title {
@@ -477,6 +627,13 @@ onMounted(() => {
   border-color: var(--border-strong);
 }
 
+.label em {
+  margin-left: 4px;
+  font-style: normal;
+  font-size: 10.5px;
+  opacity: 0.75;
+}
+
 .label.active {
   box-shadow: 0 0 0 2px currentColor inset;
   opacity: 0.9;
@@ -492,6 +649,24 @@ onMounted(() => {
   color: var(--primary);
   border-color: rgba(64, 158, 255, 0.35);
   background: rgba(64, 158, 255, 0.1);
+}
+
+.label.improve {
+  color: #16a34a;
+  border-color: rgba(22, 163, 74, 0.35);
+  background: rgba(22, 163, 74, 0.1);
+}
+
+.label.docs {
+  color: #b8791a;
+  border-color: rgba(184, 121, 26, 0.35);
+  background: rgba(184, 121, 26, 0.1);
+}
+
+.label.other {
+  color: var(--text-2);
+  border-color: var(--border-strong);
+  background: var(--bg-soft);
 }
 
 .label.major {
@@ -666,57 +841,34 @@ onMounted(() => {
   white-space: nowrap;
 }
 
-.detail-search {
-  display: flex;
+.detail-active-filter {
+  display: inline-flex;
   align-items: center;
-  gap: 6px;
-  width: 100%;
-  height: 36px;
-  padding: 0 10px;
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  background: var(--panel-soft);
-  transition: border-color var(--transition), background var(--transition);
+  gap: 4px;
+  max-width: 100%;
+  padding: 2px 4px 2px 9px;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11.5px;
+  word-break: break-all;
 }
 
-.detail-search:focus-within {
-  border-color: rgba(47, 111, 237, 0.45);
-  background: #fff;
-}
-
-.detail-search svg {
+.detail-active-filter button {
   flex: none;
-  width: 15px;
-  height: 15px;
-  color: var(--text-3);
-}
-
-.detail-search input {
-  flex: 1;
-  min-width: 0;
+  width: 18px;
+  height: 18px;
   border: none;
-  outline: none;
+  border-radius: 50%;
   background: transparent;
-  color: var(--text);
+  color: var(--primary);
   font-size: 13px;
-}
-
-.detail-search button {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  border: none;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--text-3);
-  font-size: 15px;
   line-height: 1;
   cursor: pointer;
 }
 
-.detail-search button:hover {
-  background: var(--bg-soft);
-  color: var(--text);
+.detail-active-filter button:hover {
+  background: rgba(47, 111, 237, 0.12);
 }
 
 .detail-empty {
@@ -724,6 +876,27 @@ onMounted(() => {
   text-align: center;
   color: var(--text-3);
   font-size: 13px;
+  line-height: 1.8;
+}
+
+.detail-reset-btn {
+  display: inline-flex;
+  align-items: center;
+  height: 30px;
+  margin-top: 10px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: #fff;
+  color: var(--text-2);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color var(--transition), color var(--transition);
+}
+
+.detail-reset-btn:hover {
+  border-color: var(--primary);
+  color: var(--primary);
 }
 
 .detail-list {
@@ -754,6 +927,18 @@ onMounted(() => {
   background: #e05252;
 }
 
+.bullet.improve {
+  background: #16a34a;
+}
+
+.bullet.docs {
+  background: #b8791a;
+}
+
+.bullet.other {
+  background: var(--text-3);
+}
+
 .item-text {
   flex: 1 1 auto;
   min-width: 0;
@@ -782,6 +967,7 @@ onMounted(() => {
 
   .log-shell {
     grid-template-columns: 1fr;
+    grid-template-rows: auto minmax(0, 1fr);
     height: 100%;
   }
 
@@ -790,7 +976,8 @@ onMounted(() => {
     border-bottom: 1px solid var(--border);
   }
 
-  .log-filter {
+  .log-side-top {
+    gap: 8px;
     padding: 10px 10px 8px;
   }
 
@@ -807,6 +994,70 @@ onMounted(() => {
     flex-direction: column;
     gap: 2px;
     align-items: flex-start;
+  }
+
+  .log-detail {
+    padding: 18px 16px;
+  }
+
+  .detail-labels {
+    gap: 6px;
+    margin-bottom: 10px;
+  }
+
+  .log-download-btn {
+    margin-left: 0;
+  }
+
+  .detail-count {
+    margin-left: auto;
+  }
+}
+
+@media (max-width: 480px) {
+  .log-page {
+    padding: calc(var(--nav-height) + 8px) 8px 8px;
+  }
+
+  .log-shell {
+    border-radius: 10px;
+  }
+
+  .log-version-list {
+    padding: 6px 8px 8px;
+  }
+
+  .log-version {
+    padding: 9px 11px;
+  }
+
+  .log-detail {
+    padding: 14px 12px;
+  }
+
+  .detail-version {
+    font-size: 19px;
+  }
+
+  .detail-date {
+    font-size: 12px;
+  }
+
+  .detail-head {
+    gap: 8px;
+    padding-bottom: 12px;
+    margin-bottom: 12px;
+  }
+
+  .detail-list li {
+    gap: 9px;
+    font-size: 13px;
+    line-height: 1.7;
+  }
+
+  .label {
+    padding: 2px 8px;
+    font-size: 11.5px;
   }
 }
 </style>

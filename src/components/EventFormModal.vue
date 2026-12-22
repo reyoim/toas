@@ -70,17 +70,31 @@ export default {
     conditionTargetPlaceholder() {
       const type = this.form.condition?.type
       if (type === 'processExit') return '进程名，例如：notepad.exe'
+      if (type === 'processStart') return '进程名，例如：notepad.exe'
       if (type === 'portDown') return '主机:端口，例如：127.0.0.1:3389'
       if (type === 'networkDown') return '检测地址，默认 223.5.5.5:53'
+      if (type === 'networkChange') return '可选，例如：223.5.5.5:53；留空监听本机网卡变化'
+      if (type === 'fileChange') return '文件或目录绝对路径，例如：D:\\data\\config.json'
       if (type === 'diskLow') return '盘符，例如：C:'
       return '填写检测目标'
+    },
+    conditionTargetLabel() {
+      const type = this.form.condition?.type
+      if (type === 'diskLow') return '盘符'
+      if (type === 'networkChange') return '检测地址（可选）'
+      if (type === 'fileChange') return '文件或目录'
+      return '检测目标'
     },
     conditionHint() {
       const type = this.form.condition?.type
       if (type === 'processExit') return '程序从运行变为退出时触发'
+      if (type === 'processStart') return '程序从非运行变为启动时触发'
       if (type === 'portDown') return '目标端口从可连接变为无法连接时触发'
       if (type === 'networkDown') return '网络从连通变为断开时触发（TCP 连接探测）'
+      if (type === 'networkChange') return '检测目标连通状态或本机网卡地址发生变化时触发'
+      if (type === 'fileChange') return '文件内容修改/大小变化，或目录内文件增删改名时触发'
       if (type === 'diskLow') return '磁盘剩余空间低于设定值时触发，恢复正常后重新检测'
+      if (type === 'systemIdle') return '系统无键鼠操作达到设定秒数时触发，操作后重新计时'
       return ''
     },
     // 可供「结束保持运行」选择的步骤：本事件与其他事件中勾选了保持运行的执行命令步骤
@@ -123,6 +137,15 @@ export default {
     }
   },
   methods: {
+    onConditionTypeChange() {
+      const condition = this.form.condition
+      if (!condition) return
+      if (condition.type === 'systemIdle' && !(Number(condition.threshold) >= 60)) {
+        condition.threshold = 300
+      } else if (condition.type === 'diskLow' && !(Number(condition.threshold) > 0)) {
+        condition.threshold = 10
+      }
+    },
     nextStepKey() {
       this.stepKeySeed += 1
       return `event-step-${this.stepKeySeed}`
@@ -233,12 +256,22 @@ export default {
       }
       if (this.isConditionMode) {
         const condition = form.condition || {}
-        if (!String(condition.target || '').trim()) {
+        const type = condition.type || 'processExit'
+        const needTarget = ['processExit', 'processStart', 'portDown', 'fileChange'].includes(type)
+        if (needTarget && !String(condition.target || '').trim()) {
           this.error = '请填写条件触发目标'
           return
         }
-        if (condition.type === 'diskLow' && !(Number(condition.threshold) > 0)) {
+        if (type === 'fileChange' && !/^[A-Za-z]:[\\/]|^\\\\/.test(String(condition.target || '').trim())) {
+          this.error = '文件变化检测请输入绝对路径'
+          return
+        }
+        if (type === 'diskLow' && !(Number(condition.threshold) > 0)) {
           this.error = '磁盘剩余空间阈值需大于 0'
+          return
+        }
+        if (type === 'systemIdle' && !(Number(condition.threshold) > 0)) {
+          this.error = '系统空闲时间阈值需大于 0 秒'
           return
         }
       }
@@ -344,20 +377,28 @@ export default {
               <div class="form-grid">
                 <label class="field">
                   <span class="label">条件类型</span>
-                  <select v-model="form.condition.type" class="select">
+                  <select v-model="form.condition.type" class="select" @change="onConditionTypeChange">
                     <option value="processExit">进程退出</option>
+                    <option value="processStart">进程启动</option>
+                    <option value="fileChange">文件变化</option>
                     <option value="portDown">端口断开</option>
                     <option value="diskLow">磁盘剩余不足</option>
                     <option value="networkDown">网络断开</option>
+                    <option value="networkChange">网络变化</option>
+                    <option value="systemIdle">系统空闲</option>
                   </select>
                 </label>
-                <label class="field">
-                  <span class="label">{{ form.condition.type === 'diskLow' ? '盘符' : '检测目标' }}</span>
+                <label v-if="form.condition.type !== 'systemIdle'" class="field">
+                  <span class="label">{{ conditionTargetLabel }}</span>
                   <input v-model="form.condition.target" class="input" :placeholder="conditionTargetPlaceholder" />
                 </label>
                 <label v-if="form.condition.type === 'diskLow'" class="field">
                   <span class="label">剩余空间低于（GB）</span>
                   <input v-model.number="form.condition.threshold" class="input" type="number" min="1" step="1" />
+                </label>
+                <label v-else-if="form.condition.type === 'systemIdle'" class="field">
+                  <span class="label">空闲超过（秒）</span>
+                  <input v-model.number="form.condition.threshold" class="input" type="number" min="1" step="10" />
                 </label>
               </div>
               <p class="condition-hint muted small">{{ conditionHint }}，每 5 秒检测一次。</p>

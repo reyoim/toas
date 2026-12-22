@@ -6,7 +6,10 @@ const PAGE_HOTKEY_PAGES = [
   { route: '/server', label: '服务器', desc: '打开服务器与 SSH 页面' },
   { route: '/hardware', label: '硬件与性能', desc: '打开硬件信息、电脑组装与性能测试页面' },
   { route: '/tools', label: '实用工具', desc: '打开实用工具页面' },
-  { route: '/startup', label: '启动与服务', desc: '打开启动项与服务管理页面' },
+  { route: '/network', label: '网络工具', desc: '打开 Ping、端口、hosts 与本机 IP 工具页面' },
+  { route: '/process', label: '进程管理', desc: '打开进程列表与资源占用排行页面' },
+  { route: '/disk', label: '磁盘清理', desc: '打开临时文件清理与空间分析页面' },
+  { route: '/startup', label: '启动与服务', desc: '打开启动项、系统服务与计划任务管理页面' },
   { route: '/settings', label: '设置', desc: '打开设置页面' }
 ]
 
@@ -53,7 +56,11 @@ export default {
       updateError: '',
       updateProgress: null,
       pendingUpdate: null,
-      unsubscribeUpdateProgress: null
+      unsubscribeUpdateProgress: null,
+      diagnosticsBusy: false,
+      diagnosticsMessage: '',
+      diagnosticsLogFile: '',
+      diagnosticsLogSize: 0
     }
   },
   computed: {
@@ -95,6 +102,7 @@ export default {
       }
     })
     this.loadUpdateState()
+    this.loadDiagnosticsInfo()
   },
   beforeUnmount() {
     this.stopHotkeyRecord()
@@ -107,6 +115,47 @@ export default {
     this.unsubscribeUpdateProgress = null
   },
   methods: {
+    async loadDiagnosticsInfo() {
+      try {
+        const result = await window.electronAPI?.getDiagnosticsInfo?.()
+        if (result?.ok) {
+          this.diagnosticsLogFile = result.logFile || ''
+          this.diagnosticsLogSize = Number(result.logSize) || 0
+        }
+      } catch {
+        // 忽略读取日志信息失败
+      }
+    },
+    formatSmallBytes(value) {
+      const num = Number(value) || 0
+      if (num >= 1024 * 1024) return `${(num / 1024 / 1024).toFixed(2)} MB`
+      if (num >= 1024) return `${(num / 1024).toFixed(1)} KB`
+      return `${num} B`
+    },
+    async exportDiagnostics() {
+      if (this.diagnosticsBusy) return
+      const api = window.electronAPI
+      if (!api?.exportDiagnostics) {
+        this.diagnosticsMessage = '当前环境不支持导出诊断包'
+        return
+      }
+      this.diagnosticsBusy = true
+      this.diagnosticsMessage = ''
+      try {
+        const result = await api.exportDiagnostics()
+        if (!result || result.canceled) return
+        if (!result.ok) {
+          this.diagnosticsMessage = result.error || '导出诊断包失败'
+          return
+        }
+        this.diagnosticsMessage = `诊断包已导出到 ${result.path}（${this.formatSmallBytes(result.size)}）`
+        await this.loadDiagnosticsInfo()
+      } catch (error) {
+        this.diagnosticsMessage = `导出诊断包失败：${error?.message || error || '未知错误'}`
+      } finally {
+        this.diagnosticsBusy = false
+      }
+    },
     async loadUpdateState() {
       try {
         const result = await window.electronAPI?.getUpdateState?.()
@@ -831,6 +880,20 @@ export default {
             <button class="btn" type="button" @click="$emit('restore-config')">恢复配置</button>
           </div>
         </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-name">导出诊断包</div>
+            <div class="setting-desc">
+              本地仅保留错误级日志（{{ diagnosticsLogFile || 'userData/logs/error.log' }}，当前 {{ formatSmallBytes(diagnosticsLogSize) }}）。
+              导出内容包含错误日志、脱敏后的设置、系统信息与数据文件清单，便于排查问题。
+            </div>
+            <div v-if="diagnosticsMessage" class="muted small diagnostics-message">{{ diagnosticsMessage }}</div>
+          </div>
+          <button class="btn" type="button" :disabled="diagnosticsBusy" @click="exportDiagnostics">
+            {{ diagnosticsBusy ? '导出中…' : '导出诊断包' }}
+          </button>
+        </div>
       </div>
     </section>
 
@@ -940,6 +1003,7 @@ export default {
           <li>命令面板快捷键右侧的「详细配置」可为每个页面单独设置全局快捷键，默认全部为空。</li>
           <li>截图支持区域框选、贴图、一键复制、一键贴图与文字提取，贴图后双击即可关闭，快捷键可在「截图设置」中修改。</li>
           <li>全局设置保存在数据目录的 settings.ryiod 中，覆盖安装不会丢失。</li>
+          <li>本地仅保留错误级日志，遇到问题可在「数据与布局」中导出诊断包。</li>
         </ul>
 
         <div class="about-row">
@@ -1280,6 +1344,13 @@ export default {
 
 .small {
   font-size: 12px;
+}
+
+.diagnostics-message {
+  margin-top: 5px;
+  color: var(--primary);
+  line-height: 1.55;
+  word-break: break-all;
 }
 
 /* 软件更新 */

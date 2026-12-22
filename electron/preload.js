@@ -25,11 +25,32 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getStatus: () => ipcRenderer.invoke('get-status'),
   getHistory: () => ipcRenderer.invoke('history:get'),
   killProcess: (pid) => ipcRenderer.invoke('process:kill', pid),
+  getProcessList: (payload = {}) => ipcRenderer.invoke('system:process-list', payload),
   getStartupItems: () => ipcRenderer.invoke('system:startup-list'),
   removeStartupItem: (item) => ipcRenderer.invoke('system:startup-remove', item),
   getServices: () => ipcRenderer.invoke('system:service-list'),
   serviceAction: (name, action) => ipcRenderer.invoke('system:service-action', name, action),
+  getScheduledTasks: () => ipcRenderer.invoke('tasks:list'),
+  scheduledTaskAction: (payload) => ipcRenderer.invoke('tasks:action', payload),
   getApiInfo: () => ipcRenderer.invoke('api:get-info'),
+
+  // ---------- 网络工具 ----------
+  pingHost: (payload) => ipcRenderer.invoke('net:ping', payload),
+  getPortOccupancy: (payload = {}) => ipcRenderer.invoke('net:ports', payload),
+  testPortConnectivity: (payload = {}) => ipcRenderer.invoke('net:port-test', payload),
+  readHostsFile: () => ipcRenderer.invoke('net:hosts-read'),
+  writeHostsFile: (payload) => ipcRenderer.invoke('net:hosts-write', payload),
+  getLocalIpInfo: () => ipcRenderer.invoke('net:local-ip'),
+
+  // ---------- 磁盘清理与空间分析 ----------
+  scanTempFiles: () => ipcRenderer.invoke('disk:temp-scan'),
+  cleanTempFiles: (payload = {}) => ipcRenderer.invoke('disk:temp-clean', payload),
+  findLargeFiles: (payload = {}) => ipcRenderer.invoke('disk:large-files', payload),
+  analyzeDirectory: (payload = {}) => ipcRenderer.invoke('disk:dir-usage', payload),
+
+  // ---------- 诊断包 ----------
+  getDiagnosticsInfo: () => ipcRenderer.invoke('diagnostics:info'),
+  exportDiagnostics: () => ipcRenderer.invoke('diagnostics:export'),
 
   // ---------- CPU 性能测试 ----------
   runCpuBenchmark: () => ipcRenderer.invoke('run-cpu-benchmark'),
@@ -38,6 +59,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   getEvents: () => ipcRenderer.invoke('events:get'),
   saveEvents: (events, logs) => ipcRenderer.invoke('events:save', logs === undefined ? { events } : { events, logs }),
   triggerEvent: (id, force = false) => ipcRenderer.invoke('events:trigger', id, force),
+  exportEvents: () => ipcRenderer.invoke('events:export'),
+  importEvents: () => ipcRenderer.invoke('events:import'),
   setSmtp: (config) => ipcRenderer.invoke('events:set-smtp', config),
   onEventsUpdated: (handler) => subscribe('events:updated', handler),
   onEventSound: (handler) => subscribe('events:sound', handler),
@@ -120,6 +143,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   showAIFileInFolder: (filePath) => ipcRenderer.invoke('ai:show-file', filePath),
   sendAIChat: (payload) => ipcRenderer.invoke('ai:chat', payload),
   stopAIChat: (requestId) => ipcRenderer.invoke('ai:stop', requestId),
+  exportAIConversation: (payload) => ipcRenderer.invoke('ai:export-conversation', payload),
   onAIStream: (handler) => subscribe('ai:stream', handler),
 
   // ---------- 设置 ----------

@@ -1,6 +1,6 @@
 {
   "name": "toas",
-  "version": "1.4.0",
+  "version": "1.4.1b",
   "description": "ToAS工具箱（toas）",
   "author": "ToAS",
   "license": "GPL-3.0",
@@ -10,6 +10,7 @@
     "dev": "concurrently -k -n VITE,ELECTRON -c cyan,green \"vite\" \"wait-on http://127.0.0.1:5173 && electron .\"",
     "build": "vite build && electron-builder --win",
     "build:dir": "vite build && electron-builder --win --dir",
+    "test": "node --test",
     "preview": "vite preview"
   },
   "dependencies": {

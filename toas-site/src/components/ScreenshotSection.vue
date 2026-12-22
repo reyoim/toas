@@ -541,6 +541,28 @@ const toolbar = [
   .shot-points {
     grid-template-columns: 1fr;
   }
+
+  .shot-visual {
+    display: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .shot-copy {
+    gap: 8px;
+  }
+
+  .shot-copy .section-lead {
+    font-size: 13px;
+  }
+
+  .shot-points {
+    gap: 8px;
+  }
+
+  .shot-point {
+    padding: 10px;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

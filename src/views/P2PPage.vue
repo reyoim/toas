@@ -9,6 +9,7 @@ const QUALITY_PRESETS = {
 const FPS_OPTIONS = [60, 90, 100, 120]
 // 鼠标移动发送频率上限：约 250Hz，兼顾跟手与流畅度，避免 500Hz 高频发送造成抖动
 const POINTER_MOVE_SEND_INTERVAL_MS = 1000 / 250
+const P2P_PREFS_STORAGE_KEY = 'toas-p2p-prefs'
 
 function toBytes(value) {
   if (!value) return null
@@ -63,6 +64,7 @@ export default {
       actionMessage: '',
       manualAddress: '',
       manualConnecting: false,
+      peerFilter: '',
       refreshing: false,
       copiedAddress: '',
       copiedTimer: null,
@@ -71,6 +73,8 @@ export default {
       fileParent: '',
       fileEntries: [],
       fileFilter: '',
+      fileSortBy: 'name',
+      fileSortAsc: true,
       filesLoading: false,
       downloadingPath: '',
       downloadedPath: '',
@@ -158,6 +162,12 @@ export default {
     },
     inputWarning(value) {
       if (value) this.armNoticeDismiss('inputWarning')
+    },
+    fileSortBy() {
+      this.savePrefs()
+    },
+    fileSortAsc() {
+      this.savePrefs()
     }
   },
   computed: {
@@ -175,10 +185,31 @@ export default {
       const port = this.status.httpPort
       return (this.status.lanIps || []).map((ip) => (port ? `${ip}:${port}` : ip))
     },
+    filteredPeers() {
+      const keyword = String(this.peerFilter || '').trim().toLowerCase()
+      const list = Array.isArray(this.status.peers) ? this.status.peers.slice() : []
+      const matched = keyword
+        ? list.filter((peer) => [peer.name, peer.ip, peer.platform, peer.version].join(' ').toLowerCase().includes(keyword))
+        : list
+      return matched.sort((a, b) => {
+        const diff = Number(this.isConnected(b.id)) - Number(this.isConnected(a.id))
+        if (diff !== 0) return diff
+        return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN')
+      })
+    },
     filteredEntries() {
       const keyword = this.fileFilter.trim().toLowerCase()
-      if (!keyword) return this.fileEntries
-      return this.fileEntries.filter((entry) => String(entry.name || '').toLowerCase().includes(keyword))
+      const matched = !keyword
+        ? this.fileEntries
+        : this.fileEntries.filter((entry) => String(entry.name || '').toLowerCase().includes(keyword))
+      const direction = this.fileSortAsc ? 1 : -1
+      const key = this.fileSortBy
+      return matched.slice().sort((a, b) => {
+        if (a.isDir !== b.isDir) return a.isDir ? -1 : 1
+        if (key === 'size') return ((Number(a.size) || 0) - (Number(b.size) || 0)) * direction
+        if (key === 'time') return ((Number(a.mtime) || 0) - (Number(b.mtime) || 0)) * direction
+        return String(a.name || '').localeCompare(String(b.name || ''), 'zh-CN', { numeric: true }) * direction
+      })
     },
     downloadPercent() {
       const progress = this.downloadProgress
@@ -241,6 +272,7 @@ export default {
     this.viewerResizeObserver = null
     this.winKeyCaptureActive = false
     this.winKeyCapturePeerId = ''
+    this.loadPrefs()
     this.refreshStatus()
     this.loadConfig()
     this.isFullscreen = Boolean(window.__TOAS_STATE__?.fullscreen)
@@ -383,6 +415,38 @@ export default {
     }
   },
   methods: {
+    loadPrefs() {
+      try {
+        const saved = JSON.parse(localStorage.getItem(P2P_PREFS_STORAGE_KEY) || 'null')
+        if (!saved || typeof saved !== 'object') return
+        if (QUALITY_PRESETS[saved.desktopQuality]) this.desktopQuality = saved.desktopQuality
+        const fps = Number(saved.desktopFps)
+        if (FPS_OPTIONS.includes(fps)) this.desktopFps = fps
+        const bitrate = Number(saved.desktopBitrate)
+        if (this.bitrateOptions.some((item) => item.value === bitrate)) this.desktopBitrate = bitrate
+        if (this.scaleModeOptions.some((item) => item.value === saved.screenScaleMode)) {
+          this.screenScaleMode = saved.screenScaleMode
+        }
+        if (['name', 'size', 'time'].includes(saved.fileSortBy)) this.fileSortBy = saved.fileSortBy
+        if (typeof saved.fileSortAsc === 'boolean') this.fileSortAsc = saved.fileSortAsc
+      } catch {
+        // 忽略本地配置读取失败
+      }
+    },
+    savePrefs() {
+      try {
+        localStorage.setItem(P2P_PREFS_STORAGE_KEY, JSON.stringify({
+          desktopQuality: this.desktopQuality,
+          desktopFps: this.desktopFps,
+          desktopBitrate: this.desktopBitrate,
+          screenScaleMode: this.screenScaleMode,
+          fileSortBy: this.fileSortBy,
+          fileSortAsc: this.fileSortAsc
+        }))
+      } catch {
+        // 忽略本地配置保存失败
+      }
+    },
     armNoticeDismiss(field) {
       if (!this.noticeTimers) this.noticeTimers = {}
       if (this.noticeTimers[field]) clearTimeout(this.noticeTimers[field])
@@ -963,12 +1027,15 @@ export default {
       this.restartScreenTransport()
     },
     onQualityChange() {
+      this.savePrefs()
       this.restartScreenTransport()
     },
     onFpsChange() {
+      this.savePrefs()
       this.restartScreenTransport()
     },
     onBitrateChange() {
+      this.savePrefs()
       this.restartScreenTransport()
     },
     requestRemoteKeyframe() {
@@ -1337,6 +1404,7 @@ export default {
     setScreenScaleMode(mode) {
       if (!this.scaleModeOptions.some((item) => item.value === mode)) return
       this.screenScaleMode = mode
+      this.savePrefs()
     },
     setDragCursorHidden(hidden) {
       if (typeof document === 'undefined' || !document.body) return
@@ -1553,16 +1621,29 @@ export default {
         <section class="card p2p-device-card p2p-discovered-card">
           <div class="card-header">
             <span class="card-title">发现的设备</span>
-            <span class="badge">{{ (status.peers || []).length }}</span>
+            <div class="row">
+              <span class="badge">{{ (status.peers || []).length }}</span>
+              <button class="btn sm" type="button" :disabled="refreshing" title="刷新设备列表" @click="refreshStatus">
+                {{ refreshing ? '刷新中…' : '刷新' }}
+              </button>
+            </div>
+          </div>
+          <div v-if="(status.peers || []).length > 2" class="peer-filter-bar">
+            <input v-model="peerFilter" class="input" type="text" placeholder="搜索设备名称、IP 或系统" />
+            <button v-if="peerFilter.trim()" class="btn sm" type="button" @click="peerFilter = ''">清除</button>
           </div>
           <div class="card-body p2p-card-body p2p-device-body">
             <div v-if="!(status.peers || []).length" class="p2p-empty">
               <span>暂未发现其他 ToAS 设备</span>
               <span class="muted small">确认对方已打开 ToAS工具箱 并在同一网络，或使用下方手动连接</span>
             </div>
+            <div v-else-if="!filteredPeers.length" class="p2p-empty">
+              <span>没有匹配「{{ peerFilter.trim() }}」的设备</span>
+              <button class="btn sm" type="button" @click="peerFilter = ''">清除筛选</button>
+            </div>
             <div v-else class="peer-list">
               <div
-                v-for="peer in status.peers"
+                v-for="peer in filteredPeers"
                 :key="peer.id"
                 class="peer-row"
                 :class="{ active: activePeerId === peer.id }"
@@ -1710,6 +1791,18 @@ export default {
                 <button class="btn sm" type="button" :disabled="!filePath || filesLoading" @click="goUp">返回上级</button>
                 <div class="path-bar mono truncate" :title="currentPathLabel">{{ currentPathLabel }}</div>
                 <input v-model="fileFilter" class="input search-input" type="text" placeholder="筛选当前目录" :disabled="!fileEntries.length" />
+                <select v-model="fileSortBy" class="select sm-select file-sort-select" title="排序字段" :disabled="!fileEntries.length">
+                  <option value="name">名称</option>
+                  <option value="size">大小</option>
+                  <option value="time">时间</option>
+                </select>
+                <button
+                  class="btn sm"
+                  type="button"
+                  :disabled="!fileEntries.length"
+                  :title="fileSortAsc ? '当前升序，点击切换降序' : '当前降序，点击切换升序'"
+                  @click="fileSortAsc = !fileSortAsc"
+                >{{ fileSortAsc ? '↑' : '↓' }}</button>
                 <button class="btn sm" type="button" :disabled="filesLoading" @click="loadFiles(filePath)">刷新</button>
               </div>
 
@@ -2189,6 +2282,21 @@ export default {
 }
 
 /* ---------- 设备列表 ---------- */
+.peer-filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 16px 0;
+  flex: 0 0 auto;
+}
+
+.peer-filter-bar .input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  font-size: 12px;
+}
+
 .peer-list {
   display: flex;
   flex-direction: column;
@@ -2527,6 +2635,12 @@ export default {
 
 .files-toolbar .search-input {
   flex: 0 0 170px;
+  height: 30px;
+  width: auto;
+  font-size: 12px;
+}
+
+.files-toolbar .file-sort-select {
   height: 30px;
   width: auto;
   font-size: 12px;

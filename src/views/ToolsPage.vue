@@ -556,6 +556,11 @@ export default {
       if (this.page < this.totalPages) this.page += 1
     },
     openTool(tool) {
+      // 网络工具独立成页，便于同时展示 Ping、端口、hosts 与本机 IP
+      if (tool.id === 'network') {
+        this.$router.push('/network').catch(() => {})
+        return
+      }
       this.activeTool = tool
       this.copied = ''
       if (tool.id === 'clipboard') this.loadClipboardHistory()

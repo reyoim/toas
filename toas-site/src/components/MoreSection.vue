@@ -509,23 +509,52 @@ const buildTotal = buildItems.reduce((s, r) => s + r.price, 0)
 @media (max-width: 860px) {
   .more-grid {
     flex-direction: column;
-    gap: 14px;
+    gap: 10px;
   }
 
   .more-card,
-  .more-card.expanded {
+  .more-card.expanded,
+  .more-grid .more-card.hidden {
+    flex: none;
+    width: 100%;
     height: auto;
-    min-height: 200px;
+    min-height: 0;
+    opacity: 1;
+    pointer-events: auto;
   }
 
-  .card-brief,
-  .card-full {
+  .card-brief {
     position: static;
+    opacity: 1;
+    padding: 14px 16px;
+    gap: 4px;
+  }
+
+  .brief-hint {
+    display: none;
   }
 
   .card-full {
-    grid-template-columns: 1fr;
-    gap: 18px;
+    display: none;
+  }
+
+  .more-card h3 {
+    font-size: 15px;
+  }
+
+  .more-card p {
+    font-size: 12.5px;
+    line-height: 1.6;
+  }
+}
+
+@media (max-width: 480px) {
+  .more-grid {
+    gap: 8px;
+  }
+
+  .card-brief {
+    padding: 11px 13px;
   }
 }
 </style>

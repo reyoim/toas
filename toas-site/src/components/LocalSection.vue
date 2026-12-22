@@ -364,4 +364,33 @@ const files = [
     gap: 28px;
   }
 }
+
+@media (max-width: 640px) {
+  .local-visual {
+    display: none;
+  }
+
+  .local-copy {
+    gap: 10px;
+  }
+
+  .local-copy .section-lead {
+    max-width: none;
+  }
+}
+
+@media (max-width: 480px) {
+  .local-row {
+    padding: 8px 0;
+  }
+
+  .row-text h3 {
+    font-size: 13.5px;
+  }
+
+  .row-text p {
+    font-size: 12px;
+    line-height: 1.65;
+  }
+}
 </style>

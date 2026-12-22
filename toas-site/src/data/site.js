@@ -2,6 +2,25 @@ import { reactive } from 'vue'
 import { FALLBACK_RELEASES } from './fallbackReleases'
 import { fetchReleases, fetchSiteConfig } from '../api/site'
 
+export const SITE_URL = 'http://8.148.5.18'
+export const GITEE_REPO_URL = 'https://gitee.com/reyv/toas'
+export const GITEE_ISSUES_URL = 'https://gitee.com/reyv/toas/issues'
+export const GITEE_RELEASES_URL = 'https://gitee.com/reyv/toas/releases'
+export const RSS_URL = '/rss.xml'
+
+export const RELEASE_ITEM_TYPES = [
+  { value: 'all', label: '全部', className: '' },
+  { value: 'feat', label: '新增', className: 'feat' },
+  { value: 'fix', label: '修复', className: 'fix' },
+  { value: 'improve', label: '优化', className: 'improve' },
+  { value: 'docs', label: '文档', className: 'docs' }
+]
+
+export function releaseItemTypeMeta(type) {
+  const value = String(type || '').trim()
+  return RELEASE_ITEM_TYPES.find((item) => item.value === value && item.value !== 'all') || { value: value || 'other', label: '其他', className: 'other' }
+}
+
 export const HOME_SECTIONS = [
   { index: 0, label: '首页', shortLabel: '首页', desc: '总体介绍与功能预览', keywords: '总览 首页 介绍' },
   { index: 1, label: 'IOnly 监测', shortLabel: 'IOnly', desc: '全屏硬件监控与自定义卡片', keywords: 'ionly 监控 硬件 卡片 布局 全屏' },

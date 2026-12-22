@@ -1310,4 +1310,22 @@ const system = computed(() => {
     display: none;
   }
 }
+
+@media (max-width: 480px) {
+  .monitor-copy {
+    gap: 10px;
+  }
+
+  .monitor-copy .section-lead {
+    max-width: none;
+  }
+
+  .title-underline {
+    padding-bottom: 10px;
+  }
+
+  .custom-list li {
+    padding: 8px 0;
+  }
+}
 </style>

@@ -307,4 +307,32 @@ const points = [
     display: none;
   }
 }
+
+@media (max-width: 480px) {
+  .server-copy {
+    gap: 10px;
+  }
+
+  .server-copy .section-lead {
+    max-width: none;
+  }
+
+  .title-bar {
+    padding-left: 12px;
+  }
+
+  .server-points {
+    gap: 9px;
+    margin-top: 2px;
+  }
+
+  .server-points h3 {
+    font-size: 13.5px;
+  }
+
+  .server-points p {
+    font-size: 12px;
+    line-height: 1.6;
+  }
+}
 </style>

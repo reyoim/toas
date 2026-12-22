@@ -1,5 +1,6 @@
 <script>
 import { formatEventFrequency, formatTriggerMode, getEventActions } from '../utils/events'
+import { showDialog } from '../utils/dialog'
 
 export default {
   name: 'EventsPage',
@@ -7,6 +8,12 @@ export default {
     diaries: { type: Array, default: () => [] }
   },
   emits: ['new-event', 'open-smtp', 'open-detail', 'edit-event', 'remove-event'],
+  data() {
+    return {
+      busy: false,
+      notice: ''
+    }
+  },
   computed: {
     sortedEvents() {
       return this.diaries.slice().sort((a, b) => String(a.time).localeCompare(String(b.time)))
@@ -17,6 +24,59 @@ export default {
     formatTriggerMode,
     actionCount(event) {
       return getEventActions(event).length
+    },
+    async exportEvents() {
+      if (this.busy) return
+      const api = window.electronAPI
+      if (!api?.exportEvents) {
+        this.notice = '当前环境不支持导出事件配置'
+        return
+      }
+      this.busy = true
+      this.notice = ''
+      try {
+        const result = await api.exportEvents()
+        if (!result || result.canceled) return
+        if (!result.ok) {
+          await showDialog({ title: '导出失败', message: result.error || '导出事件配置失败', confirmText: '知道了', cancelText: '关闭' })
+          return
+        }
+        this.notice = `已导出 ${result.count} 个事件到 ${result.path}`
+      } catch (error) {
+        await showDialog({ title: '导出失败', message: error?.message || '导出事件配置失败', confirmText: '知道了', cancelText: '关闭' })
+      } finally {
+        this.busy = false
+      }
+    },
+    async importEvents() {
+      if (this.busy) return
+      const api = window.electronAPI
+      if (!api?.importEvents) {
+        this.notice = '当前环境不支持导入事件配置'
+        return
+      }
+      const confirmed = await showDialog({
+        title: '导入事件配置',
+        message: '导入将覆盖当前全部事件配置（触发日志保留），是否继续选择配置文件？',
+        confirmText: '选择文件',
+        cancelText: '取消'
+      })
+      if (!confirmed) return
+      this.busy = true
+      this.notice = ''
+      try {
+        const result = await api.importEvents()
+        if (!result || result.canceled) return
+        if (!result.ok) {
+          await showDialog({ title: '导入失败', message: result.error || '导入事件配置失败', confirmText: '知道了', cancelText: '关闭' })
+          return
+        }
+        this.notice = `已导入 ${result.count} 个事件`
+      } catch (error) {
+        await showDialog({ title: '导入失败', message: error?.message || '导入事件配置失败', confirmText: '知道了', cancelText: '关闭' })
+      } finally {
+        this.busy = false
+      }
     }
   }
 }
@@ -25,15 +85,15 @@ export default {
 <template>
   <div class="page">
     <div class="page-title">
-      <div>
-        <h2>事件提醒</h2>
-        <div class="desc">支持定时 / 点击触发、提示音、多步骤动作与邮件提醒</div>
-      </div>
       <div class="btn-group">
+        <button class="btn" type="button" :disabled="busy" @click="exportEvents">导出配置</button>
+        <button class="btn" type="button" :disabled="busy" @click="importEvents">导入配置</button>
         <button class="btn" type="button" @click="$emit('open-smtp')">邮件配置</button>
         <button class="btn primary" type="button" @click="$emit('new-event')">新增事件</button>
       </div>
     </div>
+
+    <div v-if="notice" class="notice">{{ notice }}</div>
 
     <div v-if="!sortedEvents.length" class="card">
       <div class="empty">

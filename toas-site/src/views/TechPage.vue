@@ -565,4 +565,61 @@ onMounted(loadTechFeatures)
     width: 100%;
   }
 }
+
+@media (max-width: 480px) {
+  .tech-page {
+    width: calc(100% - 24px);
+    padding-top: calc(var(--nav-height) + 24px);
+  }
+
+  .tech-toolbar {
+    gap: 10px;
+  }
+
+  .tech-tabs {
+    gap: 6px;
+  }
+
+  .tech-tab {
+    padding: 5px 10px;
+    font-size: 12px;
+  }
+
+  .tech-card {
+    padding: 14px;
+  }
+
+  .tech-card-head {
+    gap: 10px;
+  }
+
+  .tech-index {
+    width: 32px;
+    height: 32px;
+    font-size: 12px;
+  }
+
+  .tech-card-title {
+    font-size: 16.5px;
+  }
+
+  .tech-card-tagline {
+    font-size: 12px;
+  }
+
+  .tech-card-desc,
+  .tech-step-content p {
+    font-size: 12.5px;
+  }
+
+  .tech-details {
+    flex-direction: column;
+    gap: 6px;
+    padding: 10px 12px;
+  }
+
+  .tech-links .btn {
+    flex: 1 1 auto;
+  }
+}
 </style>

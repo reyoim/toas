@@ -39,10 +39,6 @@ export default {
 <template>
   <div class="page">
     <div class="page-title">
-      <div>
-        <h2>CPU 性能测试</h2>
-        <div class="desc">独立工作线程压测，测试期间界面保持流畅</div>
-      </div>
       <button class="btn primary" type="button" :disabled="running || !hasApi" @click="$emit('run')">
         {{ running ? '测试中…' : '开始测试' }}
       </button>
