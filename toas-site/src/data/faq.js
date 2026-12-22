@@ -54,7 +54,7 @@ export const FAQ_ITEMS = [
     category: 'download',
     q: '如何校验安装包的 SHA256？',
     tags: 'sha256 校验 哈希 完整性 校验码 powershell certutil',
-    a: '下载页会展示当前安装包的完整 SHA256，可点击“复制”一键复制。校验方法：在安装包所在目录按住 Shift 右键打开 PowerShell 或终端，执行\nGet-FileHash .\\toas-1.4.1-b-x64.exe -Algorithm SHA256\n或在命令提示符执行\ncertutil -hashfile toas-1.4.1-b-x64.exe SHA256\n将输出结果与下载页或版本日志中的 SHA256 逐位比对（忽略大小写）。若不一致，说明文件损坏或被篡改，请删除后重新下载。'
+    a: '下载页会展示当前安装包的完整 SHA256，可点击“复制”一键复制。校验方法：在安装包所在目录按住 Shift 右键打开 PowerShell 或终端，执行\nGet-FileHash .\\toas-1.4.2-x64.exe -Algorithm SHA256\n或在命令提示符执行\ncertutil -hashfile toas-1.4.2-x64.exe SHA256\n将输出结果与下载页或版本日志中的 SHA256 逐位比对（忽略大小写）。若不一致，说明文件损坏或被篡改，请删除后重新下载。'
   },
   {
     id: 'download-channels',

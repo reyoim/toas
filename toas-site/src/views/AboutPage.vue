@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import SiteFooter from '../components/SiteFooter.vue'
 import BeianBar from '../components/BeianBar.vue'
-import { siteRelease, GITEE_ISSUES_URL } from '../data/site'
+import { siteRelease } from '../data/site'
 
 const info = computed(() => [
   { k: '当前版本', v: `${siteRelease.version} ${siteRelease.status}`.trim(), mono: true },
@@ -106,10 +106,8 @@ const modules = [
 
     <div class="about-links">
       <router-link to="/download" class="btn primary">下载 Windows 版</router-link>
-      <router-link to="/tech" class="btn">查看技术实现</router-link>
       <router-link to="/changelog" class="btn">查看更新日志</router-link>
       <router-link to="/faq" class="btn">常见问题</router-link>
-      <a class="btn" :href="GITEE_ISSUES_URL" target="_blank" rel="noopener noreferrer">问题反馈</a>
     </div>
 
     <SiteFooter />

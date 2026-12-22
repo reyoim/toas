@@ -5,7 +5,6 @@ import BeianBar from '../components/BeianBar.vue'
 import {
   siteRelease,
   siteReleases,
-  GITEE_ISSUES_URL,
   GITEE_RELEASES_URL,
   GITEE_REPO_URL
 } from '../data/site'
@@ -156,7 +155,6 @@ function toggleFaq(index) {
             {{ copied === 'info' ? '已复制版本信息' : '复制版本信息' }}
           </button>
           <router-link to="/faq" class="dl-copy-btn">常见问题</router-link>
-          <a class="dl-copy-btn" :href="GITEE_ISSUES_URL" target="_blank" rel="noopener noreferrer">问题反馈</a>
         </div>
         <p class="dl-action-note">文件：<span class="mono">{{ siteRelease.downloadFileName }}</span> · 运行安装包并按提示完成安装。</p>
         <div class="dl-highlights">
@@ -182,14 +180,13 @@ function toggleFaq(index) {
             <p v-if="hasSha256" class="hash-hint">可在终端执行 <span class="mono">Get-FileHash .\{{ siteRelease.downloadFileName || '安装包.exe' }} -Algorithm SHA256</span> 对比结果。</p>
           </dd>
         </div>
-        <div v-if="siteRelease.summary || siteRelease.versionDetails" class="fact-row fact-details">
-          <dt>版本说明</dt>
-          <dd>
-            <p v-if="siteRelease.summary">{{ siteRelease.summary }}</p>
-            <p v-if="siteRelease.versionDetails">{{ siteRelease.versionDetails }}</p>
-          </dd>
-        </div>
       </dl>
+
+      <div v-if="siteRelease.summary || siteRelease.versionDetails" class="dl-version-notes">
+        <h2 class="dl-version-notes-title">版本说明</h2>
+        <p v-if="siteRelease.summary" class="dl-version-notes-summary">{{ siteRelease.summary }}</p>
+        <p v-if="siteRelease.versionDetails" class="dl-version-notes-detail">{{ siteRelease.versionDetails }}</p>
+      </div>
     </section>
 
     <section class="dl-channels">
@@ -384,7 +381,7 @@ function toggleFaq(index) {
 .dl-panel {
   display: grid;
   grid-template-columns: minmax(0, 1fr) 340px;
-  gap: 40px;
+  gap: 18px 40px;
   padding: 28px 0;
   border-top: 1px solid var(--border);
   border-bottom: 1px solid var(--border);
@@ -496,27 +493,35 @@ function toggleFaq(index) {
   text-align: left;
 }
 
-.fact-details {
-  flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
-  padding-top: 10px;
+.dl-version-notes {
+  grid-column: 1 / -1;
+  min-width: 0;
+  padding-top: 16px;
   border-top: 1px dashed var(--border);
 }
 
-.fact-details dd {
-  text-align: left;
+.dl-version-notes-title {
+  margin-bottom: 6px;
+  color: var(--text-3);
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.dl-version-notes p {
+  margin: 0;
   color: var(--text-2);
-  line-height: 1.7;
+  font-size: 13px;
+  line-height: 1.8;
   word-break: break-word;
 }
 
-.fact-details dd p {
-  margin: 0;
+.dl-version-notes .dl-version-notes-summary {
+  color: var(--text);
+  font-weight: 600;
 }
 
-.fact-details dd p + p {
-  margin-top: 4px;
+.dl-version-notes .dl-version-notes-summary + .dl-version-notes-detail {
+  margin-top: 6px;
 }
 
 .hash-box {

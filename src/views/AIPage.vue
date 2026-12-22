@@ -1127,6 +1127,19 @@ export default {
       const distance = el.scrollHeight - el.scrollTop - el.clientHeight
       this.autoScroll = distance <= 80
     },
+    scrollToMessageTop(messageId) {
+      const el = this.$refs.messageList
+      if (!el) return
+      const target = Array.from(el.querySelectorAll('.ai-message')).find(
+        (node) => node.dataset.messageId === String(messageId)
+      )
+      if (!target) return
+      this.autoScroll = false
+      const containerRect = el.getBoundingClientRect()
+      const targetRect = target.getBoundingClientRect()
+      const top = Math.max(0, el.scrollTop + targetRect.top - containerRect.top - 12)
+      el.scrollTo({ top, behavior: 'smooth' })
+    },
     scrollToBottom(force = false) {
       if (force) this.autoScroll = true
       this.$nextTick(() => {
@@ -1677,6 +1690,7 @@ export default {
               :key="msg.id"
               class="ai-message"
               :class="msg.role === 'user' ? 'is-user' : 'is-assistant'"
+              :data-message-id="msg.id"
             >
               <div class="ai-avatar">{{ msg.role === 'user' ? '我' : 'AI' }}</div>
               <div class="ai-bubble">
@@ -1737,6 +1751,27 @@ export default {
                 </div>
                 <div class="ai-message-meta">
                   <span>{{ formatTime(msg.createdAt) }}</span>
+                  <button
+                    class="ai-message-top"
+                    type="button"
+                    title="回到这条消息开头"
+                    aria-label="回到这条消息开头"
+                    @click="scrollToMessageTop(msg.id)"
+                  >
+                    <svg
+                      viewBox="0 0 24 24"
+                      width="12"
+                      height="12"
+                      fill="none"
+                      stroke="currentColor"
+                      stroke-width="2.2"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      aria-hidden="true"
+                    >
+                      <path d="M6 15l6-6 6 6" />
+                    </svg>
+                  </button>
                   <span v-if="msg.streaming" class="ai-streaming-tag">生成中</span>
                 </div>
               </div>
@@ -3259,6 +3294,31 @@ export default {
 
 .ai-message.is-user .ai-message-meta {
   color: rgba(255, 255, 255, 0.72);
+}
+
+.ai-message-top {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: none;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.78;
+  transition: opacity 0.15s ease, background 0.15s ease;
+}
+
+.ai-message-top:hover {
+  opacity: 1;
+  background: rgba(0, 0, 0, 0.07);
+}
+
+.ai-message.is-user .ai-message-top:hover {
+  background: rgba(255, 255, 255, 0.2);
 }
 
 .ai-streaming-tag {

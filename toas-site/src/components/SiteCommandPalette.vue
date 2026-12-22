@@ -2,8 +2,6 @@
 import { ref, computed, watch, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
 import { siteRelease, siteReleases, HOME_SECTIONS, TOOLS, releaseItemTypeMeta } from '../data/site'
-import { fetchTechFeatures } from '../api/site'
-import { FALLBACK_TECH_FEATURES } from '../data/fallbackTech'
 import { filterSearchItems } from '../utils/search'
 
 const props = defineProps({
@@ -16,43 +14,6 @@ const query = ref('')
 const activeIndex = ref(0)
 const inputRef = ref(null)
 const listRef = ref(null)
-const techFeatures = ref(FALLBACK_TECH_FEATURES.map(normalizeTechFeature))
-let techLoaded = false
-
-function normalizeTechFeature(raw, index) {
-  const rawStack = raw?.techStack ?? raw?.tech_stack ?? []
-  const rawSteps = raw?.flowSteps ?? raw?.flow_steps ?? []
-  const techStack = Array.isArray(rawStack)
-    ? rawStack.map((item) => String(item || '').trim()).filter(Boolean)
-    : String(rawStack || '').split(/[\r\n|]+/).map((item) => item.trim()).filter(Boolean)
-  const flowSteps = (Array.isArray(rawSteps) ? rawSteps : [])
-    .map((step) => ({
-      title: String(step?.title || '').trim(),
-      description: String(step?.description ?? step?.desc ?? '').trim()
-    }))
-    .filter((step) => step.title || step.description)
-  return {
-    featureKey: String(raw?.featureKey || raw?.feature_key || `feature-${index}`),
-    featureName: String(raw?.featureName || raw?.feature_name || '未命名功能'),
-    tagline: String(raw?.tagline || '').trim(),
-    description: String(raw?.description || '').trim(),
-    techStack,
-    flowSteps
-  }
-}
-
-async function ensureTechFeatures() {
-  if (techLoaded) return
-  techLoaded = true
-  try {
-    const list = await fetchTechFeatures()
-    if (Array.isArray(list) && list.length) {
-      techFeatures.value = list.map(normalizeTechFeature)
-    }
-  } catch {
-    // 接口失败时保留内置技术说明
-  }
-}
 
 const pages = computed(() =>
   router
@@ -125,22 +86,6 @@ const groups = computed(() => {
     to: { path: '/', query: { page: '8', tool: tool.id } }
   }))
 
-  const techItems = filterSearchItems(techFeatures.value, query.value, (item) => [
-    { text: item.featureName, weight: 3 },
-    { text: item.tagline, weight: 1.6 },
-    { text: item.description, weight: 1.4 },
-    { text: item.techStack.join(' '), weight: 2.2 },
-    { text: item.flowSteps.flatMap((step) => [step.title, step.description]).join(' '), weight: 1.2 },
-    { text: '技术实现 技术 实现 流程', weight: 0.4 }
-  ]).map((item) => ({
-    key: `tech-${item.featureKey}`,
-    kind: 'tech',
-    tag: '技术实现',
-    title: item.featureName,
-    desc: item.tagline || item.description || '查看技术栈与实现流程',
-    to: { path: '/tech', query: { feature: item.featureKey } }
-  }))
-
   const logItems = filterSearchItems(releaseEntries.value, query.value, (item) => [
     { text: item.title, weight: 3 },
     { text: item.desc, weight: 1.4 },
@@ -157,7 +102,6 @@ const groups = computed(() => {
     { label: '页面', items: pageItems },
     { label: '首页导览', items: sectionItems },
     { label: '实用工具', items: toolItems },
-    { label: '技术实现', items: techItems },
     { label: '版本动态', items: logItems }
   ].filter((group) => group.items.length)
 })
@@ -168,7 +112,6 @@ watch(
   () => props.open,
   (value) => {
     if (!value) return
-    ensureTechFeatures()
     query.value = ''
     activeIndex.value = 0
     nextTick(() => inputRef.value?.focus())
@@ -230,7 +173,7 @@ function onKeydown(event) {
               v-model="query"
               class="sp-input"
               type="text"
-              placeholder="搜索页面、首页功能、工具、技术实现或版本更新…"
+              placeholder="搜索页面、首页功能、工具或版本更新…"
               @input="activeIndex = 0"
             />
             <kbd class="sp-kbd">Esc</kbd>

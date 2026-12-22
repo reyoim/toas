@@ -4766,7 +4766,7 @@ function createWindow() {
   mainWindow = new BrowserWindow({
     icon: fs.existsSync(APP_ICON) ? APP_ICON : undefined,
     width: 1280,
-    height: 720,
+    height: 800,
     minWidth: 800,
     minHeight: 600,
     show: false,

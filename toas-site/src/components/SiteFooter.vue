@@ -1,5 +1,5 @@
 <script setup>
-import { siteRelease, GITEE_ISSUES_URL, RSS_URL } from '../data/site'
+import { siteRelease, RSS_URL } from '../data/site'
 </script>
 
 <template>
@@ -13,11 +13,9 @@ import { siteRelease, GITEE_ISSUES_URL, RSS_URL } from '../data/site'
       <nav class="footer-links" aria-label="页脚导航">
         <router-link to="/">首页</router-link>
         <router-link to="/download">下载</router-link>
-        <router-link to="/tech">技术实现</router-link>
         <router-link to="/changelog">版本日志</router-link>
         <router-link to="/faq">常见问题</router-link>
         <router-link to="/about">关于</router-link>
-        <a :href="GITEE_ISSUES_URL" target="_blank" rel="noopener noreferrer">问题反馈</a>
         <a :href="RSS_URL" target="_blank" rel="noopener noreferrer">RSS</a>
       </nav>
     </div>

@@ -68,14 +68,35 @@ export default {
     },
     async cleanTemp(ids = [], label = '全部临时目录') {
       if (this.tempCleaning) return
-      const targetCount = ids.length
-      const confirmed = await showDialog({
-        title: '清理临时文件',
-        message: `确定清理${label}中超过 24 小时未修改的临时文件吗？正在使用或被占用的文件会自动跳过。`,
-        confirmText: '开始清理',
+      const singleTarget = ids.length === 1
+        ? (this.tempResult?.targets || []).find((item) => item.id === ids[0])
+        : null
+      const cleanableCount = singleTarget ? singleTarget.cleanableCount : this.tempResult?.totalCount || 0
+      const cleanableSize = singleTarget ? singleTarget.cleanableSize : this.tempResult?.totalSize || 0
+      const summary = cleanableCount
+        ? `（约 ${cleanableCount} 个文件，${formatBytes(cleanableSize)}）`
+        : ''
+      const firstConfirmed = await showDialog({
+        title: '清理临时文件（1/3）',
+        message: `即将清理${label}中超过 24 小时未修改的临时文件${summary}。正在使用或被占用的文件会自动跳过。`,
+        confirmText: '继续',
         cancelText: '取消'
       })
-      if (!confirmed) return
+      if (!firstConfirmed) return
+      const secondConfirmed = await showDialog({
+        title: '二次确认（2/3）',
+        message: `清理操作会直接删除文件，不会进入回收站，删除后无法恢复。确定继续清理${label}吗？`,
+        confirmText: '仍要继续',
+        cancelText: '取消'
+      })
+      if (!secondConfirmed) return
+      const thirdConfirmed = await showDialog({
+        title: '最终确认（3/3）',
+        message: `这是最后一次确认：清理${label}的操作不可撤销，请确认已了解风险并仍要执行清理。`,
+        confirmText: '确认清理',
+        cancelText: '取消'
+      })
+      if (!thirdConfirmed) return
       this.tempCleaning = true
       this.tempError = ''
       try {

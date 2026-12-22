@@ -172,10 +172,9 @@ onBeforeUnmount(() => {
 
     <div v-else class="faq-empty card">
       <h2>没有找到匹配的问题</h2>
-      <p>试试更换关键词或切换到其他分类，也可以直接前往 Gitee Issues 反馈。</p>
+      <p>试试更换关键词或切换到其他分类。</p>
       <div class="faq-empty-actions">
         <button class="btn" type="button" @click="resetFilters">重置筛选</button>
-        <a class="btn primary" :href="GITEE_ISSUES_URL" target="_blank" rel="noopener noreferrer">问题反馈</a>
       </div>
     </div>
 
@@ -383,7 +382,8 @@ onBeforeUnmount(() => {
   align-items: flex-start;
   gap: 10px;
   min-width: 0;
-  flex-wrap: wrap;
+  flex: 1;
+  flex-wrap: nowrap;
 }
 
 .faq-q-cat {
@@ -400,7 +400,7 @@ onBeforeUnmount(() => {
 }
 
 .faq-q-text {
-  flex: 1 1 240px;
+  flex: 1;
   min-width: 0;
   color: var(--text);
   font-size: 14.5px;
@@ -555,7 +555,6 @@ onBeforeUnmount(() => {
   }
 
   .faq-q-text {
-    flex-basis: 100%;
     font-size: 13.5px;
   }
 

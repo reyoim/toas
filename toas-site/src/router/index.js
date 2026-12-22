@@ -3,7 +3,6 @@ import HomePage from '../views/HomePage.vue'
 import DownloadPage from '../views/DownloadPage.vue'
 import ChangelogPage from '../views/ChangelogPage.vue'
 import AboutPage from '../views/AboutPage.vue'
-import TechPage from '../views/TechPage.vue'
 import FaqPage from '../views/FaqPage.vue'
 
 const SITE_ORIGIN = 'http://8.148.5.18'
@@ -51,7 +50,7 @@ const routes = [
     meta: {
       title: '版本日志 - ToAS工具箱',
       navLabel: '版本日志',
-      navOrder: 2,
+      navOrder: 1,
       inNav: true,
       search: {
         title: '版本日志',
@@ -59,24 +58,6 @@ const routes = [
         badge: '页面',
         order: 3,
         keywords: '版本 日志 更新 发布 历史 changelog'
-      }
-    }
-  },
-  {
-    path: '/tech',
-    name: 'tech',
-    component: TechPage,
-    meta: {
-      title: '技术实现 - ToAS工具箱',
-      navLabel: '技术实现',
-      navOrder: 1,
-      inNav: true,
-      search: {
-        title: '技术实现',
-        desc: '各功能使用的技术与实现流程',
-        badge: '页面',
-        order: 2,
-        keywords: '技术 实现 架构 流程 文档 二次开发'
       }
     }
   },
@@ -105,7 +86,7 @@ const routes = [
     meta: {
       title: '常见问题 - ToAS工具箱',
       navLabel: '常见问题',
-      navOrder: 4,
+      navOrder: 2,
       inNav: true,
       search: {
         title: '常见问题',

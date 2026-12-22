@@ -38,7 +38,3 @@ export function fetchCurrentRelease() {
 export function fetchReleaseDetail(versionName) {
   return request(`/api/site/releases/${encodeURIComponent(versionName)}`)
 }
-
-export function fetchTechFeatures() {
-  return request('/api/site/tech')
-}
