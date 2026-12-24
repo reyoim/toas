@@ -233,9 +233,15 @@ const DEFAULT_MONITOR_ALERTS = {
   diskFreeGb: 5,
   duration: 10
 }
+const DEFAULT_PAGE_ROUTES = ['/ionly', '/p2p', '/server', '/events', '/ai']
+function normalizeDefaultPage(value) {
+  const route = String(value || '').trim()
+  return DEFAULT_PAGE_ROUTES.includes(route) ? route : '/ionly'
+}
 let settings = {
   autoStart: false,
   autoStartMinimized: false,
+  defaultPage: '/ionly',
   requireAdmin: false,
   autoFullscreenIOnly: false,
   hardwareAcceleration: false,
@@ -805,6 +811,7 @@ function loadSettingsFile() {
     (Array.isArray(defaultData.settings) && defaultData.settings[0]) ||
     null
   if (savedSettings) settings = { ...settings, ...savedSettings }
+  settings.defaultPage = normalizeDefaultPage(settings.defaultPage)
   settings.monitorAlerts = {
     ...DEFAULT_MONITOR_ALERTS,
     ...(settings.monitorAlerts && typeof settings.monitorAlerts === 'object' ? settings.monitorAlerts : {})
@@ -5460,6 +5467,9 @@ app.whenReady().then(async () => {
       }
     }
     settings = { ...settings, ...rest }
+    if (rest.defaultPage !== undefined) {
+      settings.defaultPage = normalizeDefaultPage(rest.defaultPage)
+    }
     if (rest.monitorAlerts && typeof rest.monitorAlerts === 'object') {
       settings.monitorAlerts = { ...DEFAULT_MONITOR_ALERTS, ...rest.monitorAlerts }
     }

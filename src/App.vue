@@ -139,6 +139,7 @@ export default {
       appSettings: {
         autoStart: false,
         autoStartMinimized: false,
+        defaultPage: '/ionly',
         startedHidden: false,
         requireAdmin: false,
         autoFullscreenIOnly: false,
@@ -557,9 +558,11 @@ export default {
     if (!api) return
 
     // 存在已下载的待安装更新时，启动后自动进入更新进度页面并执行安装
+    let startupUpdatePending = false
     try {
       const updateState = await api.getUpdateState?.()
       if (updateState?.ok && updateState.pending) {
+        startupUpdatePending = true
         await this.$router.replace({ name: 'update', query: { auto: '1' } }).catch(() => {})
       }
     } catch {
@@ -573,6 +576,11 @@ export default {
     await this.loadSettingsData()
     // 首页即 IOnly 非全屏模式，启动时需要恢复上次使用的布局
     await this.loadLayouts()
+
+    if (!startupUpdatePending) {
+      const startupPage = this.appSettings.defaultPage || '/ionly'
+      await this.$router.replace(startupPage).catch(() => {})
+    }
 
     // 开启“开机自动进入全屏 IOnly”时，启动后直接进入全屏预览
     if (this.appSettings.autoFullscreenIOnly && this.isIOnly && !this.isFullscreen && !this.appSettings.startedHidden) {
@@ -1090,6 +1098,7 @@ export default {
       this.appSettings = {
         autoStart: Boolean(data.autoStart),
         autoStartMinimized: Boolean(data.autoStartMinimized),
+        defaultPage: data.defaultPage || '/ionly',
         startedHidden: Boolean(data.startedHidden),
         requireAdmin: Boolean(data.requireAdmin),
         autoFullscreenIOnly: Boolean(data.autoFullscreenIOnly),
@@ -1156,6 +1165,9 @@ export default {
         this.settingsMessage = value
           ? '已开启硬件加速，重启 ToAS工具箱 后生效'
           : '已关闭硬件加速，重启 ToAS工具箱 后生效'
+      }
+      if (key === 'defaultPage') {
+        this.settingsMessage = '默认打开页面已更新，下次启动生效'
       }
     },
     async pickDataDir() {

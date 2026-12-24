@@ -7,7 +7,7 @@ export const NAV_PAGES = [
     route: '/ionly',
     routeNames: ['ionly', 'home'],
     aliases: ['/', '/ionly', '/home'],
-    title: '首页 / IOnly',
+    title: '首页',
     sub: '信息面板、布局卡片与快捷动作',
     action: 'openHome',
     badge: '首页',

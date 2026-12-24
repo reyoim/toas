@@ -160,8 +160,8 @@ body.p2p-hide-cursor * {
   animation: page-in 260ms cubic-bezier(0.22, 0.68, 0.3, 1) both;
 }
 
-/* 页面内主要区块依次上浮，避免整页突然出现 */
-.page > * {
+/* 页面内主要区块依次上浮，避免整页突然出现；提示类浮层不参与上浮动画，避免覆盖居中变换 */
+.page > *:not(.app-top-toast):not(.p2p-toast):not(.ai-toast):not(.server-copy-toast):not(.monitor-alert-toast) {
   animation: rise-in 300ms cubic-bezier(0.22, 0.68, 0.3, 1) backwards;
 }
 

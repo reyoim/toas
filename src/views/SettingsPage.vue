@@ -1,6 +1,14 @@
 <script>
+const STARTUP_PAGES = [
+  { route: '/ionly', label: '首页' },
+  { route: '/p2p', label: '远程' },
+  { route: '/server', label: '服务器' },
+  { route: '/events', label: '事件' },
+  { route: '/ai', label: 'AI' }
+]
+
 const PAGE_HOTKEY_PAGES = [
-  { route: '/ionly', label: '首页 / IOnly', desc: '打开首页与 IOnly 布局页面' },
+  { route: '/ionly', label: '首页', desc: '打开首页与 IOnly 布局页面' },
   { route: '/events', label: '事件', desc: '打开事件与触发日志页面' },
   { route: '/ai', label: 'AI', desc: '打开 AI 对话助手页面' },
   { route: '/server', label: '服务器', desc: '打开服务器与 SSH 页面' },
@@ -47,6 +55,7 @@ export default {
       },
       hotkeyRecordingKey: '',
       hotkeyHint: '',
+      startupPages: STARTUP_PAGES,
       pageHotkeyModalOpen: false,
       pageHotkeyList: PAGE_HOTKEY_PAGES,
       updateChecking: false,
@@ -271,6 +280,10 @@ export default {
     toggle(key, value) {
       this.$emit('update-setting', key, !value)
     },
+    changeDefaultPage(event) {
+      const value = String(event.target.value || '/ionly')
+      this.$emit('update-setting', 'defaultPage', value)
+    },
     emitAlerts(next) {
       this.alerts = next
       this.$emit('update-setting', 'monitorAlerts', next)
@@ -462,6 +475,16 @@ export default {
             <div class="setting-desc">登录 Windows 后自动启动 ToAS工具箱</div>
           </div>
           <button class="switch" :class="{ on: settings.autoStart }" type="button" @click="toggle('autoStart', settings.autoStart)"></button>
+        </div>
+
+        <div class="setting-row">
+          <div class="setting-info">
+            <div class="setting-name">默认打开页面</div>
+            <div class="setting-desc">启动 ToAS工具箱 后默认进入的页面，重启后生效</div>
+          </div>
+          <select class="input default-page-select" :value="settings.defaultPage || '/ionly'" @change="changeDefaultPage">
+            <option v-for="page in startupPages" :key="page.route" :value="page.route">{{ page.label }}</option>
+          </select>
         </div>
 
         <div class="setting-row">
@@ -1165,6 +1188,12 @@ export default {
   font-size: 12px;
   color: var(--text-2);
   background: var(--panel-soft);
+}
+
+.default-page-select {
+  width: 190px;
+  flex: none;
+  font-size: 12.5px;
 }
 
 .hotkey-input {
