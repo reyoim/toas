@@ -75,7 +75,7 @@ export default {
               </div>
               <div class="about-item">
                 <span>GitHub</span>
-                <strong>https://github.com/reyoim/toas</strong>
+                <strong><a href="https://github.com/reyoim/toas" target="_blank">https://github.com/reyoim/toas</a></strong>  
               </div>
             </div>
             <div class="about-item">
